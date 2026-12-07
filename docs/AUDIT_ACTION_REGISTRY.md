@@ -148,6 +148,7 @@ entries are described above and defined in the registry's audience variants.
 | `box_office.offline_pack_issued` | yes | door | O/M/F | yes | yes | — | `ticket_count`, `sales_location` | Prepared a cash device for offline sales. |
 | `box_office.offline_pack_closed` | yes | door | O/M/F | yes | yes | — | `ticket_count`, `sales_location` | Ended a device's offline cash shift and returned its unused allocation. |
 | `box_office.offline_pack_voided` | yes | door | O/M/F | yes | yes | — | `ticket_count`, `sales_location`, `void_reason` | Returned a lost device’s unused reservation with a recorded reason. |
+| `box_office.offline_pack_handoff_confirmed` | yes | door | O/M/F | yes | yes | — | `sales_location`, `entry_count`, `after_void` | Confirmed a device stopped taking cash and sealed its journal digest. |
 | `box_office.offline_cash_synced` | yes | door | O/M/F | yes | yes | `order_id`, `amount_cents`, `currency`, `ticket_count` | `ticket_count`, `sales_location`, `over_allotment_quantity`, `capacity_extended_quantity`, `after_void`, `after_cancellation` | Synced a cash sale and flagged any quantity no longer backed by its hold. |
 | `box_office.drawer_report_exported` | yes | exports | O/M/F | yes | yes | — | `scope`, `row_count`, `event_title` | Exported a box office drawer report. |
 | `campaign.created` | yes | messaging | O/M | yes | yes | `status`, `scheduled_at` | `campaign_id`, `recipient_count`, `event_title`, `subject_label` | Created a campaign. |

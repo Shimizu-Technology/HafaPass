@@ -122,6 +122,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.check_constraint "version > 0", name: "admission_manifests_version_positive"
   end
 
+  create_table "age_rule_cutoffs", force: :cascade do |t|
+    t.bigint "admission_event_id", null: false
+    t.bigint "selling_ticket_type_id", null: false
+    t.integer "revision", null: false
+    t.integer "previous_min_age", null: false
+    t.integer "current_min_age", null: false
+    t.datetime "effective_at"
+    t.datetime "observed_at", null: false
+    t.string "provenance", limit: 40, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["admission_event_id", "selling_ticket_type_id", "effective_at"], name: "index_age_rule_cutoffs_on_pair_ordered_history"
+    t.index ["admission_event_id", "selling_ticket_type_id", "revision"], name: "index_age_rule_cutoffs_on_pair_revision", unique: true
+    t.check_constraint "revision > 0 AND (previous_min_age = ANY (ARRAY[0, 18, 21])) AND (current_min_age = ANY (ARRAY[0, 18, 21])) AND (provenance::text = ANY (ARRAY['locked_edit'::character varying, 'historical_evidence'::character varying, 'preexisting_unknown'::character varying]::text[])) AND (provenance::text = 'preexisting_unknown'::text OR effective_at IS NOT NULL AND previous_min_age <> current_min_age)", name: "age_rule_cutoffs_shape_valid"
+  end
+
   create_table "annual_tax_report_settings", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.integer "year", null: false
@@ -1668,8 +1684,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.datetime "voided_at"
+    t.integer "pack_version", default: 1, null: false
+    t.datetime "handoff_confirmed_at"
+    t.string "handoff_journal_digest", limit: 64
+    t.jsonb "handoff_journal_entries"
+    t.index ["event_id", "expires_at"], name: "index_offline_cash_packs_on_unconfirmed_event_expiry", where: "((handoff_confirmed_at IS NULL) AND (closed_at IS NULL))"
     t.index ["event_id", "seller_id", "device_id"], name: "index_offline_cash_packs_on_open_device", unique: true, where: "(closed_at IS NULL)"
     t.index ["event_id"], name: "index_offline_cash_packs_on_event_id"
+    t.check_constraint "pack_version >= 1 AND (handoff_confirmed_at IS NULL AND handoff_journal_digest IS NULL AND handoff_journal_entries IS NULL OR handoff_confirmed_at IS NOT NULL AND handoff_journal_digest IS NOT NULL AND handoff_journal_digest::text ~ '^[0-9a-f]{64}$'::text AND handoff_journal_entries IS NOT NULL AND jsonb_typeof(handoff_journal_entries) = 'array'::text AND jsonb_array_length(handoff_journal_entries) <= 1000)", name: "offline_cash_packs_handoff_shape_valid"
   end
 
   create_table "order_items", force: :cascade do |t|
@@ -3909,6 +3931,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   add_foreign_key "admission_manifests", "events", on_delete: :restrict
   add_foreign_key "admission_manifests", "organizations", on_delete: :restrict
   add_foreign_key "admission_manifests", "users", column: "generated_by_user_id", on_delete: :restrict
+  add_foreign_key "age_rule_cutoffs", "events", column: "admission_event_id", on_delete: :cascade
+  add_foreign_key "age_rule_cutoffs", "ticket_types", column: "selling_ticket_type_id", on_delete: :cascade
   add_foreign_key "annual_tax_report_settings", "organizations"
   add_foreign_key "apple_wallet_registrations", "wallet_passes"
   add_foreign_key "audience_mailings", "organizations"

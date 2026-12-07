@@ -29,9 +29,11 @@ module Commerce
             next existing
           end
 
-          lines = reserve!(event, name, quantities, at: [now, window[:opens_at]].max)
+          opens_at = [now, window[:opens_at]].max
+          lines = reserve!(event, name, quantities, at: opens_at)
           pack = OfflineCashPack.create!(event: event, seller: seller, device_id: device_id, sales_location: name,
-            opens_at: [now, window[:opens_at]].max, expires_at: [window[:closes_at], now + MAX_PACK_AGE].min, lines: lines)
+            opens_at: opens_at, expires_at: [window[:closes_at], now + MAX_PACK_AGE].min, lines: lines,
+            pack_version: OfflineCashPack::CURRENT_PACK_VERSION)
           audit!(pack, "box_office.offline_pack_issued", quantities.values.sum)
           pack
         end
@@ -87,14 +89,19 @@ module Commerce
         types = event.ticket_types.where(id: quantities.keys).order(:id).lock.to_a
         raise Invalid unless types.size == quantities.size
 
+        effective_rule = event.age_restriction_before_type_cast.to_i
+        rule_version = event.age_rule_version
+
         holds = event.inventory_allocations.box_office.where(sales_location: location, ticket_type_id: quantities.keys)
           .order(:id).lock.to_a.group_by(&:ticket_type_id)
         types.flat_map do |type|
           remaining = quantities.fetch(type.id)
           # A fixed-price pack owns general admission inventory. Quantity-priced
           # tiers need their own reservations, and verification cannot run here.
+          # p1.07 restricts offline cash lines to all-ages effective eligibility
+          # and leaves verify/pass/seated types to the online path.
           unless !type.pass? && !type.roster_reserved? && type.door_check_mode != "verify" && type.on_sale?(at: at) &&
-              !type.event_seats.exists? && !type.pricing_tiers.exists? &&
+              !type.event_seats.exists? && !type.pricing_tiers.exists? && effective_rule.zero? &&
               (type.door_allocation.nil? || remaining <= type.door_cap_remaining)
             raise Invalid
           end
@@ -108,7 +115,8 @@ module Commerce
             hold.increment!(:offline_reserved_quantity, draw)
             remaining -= draw
             { ticket_type_id: type.id, name: type.name, unit_price_cents: type.price_cents,
-              allocation_id: hold.id, quantity: draw, remaining: draw, max_per_order: type.max_per_order }
+              allocation_id: hold.id, quantity: draw, remaining: draw, max_per_order: type.max_per_order,
+              min_age: effective_rule, rule_version: rule_version }
           end
           raise Invalid unless remaining.zero?
 

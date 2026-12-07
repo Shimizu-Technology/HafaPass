@@ -158,12 +158,19 @@ module Api
               attributes = base_attributes.deep_dup
 
               schedule_edit = attributes.key?("starts_at") || attributes.key?("ends_at")
-              pass_event_ids = schedule_edit ? RosterImportPreview.including_pass_event_ids_for(@event.id) : []
+              age_edit = attributes.key?("age_restriction") &&
+                attributes["age_restriction"].to_s != @event.age_restriction_before_type_cast.to_s
+              roster_pass_event_ids = schedule_edit ? RosterImportPreview.including_pass_event_ids_for(@event.id) : []
+              age_pass_event_ids = age_edit ? AgeRuleCutoffs::PackFence.pass_selling_event_ids_for(@event.id) : []
+              pass_event_ids = (roster_pass_event_ids + age_pass_event_ids).uniq
               locked_events = if pass_event_ids.any?
                 events_to_lock = current_organization.events.where(id: [@event.id, *pass_event_ids]).to_a
                 locked = Passes::Locking.lock_events!(events_to_lock)
                 locked_ids = locked.map(&:id)
-                current_pass_ids = RosterImportPreview.including_pass_event_ids_for(@event.id)
+                current_pass_ids = (
+                  (schedule_edit ? RosterImportPreview.including_pass_event_ids_for(@event.id) : []) +
+                  (age_edit ? AgeRuleCutoffs::PackFence.pass_selling_event_ids_for(@event.id) : [])
+                ).uniq
                 if (current_pass_ids - locked_ids).any?
                   raise Passes::Locking::LockSetChanged, "Pass events including this night changed while acquiring event locks"
                 end
@@ -174,6 +181,9 @@ module Api
                 @event.lock!("FOR NO KEY UPDATE")
                 if schedule_edit && RosterImportPreview.including_pass_event_ids_for(@event.id).any?
                   raise Passes::Locking::LockSetChanged, "Pass events including this night changed while acquiring event locks"
+                end
+                if age_edit && AgeRuleCutoffs::PackFence.pass_selling_event_ids_for(@event.id).any?
+                  raise Passes::Locking::LockSetChanged, "Pass selling events referencing this night changed while acquiring event locks"
                 end
 
                 [@event]
@@ -199,7 +209,31 @@ module Api
 
               before_data = event_change_snapshot(@event) if change_type
               previous_design = @event.page_customization.deep_dup if attributes.key?("page_customization")
+
+              previous_min_age = @event.age_restriction_before_type_cast.to_i
+              requested_min_age = attributes["age_restriction"].to_i if age_edit
+              is_tightening = age_edit && requested_min_age > previous_min_age
+              if is_tightening
+                affected_ticket_type_ids = AgeRuleCutoffs::PackFence.affected_ticket_type_ids_for(@event.id)
+                blocking = AgeRuleCutoffs::PackFence.blocking_packs(event: @event, affected_ticket_type_ids: affected_ticket_type_ids)
+                if blocking.any?
+                  return render json: {
+                    error: "Signed cash packs must be stopped and handed off before tightening the age rule.",
+                    code: "offline_cash_pack_blocking",
+                    blocking_pack_ids: blocking
+                  }, status: :unprocessable_entity
+                end
+              end
+
               updated = @event.update(attributes)
+              if updated && age_edit && @event.saved_change_to_age_rule_version?
+                AgeRuleCutoffs::Recorder.record_locked_edit!(
+                  event: @event,
+                  previous_min_age: previous_min_age,
+                  current_min_age: @event.age_restriction_before_type_cast.to_i,
+                  selling_ticket_type_ids: AgeRuleCutoffs::PackFence.affected_ticket_type_ids_for(@event.id)
+                )
+              end
               if updated && (@event.saved_change_to_ends_at? || @event.saved_change_to_starts_at?)
                 RosterImportPreview.shorten_deadlines_for!(*locked_events)
               end
