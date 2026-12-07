@@ -532,7 +532,8 @@ class AuditActions
       snapshots: %w[], metadata: %w[], actions: {
         "privacy_request.submitted" => "Submitted a privacy request.",
         "privacy_request.verified" => "Verified a privacy request.",
-        "privacy_request.executed" => "Executed a privacy request."
+        "privacy_request.executed" => "Executed a privacy request.",
+        "privacy_request.external_cleanup_retried" => "Retried external privacy cleanup."
       }
 
     define registry, area: "privacy", audience: %w[admin_only],
@@ -999,6 +1000,12 @@ class AuditActions
         "dispute.won" => "Won a payment dispute.",
         "dispute.lost" => "Lost a payment dispute.",
         "dispute.loss_reversed" => "Recorded that a lost payment dispute was later won."
+      }
+
+    define registry, area: "disputes", audience: %w[admin_only],
+      tenant: true, event_required: true,
+      snapshots: %w[], metadata: %w[], actions: {
+        "dispute.evidence_packet_exported" => "Exported a dispute evidence packet."
       }
 
     define registry, area: "orders", audience: %w[org_owner org_finance],

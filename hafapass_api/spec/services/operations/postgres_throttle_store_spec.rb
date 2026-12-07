@@ -20,4 +20,14 @@ RSpec.describe Operations::PostgresThrottleStore do
     RuntimeThrottleBucket.update_all(expires_at: 1.second.ago)
     expect(store.increment("fixture", 1, expires_in: 1.minute)).to eq(1)
   end
+
+  it "expires a value only while it still holds the expected one" do
+    store = described_class.new
+    store.write("cursor", 9, expires_in: 1.hour)
+    expect(store.expire_if_unchanged("cursor", 5)).to eq(0)
+    expect(store.read("cursor")).to eq(9)
+
+    expect(store.expire_if_unchanged("cursor", 9)).to eq(1)
+    expect(store.read("cursor")).to be_nil
+  end
 end

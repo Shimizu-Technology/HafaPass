@@ -30,16 +30,40 @@ export default function GetDirections({
   compact = false,
   tone = 'light',
   className = '',
+  open: controlledOpen,
+  onOpenChange,
+  returnFocusRef,
 }) {
   const { t, i18n } = useTranslation()
   const target = location || event
   const locale = i18n?.resolvedLanguage || i18n?.language
-  const [open, setOpen] = useState(false)
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
+  const isControlled = controlledOpen !== undefined
+  const open = isControlled ? Boolean(controlledOpen) : uncontrolledOpen
+  const setOpen = (next) => {
+    if (!isControlled) setUncontrolledOpen(next)
+    onOpenChange?.(next)
+  }
   const [copyStatus, setCopyStatus] = useState('idle') // 'idle' | 'copied' | 'error'
   const titleId = useId()
   const triggerRef = useRef(null)
   const panelRef = useRef(null)
   const firstItemRef = useRef(null)
+  const wasOpenRef = useRef(false)
+  const setOpenRef = useRef(setOpen)
+  useEffect(() => {
+    setOpenRef.current = setOpen
+  })
+
+  useEffect(() => {
+    if (wasOpenRef.current && !open) {
+      const returnTarget = returnFocusRef?.current?.isConnected
+        ? returnFocusRef.current
+        : triggerRef.current
+      if (returnTarget?.isConnected) returnTarget.focus()
+    }
+    wasOpenRef.current = open
+  }, [open, returnFocusRef])
 
   const eligible = hasDirections(target)
   const urls = eligible ? buildDirectionsUrls(target, { locale }) : null
@@ -48,7 +72,6 @@ export default function GetDirections({
 
   useEffect(() => {
     if (!open) return undefined
-    const trigger = triggerRef.current
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     const focusTimer = requestAnimationFrame(() => {
@@ -63,7 +86,7 @@ export default function GetDirections({
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        setOpen(false)
+        setOpenRef.current(false)
         return
       }
       const items = getFocusables()
@@ -92,7 +115,6 @@ export default function GetDirections({
       document.removeEventListener('keydown', onKeyDown)
       document.body.style.overflow = previousOverflow
       setCopyStatus('idle')
-      if (trigger?.isConnected) trigger.focus()
     }
   }, [open])
 

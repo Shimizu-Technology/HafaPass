@@ -136,6 +136,7 @@ Rails.application.routes.draw do
       end
       get "event_categories", to: "events#categories"
       get "events/:slug", to: "events#show", as: :event
+      get "events/:slug/map_preview", to: "event_map_previews#show", as: :event_map_preview
       get "events/:slug/private_preview", to: "events#private_preview"
       get "events/:slug/waiting_room", to: "checkout_waiting_rooms#show"
       post "events/:slug/waiting_room", to: "checkout_waiting_rooms#create"
@@ -377,6 +378,7 @@ Rails.application.routes.draw do
           member do
             post :verify
             post :execute
+            post :retry_external_cleanup
             get :export
           end
         end
@@ -559,7 +561,11 @@ Rails.application.routes.draw do
         post "payout_schedule/:event_id/reserve", to: "payout_schedules#hold_reserve"
         post "payout_schedule/:event_id/release", to: "payout_schedules#release_reserve"
         post "payout_schedule/:event_id/finalize", to: "payout_schedules#finalize"
-        resources :disputes, only: [:index]
+        resources :disputes, only: [:index] do
+          member do
+            get :evidence_packet
+          end
+        end
         resources :reconciliation_exceptions, only: [:index, :show] do
           member do
             post :resolve

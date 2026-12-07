@@ -6,6 +6,7 @@ import { useState, useEffect, useLayoutEffect, useRef, version as reactVersion }
 import { useParams, useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom'
 import { Calendar, Clock, MapPin, Users, ArrowLeft, Share2, CalendarPlus, Check, Heart, Bell, UserPlus, ChevronRight, AlertTriangle, BadgeCheck } from 'lucide-react'
 import GetDirections from '../components/GetDirections'
+import VenueMapPreview from '../components/VenueMapPreview'
 import { hasDirections } from '../utils/directions'
 import apiClient from '../api/client'
 import usePricingScheduleRefresh from '../hooks/usePricingScheduleRefresh'
@@ -146,6 +147,9 @@ function EventDetailContent() {
   const [selection, setSelection] = useState({ lineItems: [], count: 0, totalCents: 0 })
   const [catalogDraft, setCatalogDraft] = useState({})
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
+  const [directionsOpen, setDirectionsOpen] = useState(false)
+  const [directionsTrigger, setDirectionsTrigger] = useState(null)
+  const directionsReturnFocusRef = useRef(null)
   const resumedAction = useRef(false)
   const [waitlistOffer, setWaitlistOffer] = useState(null)
   useEffect(() => {
@@ -708,7 +712,32 @@ function EventDetailContent() {
                     </dd>
                   )}
                   {hasDirections(event) && (
-                    <dd className="mt-2"><GetDirections event={event} /></dd>
+                    <dd className="mt-2">
+                      <VenueMapPreview
+                        event={event}
+                        expanded={directionsOpen && directionsTrigger === 'map'}
+                        onOpenDirections={(trigger) => {
+                          directionsReturnFocusRef.current = trigger
+                          setDirectionsTrigger('map')
+                          setDirectionsOpen(true)
+                        }}
+                        className="mb-3 mt-1"
+                      />
+                      <GetDirections
+                        event={event}
+                        open={directionsOpen}
+                        onOpenChange={(nextOpen) => {
+                          if (nextOpen) {
+                            directionsReturnFocusRef.current = null
+                            setDirectionsTrigger('button')
+                          } else {
+                            setDirectionsTrigger(null)
+                          }
+                          setDirectionsOpen(nextOpen)
+                        }}
+                        returnFocusRef={directionsReturnFocusRef}
+                      />
+                    </dd>
                   )}
                 </div>}
               </dl>
