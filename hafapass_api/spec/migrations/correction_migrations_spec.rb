@@ -52,22 +52,53 @@ RSpec.describe "Correction migrations (p1.17c)" do
     expect(package_key.unique).to be true
   end
 
-  it "round-trips the main migration (050500) down and verifies 050540 validates its deferred constraints" do
-    connection = ActiveRecord::Base.connection
-    context = ActiveRecord::MigrationContext.new(Rails.root.join("db/migrate"))
+  describe "down/up round-trip" do
+    self.use_transactional_tests = false
 
-    context.run(:down, 20261204050540)
-    context.run(:down, 20261204050500)
+    it "migrates down then up and 050540 validates all deferred constraints" do
+      connection = ActiveRecord::Base.connection
+      context = ActiveRecord::MigrationContext.new(Rails.root.join("db/migrate"))
 
-    expect(connection.column_exists?(:inventory_allocations, :corrected_quantity)).to be false
-    expect(connection.table_exists?(:sponsor_comp_corrections)).to be false
+      begin
+        context.run(:down, 20261204050540)
+        context.run(:down, 20261204050520)
+        context.run(:down, 20261204050500)
 
-    context.run(:up, 20261204050500)
+        expect(connection.column_exists?(:inventory_allocations, :corrected_quantity)).to be false
+        expect(connection.table_exists?(:sponsor_comp_corrections)).to be false
+        expect(connection.indexes("tickets").none? { |idx| idx.name == "index_tickets_allocation_cancellation_reason" }).to be true
 
-    expect(connection.column_exists?(:inventory_allocations, :corrected_quantity)).to be true
-    expect(connection.table_exists?(:sponsor_comp_corrections)).to be true
+        context.run(:up, 20261204050500)
 
-    unvalidated_fks = connection.foreign_keys("sponsor_comp_corrections").select { |fk| fk.options[:validate] == false }
-    expect(unvalidated_fks.size).to eq(5)
+        expect(connection.column_exists?(:inventory_allocations, :corrected_quantity)).to be true
+        expect(connection.table_exists?(:sponsor_comp_corrections)).to be true
+        unvalidated_fks = connection.foreign_keys("sponsor_comp_corrections").select { |fk| fk.options[:validate] == false }
+        expect(unvalidated_fks.size).to eq(5)
+        check = connection.check_constraints("inventory_allocations").find { |c| c.name == "inventory_allocations_corrected_quantity_nonnegative" }
+        expect(check).to be_present
+        expect(check.validated?).to be false
+
+        context.run(:up, 20261204050520)
+
+        expect(connection.indexes("tickets").any? { |idx| idx.name == "index_tickets_allocation_cancellation_reason" }).to be true
+
+        context.run(:up, 20261204050540)
+
+        validated_fks = connection.foreign_keys("sponsor_comp_corrections").reject { |fk| fk.options[:validate] == false }
+        expect(validated_fks.size).to eq(5)
+        check_after = connection.check_constraints("inventory_allocations").find { |c| c.name == "inventory_allocations_corrected_quantity_nonnegative" }
+        expect(check_after).to be_present
+        expect(check_after.validated?).to be true
+      ensure
+        context.run(:up, 20261204050500) unless connection.table_exists?(:sponsor_comp_corrections)
+        unless connection.indexes("tickets").any? { |idx| idx.name == "index_tickets_allocation_cancellation_reason" }
+          context.run(:up, 20261204050520)
+        end
+        validated = connection.foreign_keys("sponsor_comp_corrections").all? { |fk| fk.options[:validate] != false }
+        context.run(:up, 20261204050540) unless validated
+        InventoryAllocation.reset_column_information
+        SponsorCompCorrection.reset_column_information
+      end
+    end
   end
 end
