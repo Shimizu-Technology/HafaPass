@@ -95,9 +95,11 @@ module Admissions
       re_entry_enabled = event.re_entry_enabled?
       required_waivers_by_event = Waivers::TicketStatus.required_waivers_by_event_for_event(event)
       has_required_waivers = required_waivers_by_event.any?
-      parent_preloads = [:pending_refund_tickets, :inventory_retention]
+      parent_preloads = [:pending_refund_tickets, :inventory_retention,
+        { inventory_allocation: { sponsor_package: :sponsor } }]
       order_preloads = [:disputes, :refunds, :payments, { registration_responses: :registration_question }]
-      preloads = [:ticket_type, :inventory_retention, :pending_refund_tickets]
+      preloads = [:ticket_type, :inventory_retention, :pending_refund_tickets,
+        { inventory_allocation: { sponsor_package: :sponsor } }]
       if has_required_waivers
         preloads << :waiver_acceptances
         parent_preloads += [:waiver_acceptances, { order: :waiver_acceptances }]

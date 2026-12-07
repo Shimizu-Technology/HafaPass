@@ -43,10 +43,20 @@ module Admissions
         buyer = @ticket.order.buyer_name.to_s.strip.presence
         payload[:buyer_name] = buyer if buyer && !buyer.casecmp?(attendee)
       end
+      label = sponsor_comp_label
+      payload[:sponsor_comp_label] = label if label
       payload
     end
 
     private
+
+    def sponsor_comp_label
+      allocation = @ticket.inventory_allocation || @ticket.parent_ticket&.inventory_allocation
+      return unless allocation&.sponsor_package_id
+      sponsor = allocation.sponsor_package&.sponsor
+      return unless sponsor
+      "Sponsor comp · #{sponsor.name}"
+    end
 
     def door_fields
       @ticket.effective_registration_responses
