@@ -783,6 +783,45 @@ RSpec.describe "Online box office card sales", type: :request do
     end
   end
 
+  context "with an age-restricted ticket type (stored door_check_mode: instant)" do
+    let(:event) do
+      create(:event, :published, organizer_profile: profile,
+        online_door_card_enabled: true, max_capacity: 20,
+        age_restriction: :eighteen_plus, starts_at: 1.hour.ago, ends_at: 5.hours.from_now)
+    end
+    let(:ticket_type) { create(:ticket_type, event: event, price_cents: 1200, door_check_mode: "instant") }
+
+    %w[door_card_link door_card_keyed].each do |pm|
+      it "ignores stale admit_now for #{pm}, returns age_alerts before payment and scan_now once paid" do
+        restricted_cart = { payment_method: pm, line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }], admit_now: true }
+        post path, params: restricted_cart, headers: headers
+        expect(response).to have_http_status(:ok), response.body
+        order = Order.find(response.parsed_body.fetch("id"))
+
+        pending_body = response.parsed_body
+        expect(pending_body).to include("status" => "waiting")
+        expect(pending_body.fetch("age_alerts")).to include(a_string_matching(/CHECK ID.*18/))
+        expect(pending_body).not_to have_key("scan_now")
+        expect(order.tickets).to be_empty
+
+        send_event("payment_intent.succeeded", payment_intent(order))
+        expect(order.reload).to be_completed
+        expect(order.tickets.none?(&:checked_in?)).to be true
+        expect(AdmissionAction.where(ticket: order.tickets).count).to eq(0)
+
+        get "#{path}/#{order.id}", headers: headers
+        paid_body = response.parsed_body
+        expect(paid_body).to include("status" => "paid")
+        expect(paid_body.fetch("age_alerts")).to include(a_string_matching(/CHECK ID.*18/))
+        scan_now = paid_body.fetch("scan_now")
+        expect(scan_now).to include("message" => "Scan now · check ID")
+        expect(scan_now.fetch("restricted_types")).to include(
+          hash_including("ticket_type_id" => ticket_type.id, "admission_event_id" => event.id)
+        )
+      end
+    end
+  end
+
   it "records provider closure from checkout.session.expired webhook even after local expiry" do
     sale_headers = headers
     sale_key = sale_headers.fetch("Idempotency-Key")

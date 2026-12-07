@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "timeout"
 
 RSpec.describe "Box office restricted sale concurrency", type: :model do
   self.use_transactional_tests = false
@@ -165,12 +166,17 @@ RSpec.describe "Box office restricted sale concurrency", type: :model do
         end
       end
 
-      sleep 0.3
-
-      blocked = ActiveRecord::Base.connection.execute(
-        "SELECT pid, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity " \
-        "WHERE state = 'active' AND pid != pg_backend_pid() AND wait_event_type = 'Lock'"
-      ).to_a
+      blocked = []
+      Timeout.timeout(5) do
+        loop do
+          blocked = ActiveRecord::Base.connection.execute(
+            "SELECT pid, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity " \
+            "WHERE state = 'active' AND pid != pg_backend_pid() AND wait_event_type = 'Lock'"
+          ).to_a
+          break if blocked.any?
+          sleep 0.05
+        end
+      end
       expect(blocked).not_to be_empty
 
       done.push(:go)

@@ -335,8 +335,9 @@ module Commerce
 
       directive = nil
       if admit_now? && id_check_capable? && order.tickets.none?(&:checked_in?)
-        replay_event = order.tickets.first&.event || event
+        replay_event = order.tickets.scannable.first&.event || event
         directive = build_scan_now_directive(order, replay_event, order.completed_at || Time.current)
+        directive = nil unless order.completed? && directive[:restricted_types].any?
       end
       Result.new(order: order, replayed: true, scan_now_directive: directive)
     end
