@@ -73,6 +73,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.index ["action_uuid"], name: "index_admission_actions_on_action_uuid", unique: true
     t.index ["actor_user_id"], name: "index_admission_actions_on_actor_user_id"
     t.index ["event_id", "manifest_version"], name: "index_admission_actions_on_event_id_and_manifest_version", where: "(manifest_version IS NOT NULL)"
+    t.index ["event_id", "occupancy_day", "kind", "result", "id_check_outcome"], name: "index_admission_actions_on_event_day_id_check_outcome", where: "(id_check_outcome IS NOT NULL)"
     t.index ["event_id", "occupancy_day", "occurred_at"], name: "index_admission_actions_on_event_day_occurred_at"
     t.index ["event_id", "occurred_at"], name: "index_admission_actions_on_event_id_and_occurred_at"
     t.index ["event_id", "result"], name: "index_admission_actions_on_event_id_and_result"

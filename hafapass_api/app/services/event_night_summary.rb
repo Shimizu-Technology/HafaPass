@@ -44,7 +44,10 @@ class EventNightSummary
         ticket_types: ticket_types,
         refunds: refunds
       }
-      data[:check_ins] = check_ins if counts
+      if counts
+        data[:check_ins] = check_ins
+        data[:id_checks] = id_checks
+      end
       if amounts
         data[:drawer] = drawer
         data[:payout] = payout
@@ -83,6 +86,9 @@ class EventNightSummary
     if data[:check_ins]
       CHECK_IN_LABELS.each { |key, label| rows << ["Check-ins", label, data[:check_ins][key], nil, nil] }
     end
+    if data[:id_checks]
+      ID_CHECK_LABELS.each { |key, label| rows << ["ID checks", label, data[:id_checks][:"#{key}_count"], nil, nil] }
+    end
     refunds = data[:refunds]
     rows << ["Refunds and voids", "Refunds", refunds[:refunds_count], money(refunds[:refunded_cents]), nil]
     rows << ["Refunds and voids", "Undone door sales", refunds[:voids_count], money(refunds[:voided_cents]), nil]
@@ -108,6 +114,13 @@ class EventNightSummary
     online_admitted_count: "Online tickets scanned",
     guest_list_admitted_count: "Guest list admitted",
     re_entry_count: "Re-entries"
+  }.freeze
+  # Order matches the spec fixture report (passed, denied, not recorded, legacy).
+  ID_CHECK_LABELS = {
+    passed: "ID passed",
+    denied: "ID denied",
+    not_recorded: "ID not recorded",
+    legacy: "ID confirmed (legacy scanner)"
   }.freeze
   # The payout statement's own labels, plus where the money physically is:
   # door cash and organizer-terminal card sales are already with the
@@ -265,6 +278,26 @@ class EventNightSummary
       online_admitted_count: total - door - guest,
       guest_list_admitted_count: guest,
       re_entry_count: accepted.where(kind: :admit, reason_code: "re_entered").count
+    }
+  end
+
+  # Door-lead ID accounting for this night: first required checks and denials
+  # the scanner recorded, excluding reversed admissions and quiet re-entries
+  # that reused an earlier check. One row per admission action, counted by
+  # recorded outcome.
+  def id_checks
+    accepted = event.admission_actions.result_accepted.where.not(id_check_outcome: nil)
+      .where.not(id: event.admission_actions.kind_reverse.result_accepted
+        .where.not(reverses_action_id: nil).select(:reverses_action_id))
+    first = accepted.kind_admit.where.not(reason_code: "re_entered")
+      .or(accepted.kind_override.where(reason_code: "lead_override_admitted"))
+      .or(accepted.kind_id_denied)
+    counts = first.group(:id_check_outcome).count
+    {
+      passed_count: counts.fetch("ok", 0),
+      denied_count: counts.fetch("denied", 0),
+      not_recorded_count: counts.fetch("id_check_not_recorded", 0),
+      legacy_count: counts.fetch("legacy_verify", 0)
     }
   end
 

@@ -48,6 +48,7 @@ const summary = {
   ],
   refunds: { refunds_count: 2, voids_count: 1, refunded_cents: 1800, voided_cents: 1200 },
   check_ins: { admitted_count: 4, door_sold_admitted_count: 3, online_admitted_count: 1, guest_list_admitted_count: 0, re_entry_count: 1 },
+  id_checks: { passed_count: 2, denied_count: 1, not_recorded_count: 0, legacy_count: 1 },
   drawer: {
     by_seller: [{ seller_name: 'Ana Cruz', cash_orders_count: 2, cash_cents: 3400 }, { seller_name: 'Ben Santos', cash_orders_count: 1, cash_cents: 1200 }],
     by_location: [{ location: 'Door', cash_orders_count: 2, cash_cents: 3400 }, { location: 'Gate B', cash_orders_count: 1, cash_cents: 1200 }],
@@ -149,6 +150,10 @@ describe('NightSummaryPage', () => {
     expect(within(page).getByText('Net proceeds').closest('div')).toHaveTextContent('$49.10')
     expect(within(page).getByText('Door-sold tickets admitted').closest('div')).toHaveTextContent('3')
     expect(within(page).getByText('Undone door sales').closest('div')).toHaveTextContent('1$12.00')
+    expect(within(page).getByText('Passed').closest('div')).toHaveTextContent('2')
+    expect(within(page).getByText('Denied').closest('div')).toHaveTextContent('1')
+    expect(within(page).getByText('Not recorded').closest('div')).toHaveTextContent('0')
+    expect(within(page).getByText('ID confirmed (legacy scanner)').closest('div')).toHaveTextContent('1')
 
     await userEvent.click(screen.getByRole('button', { name: 'Download CSV' }))
     expect(apiClient.get).toHaveBeenCalledWith('/organizer/events/12/night_summary/export', expect.objectContaining({ responseType: 'blob' }))
@@ -172,6 +177,29 @@ describe('NightSummaryPage', () => {
     respond({ '/organizer/events/12/night_summary': { ...summary, reconciles: false } })
     mount('/dashboard/events/12/night-summary', <NightSummaryPage />, '/dashboard/events/:id/night-summary')
     expect(await screen.findByRole('alert')).toHaveTextContent('Do not close out until HåfaPass support has checked them.')
+  })
+
+  it('hides the ID checks section when the API omits id_checks (Netlify ahead of API)', async () => {
+    const { id_checks: _, ...withoutIdChecks } = summary
+    respond({ '/organizer/events/12/night_summary': withoutIdChecks })
+    mount('/dashboard/events/12/night-summary', <NightSummaryPage />, '/dashboard/events/:id/night-summary')
+    const page = await screen.findByTestId('night-summary')
+    expect(within(page).queryByText('ID confirmed (legacy scanner)')).not.toBeInTheDocument()
+    expect(within(page).getByText('Door-sold tickets admitted')).toBeInTheDocument()
+    expect(page.textContent).not.toContain('NaN')
+  })
+
+  it('renders the ID checks section with all four buckets when id_checks are present', async () => {
+    respond({ '/organizer/events/12/night_summary': summary })
+    mount('/dashboard/events/12/night-summary', <NightSummaryPage />, '/dashboard/events/:id/night-summary')
+    const page = await screen.findByTestId('night-summary')
+    expect(await within(page).findByText('ID checks')).toBeInTheDocument()
+    expect(within(page).getByText('First required checks and denials the scanner recorded, separate from re-entries.')).toBeInTheDocument()
+    // All four bucket labels render exactly once in the ID checks section.
+    expect(within(page).getByText('Passed')).toBeInTheDocument()
+    expect(within(page).getByText('Denied')).toBeInTheDocument()
+    expect(within(page).getByText('Not recorded')).toBeInTheDocument()
+    expect(within(page).getByText('ID confirmed (legacy scanner)')).toBeInTheDocument()
   })
 })
 
