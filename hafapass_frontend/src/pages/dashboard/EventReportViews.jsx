@@ -315,3 +315,69 @@ export function PayoutsReport({ series, eventId }) {
     </section>
   </div>
 }
+
+const DISPUTE_LABELS = { open: 'open', won: 'won', lost: 'lost', late_win: 'late win' }
+
+function disputeSummary(disputes = {}) {
+  const parts = Object.entries(DISPUTE_LABELS).filter(([key]) => disputes[key]?.count > 0)
+    .map(([key, label]) => `${number(disputes[key].count)} ${label} (${money(disputes[key].amount_cents)})`)
+  return parts.length ? parts.join(' · ') : '—'
+}
+
+function DatedTable({ label, rows, names, columns }) {
+  if (!rows?.length) return null
+  return <section className="space-y-2">
+    <h4 className="text-lg font-bold">{label}</h4>
+    <Table label={label}>
+      <thead className="bg-neutral-100"><tr>
+        <th scope="col" className={cell}>Date</th><th scope="col" className={cell}>Partner</th>
+        {columns.map(([key, heading]) => <th scope="col" key={key} className={numeric}>{heading}</th>)}
+      </tr></thead>
+      <tbody className="divide-y divide-neutral-200">{rows.map(row => <tr key={`${row.date}-${row.partner_id}`}>
+        <th scope="row" className={`${cell} whitespace-nowrap`}>{row.date}</th>
+        <td className={`${cell} min-w-28 break-words`}>{names[row.partner_id] || '—'}</td>
+        {columns.map(([key]) => <td key={key} className={numeric}>{key.endsWith('_cents') ? money(row[key]) : number(row[key])}</td>)}
+      </tr>)}</tbody>
+    </Table>
+  </section>
+}
+
+export function PartnerSalesReport({ data }) {
+  const partners = data.partners || []
+  const totals = data.totals
+  const names = Object.fromEntries(partners.map(row => [row.partner_id, row.name]))
+  const columns = [
+    ['visits', 'Visits'], ['sales', 'Sales'], ['gross_charged_cents', 'Gross charged'], ['refunded_cents', 'Refunded'],
+    ['net_charged_cents', 'Net charged'], ['net_units', 'Net units'], ['admitted', 'Admitted'],
+  ]
+  return <>
+    {totals && <Metrics items={[
+      ['Visits', number(totals.visits)], ['Sales', number(totals.sales)],
+      ['Net charged', money(totals.net_charged_cents)], ['Booked commission', money(totals.commission?.booked_cents || 0)],
+    ]} />}
+    <p className="text-neutral-700">
+      Visits count each visitor once per day. Charged amounts include buyer fees and tax, and net charged subtracts refunds.
+      Disputes are listed separately. Dates use the event&apos;s time zone{data.event?.timezone ? ` (${data.event.timezone})` : ''}.
+    </p>
+    {partners.length === 0 ? <p>No partner links yet. Add them in Sales Tools.</p>
+      : <Table label="Sales by partner">
+        <thead className="bg-neutral-100"><tr>
+          <th scope="col" className={cell}>Partner</th>
+          {columns.map(([key, label]) => <th scope="col" key={key} className={numeric}>{label}</th>)}
+          <th scope="col" className={cell}>Disputes</th>
+          <th scope="col" className={numeric}>Booked commission</th>
+        </tr></thead>
+        <tbody className="divide-y divide-neutral-200">{partners.map(row => <tr key={row.partner_id}>
+          <th scope="row" className={`${cell} min-w-28 break-words`}>{row.name}<span className="block font-normal text-neutral-700">{row.code}{row.active === false ? ' · inactive' : ''}</span></th>
+          {columns.map(([key]) => <td key={key} className={numeric}>{key.endsWith('_cents') ? money(row[key]) : number(row[key])}</td>)}
+          <td className={`${cell} min-w-32`}>{disputeSummary(row.disputes)}</td>
+          <td className={numeric}>{money(row.commission?.booked_cents || 0)}</td>
+        </tr>)}</tbody>
+      </Table>}
+    <DatedTable label="Visits by visit date" rows={data.visits_by_date} names={names} columns={[['visits', 'Visits']]} />
+    <DatedTable label="Sales by completion date" rows={data.sales_by_completion_date} names={names}
+      columns={[['sales', 'Sales'], ['gross_charged_cents', 'Gross charged']]} />
+    <DatedTable label="Refunds by refund date" rows={data.refunds_by_refund_date} names={names}
+      columns={[['refunds', 'Refunds'], ['refunded_cents', 'Refunded']]} />
+  </>
+}

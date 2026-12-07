@@ -590,7 +590,7 @@ function SalesToolsSession({ eventId, identity }) {
             <span className="min-w-0 break-words">
               <strong>{item.name}</strong>
               {categoryLabel && <span className="ml-2 inline-flex items-center rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-700">{categoryLabel}</span>}
-              {' · '}<code>{item.code}</code> · {commissionPercent}% commission · {item.attributed_orders} orders · ${(item.net_commission_cents / 100).toFixed(2)} net
+              {' · '}<code>{item.code}</code> · {commissionPercent}% commission · {item.attributed_orders} orders{Number.isFinite(item.net_commission_cents) ? ` · $${(item.net_commission_cents / 100).toFixed(2)} net` : ''}
             </span>
             <button type="button" aria-label={`Remove ${item.name}`} className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg hover:bg-red-50" onClick={() => remove('promoters', item.id)}><Trash2 aria-hidden="true" className="h-4 w-4 text-red-500" /></button>
           </div>
