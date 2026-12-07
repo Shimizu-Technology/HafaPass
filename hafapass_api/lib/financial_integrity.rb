@@ -1376,7 +1376,141 @@ module FinancialIntegrity
     with_evidence(:payout_transfer, payout_id, &)
   end
 
-  SQL = (FOUNDATION_SQL + RETURNS_SQL + REPAYMENT_SQL + EVIDENCE_SQL + OVERLAP_SQL + BOUNDARY_SQL).freeze
+  # p1.14 commission accounting (migrations 20261204041000..20261204041400).
+  # The commission branch of `hafapass_sale_effect_guard` is factored into its
+  # own trigger function so this release can replace it without editing the
+  # shared refund/dispute guard, keeping legacy refund reversals compatible
+  # while refusing an unauthorized kind-3 or kind-4 row for every writer.
+  COMMISSION_V2_SQL = <<~SQL.freeze
+    CREATE OR REPLACE FUNCTION hafapass_commission_entry_v2_guard() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    DECLARE
+      ref refunds%ROWTYPE;
+      dis disputes%ROWTYPE;
+      ord orders%ROWTYPE;
+      adj promoter_commission_adjustments%ROWTYPE;
+    BEGIN
+      -- Legacy earn (0), payout (2) and the compatibility path for kind 1 keep
+      -- working. The refund reversal must still belong to the sale.
+      IF NEW.kind = 0 OR NEW.kind = 2 THEN
+        IF NEW.dispute_id IS NOT NULL OR NEW.commission_adjustment_id IS NOT NULL
+            OR NEW.authorized_by_user_id IS NOT NULL OR NEW.authorization_reason IS NOT NULL THEN
+          RAISE EXCEPTION 'Commission guard: kind % must not carry finance authorization fields', NEW.kind
+            USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+      END IF;
+
+      IF NEW.kind = 1 THEN
+        IF NEW.refund_id IS NULL THEN
+          RAISE EXCEPTION 'Commission guard: a refund reversal needs its refund' USING ERRCODE = '23514';
+        END IF;
+        IF NEW.dispute_id IS NOT NULL OR NEW.commission_adjustment_id IS NOT NULL
+            OR NEW.authorized_by_user_id IS NOT NULL OR NEW.authorization_reason IS NOT NULL THEN
+          RAISE EXCEPTION 'Commission guard: a refund reversal does not carry finance authorization fields'
+            USING ERRCODE = '23514';
+        END IF;
+        SELECT * INTO ref FROM refunds WHERE id = NEW.refund_id;
+        IF NOT FOUND OR ref.order_id <> NEW.order_id THEN
+          RAISE EXCEPTION 'Commission guard: refund % does not belong to order %', NEW.refund_id, NEW.order_id
+            USING ERRCODE = '23514';
+        END IF;
+        IF ref.payment_id IS NOT NULL AND NOT hafapass_sale_owner_payment(ref.payment_id) THEN
+          RAISE EXCEPTION 'Sale ownership: refund %''s payment does not own this sale (commission guard)', NEW.refund_id
+            USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+      END IF;
+
+      IF NEW.kind = 3 THEN
+        IF NEW.amount_cents >= 0 THEN
+          RAISE EXCEPTION 'Commission guard: a dispute reversal must be a negative deduction' USING ERRCODE = '23514';
+        END IF;
+        IF NEW.refund_id IS NOT NULL OR NEW.commission_adjustment_id IS NOT NULL
+            OR NEW.authorized_by_user_id IS NOT NULL OR NEW.authorization_reason IS NOT NULL THEN
+          RAISE EXCEPTION 'Commission guard: a dispute reversal uses only its dispute source'
+            USING ERRCODE = '23514';
+        END IF;
+        IF NEW.dispute_id IS NULL THEN
+          RAISE EXCEPTION 'Commission guard: a dispute reversal needs its dispute' USING ERRCODE = '23514';
+        END IF;
+        SELECT * INTO dis FROM disputes WHERE id = NEW.dispute_id;
+        IF NOT FOUND OR dis.order_id <> NEW.order_id THEN
+          RAISE EXCEPTION 'Commission guard: dispute % does not belong to order %', NEW.dispute_id, NEW.order_id
+            USING ERRCODE = '23514';
+        END IF;
+        IF dis.payment_id IS NULL THEN
+          RAISE EXCEPTION 'Commission guard: a new dispute reversal needs a non-null owning payment'
+            USING ERRCODE = '23514';
+        END IF;
+        IF NOT hafapass_sale_owner_payment(dis.payment_id) THEN
+          RAISE EXCEPTION 'Commission guard: dispute %''s payment does not own this sale', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        IF dis.status <> #{DISPUTE_STATUS_LOST} THEN
+          RAISE EXCEPTION 'Commission guard: dispute % is not in lost state', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        IF dis.loss_reversed_at IS NOT NULL THEN
+          RAISE EXCEPTION 'Commission guard: dispute % was late-won; use an approved credit', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        SELECT * INTO ord FROM orders WHERE id = NEW.order_id;
+        IF NOT FOUND OR ord.completed_at IS NULL THEN
+          RAISE EXCEPTION 'Commission guard: dispute % needs a fulfilled sale', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        IF EXISTS (SELECT 1 FROM promoter_commission_entries e
+            WHERE e.dispute_id = NEW.dispute_id AND e.kind = 3) THEN
+          RAISE EXCEPTION 'Commission guard: dispute % already has a reversal', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        IF EXISTS (SELECT 1 FROM reconciliation_exceptions held
+            WHERE held.order_id = NEW.order_id AND held.status = #{OPEN_EXCEPTION_STATUS}
+              AND held.code = '#{SALE_EFFECTS_HELD_CODE}'
+              AND (held.details->>'source_type' <> 'Dispute'
+                OR (held.details->>'source_id')::bigint <> NEW.dispute_id)) THEN
+          RAISE EXCEPTION 'Commission guard: dispute % has an unresolved sale-effects hold', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+      END IF;
+
+      IF NEW.kind = 4 THEN
+        IF NEW.amount_cents <= 0 THEN
+          RAISE EXCEPTION 'Commission guard: a reversal credit must be positive' USING ERRCODE = '23514';
+        END IF;
+        IF NEW.refund_id IS NOT NULL OR NEW.dispute_id IS NOT NULL THEN
+          RAISE EXCEPTION 'Commission guard: a reversal credit has NULL direct refund and dispute FKs'
+            USING ERRCODE = '23514';
+        END IF;
+        IF NEW.commission_adjustment_id IS NULL OR NEW.authorized_by_user_id IS NULL
+            OR NEW.authorization_reason IS NULL OR btrim(NEW.authorization_reason) = '' THEN
+          RAISE EXCEPTION 'Commission guard: a reversal credit needs its adjustment, authorizer and reason'
+            USING ERRCODE = '23514';
+        END IF;
+        SELECT * INTO adj FROM promoter_commission_adjustments WHERE id = NEW.commission_adjustment_id;
+        IF NOT FOUND OR adj.order_id <> NEW.order_id THEN
+          RAISE EXCEPTION 'Commission guard: adjustment % does not belong to order %', NEW.commission_adjustment_id,
+            NEW.order_id USING ERRCODE = '23514';
+        END IF;
+        IF adj.authorized_by_user_id <> NEW.authorized_by_user_id THEN
+          RAISE EXCEPTION 'Commission guard: credit authorizer does not match adjustment' USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+      END IF;
+
+      RAISE EXCEPTION 'Commission guard: unknown kind %', NEW.kind USING ERRCODE = '23514';
+    END;
+    $$;
+    DROP TRIGGER IF EXISTS promoter_commission_entries_sale_ownership ON promoter_commission_entries;
+    DROP TRIGGER IF EXISTS promoter_commission_entries_v2_guard ON promoter_commission_entries;
+    CREATE TRIGGER promoter_commission_entries_v2_guard BEFORE INSERT ON promoter_commission_entries
+      FOR EACH ROW EXECUTE FUNCTION hafapass_commission_entry_v2_guard();
+  SQL
+  COMMISSION_V2_SENTINEL_TRIGGER = %w[promoter_commission_entries_v2_guard promoter_commission_entries].freeze
+
+  SQL = (FOUNDATION_SQL + RETURNS_SQL + REPAYMENT_SQL + EVIDENCE_SQL + OVERLAP_SQL + BOUNDARY_SQL + COMMISSION_V2_SQL).freeze
   RETURNS_SENTINEL_TABLE = "buyer_return_postings"
 
   module SchemaDump
@@ -1405,6 +1539,13 @@ module FinancialIntegrity
           if @connection.select_value("SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = '#{boundary_trigger}' " \
               "AND tgrelid = '#{boundary_table}'::regclass)")
             sql += FinancialIntegrity::BOUNDARY_SQL
+            v2_trigger, v2_table = COMMISSION_V2_SENTINEL_TRIGGER
+            has_v2_column = @connection.column_exists?("promoter_commission_entries", "dispute_id")
+            has_v2_trigger = @connection.select_value("SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = '#{v2_trigger}' " \
+              "AND tgrelid = '#{v2_table}'::regclass)")
+            if has_v2_column && has_v2_trigger
+              sql += FinancialIntegrity::COMMISSION_V2_SQL
+            end
           end
         end
       end

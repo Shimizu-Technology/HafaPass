@@ -102,6 +102,10 @@ module Commerce
         source.succeeded? ? apply_refund!(source) : "not_succeeded"
       elsif source.lost? && source.loss_reversed_at.nil?
         cancel_disputed_tickets!(source.order, source, notify: false)
+        # p1.14. Append the commission dispute reversal under the same sale
+        # lock, resolving the hold before the deduction so the v2 guard's
+        # same-dispute exception lets the write through in one transaction.
+        apply_dispute_commission_reversal!(issue, source) if source.order.referral_attribution
         "applied"
       else
         "loss_reversed"
@@ -122,6 +126,17 @@ module Commerce
       "applied"
     end
 
+    # p1.14. Dispute reversal under the same held-release prefix. The v2
+    # guard's open-hold check allows the insert when the only open
+    # sale-effects hold is this dispute's own (resolved in the same
+    # transaction by `release_one!`). A future refund or dispute writes its
+    # own reversal under its own fresh lock chain.
+    def self.apply_dispute_commission_reversal!(_issue, dispute)
+      result = Commerce::CommissionReversal.call(order: dispute.order, source: dispute)
+      Commerce::CommissionReversalException.record_excess!(dispute.order, result, source: dispute) if result.excess?
+      result
+    end
+
     # The sale side of a lost dispute: the order's tickets are cancelled (or
     # retained when already admitted). Caller holds the dispute prefix.
     def self.cancel_disputed_tickets!(order, dispute, notify: true)
@@ -138,6 +153,6 @@ module Commerce
       dispute
     end
 
-    private_class_method :release_one!, :apply_refund!
+    private_class_method :release_one!, :apply_refund!, :apply_dispute_commission_reversal!
   end
 end

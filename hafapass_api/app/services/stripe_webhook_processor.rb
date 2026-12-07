@@ -737,10 +737,22 @@ class StripeWebhookProcessor
 
     if Commerce::SaleEffectHold.owner?(dispute.payment_id)
       Commerce::SaleEffectHold.cancel_disputed_tickets!(dispute.order, dispute)
+      record_dispute_commission_reversal!(dispute)
     else
       Commerce::SaleEffectHold.hold!(dispute,
         reason: dispute.order.fulfilled_by_payment_id ? "not_fulfilling_payment" : "ownership_unproven")
     end
+  end
+
+  # p1.14. On a lost dispute whose payment owns the sale, record the
+  # cumulative commission reversal via the shared evaluator. A still-held
+  # loss waits for `SaleEffectHold.release!`; a late-won dispute never
+  # reaches this writer (the guard refuses it).
+  def record_dispute_commission_reversal!(dispute)
+    return unless dispute.order.referral_attribution
+
+    result = Commerce::CommissionReversal.call(order: dispute.order, source: dispute)
+    Commerce::CommissionReversalException.record_excess!(dispute.order, result, source: dispute) if result.excess?
   end
 
   def normalized_event_data(object)

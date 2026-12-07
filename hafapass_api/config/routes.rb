@@ -368,6 +368,8 @@ Rails.application.routes.draw do
           get "reports/export", to: "reports#export", defaults: { format: :csv }
           get "partner_sales_report", to: "partner_sales_reports#show"
           get "partner_sales_report/export", to: "partner_sales_reports#export", defaults: { format: :csv }
+          # p1.14. Finance-authorized reversal credits (scoped :manage_finance).
+          post "partner_commission_credits", to: "partner_commission_credits#create"
           post "sales_exports", to: "sales_exports#create"
           get "sales_exports", to: "sales_exports#index"
           get "sales_exports/door_list", to: "sales_exports#door_list"

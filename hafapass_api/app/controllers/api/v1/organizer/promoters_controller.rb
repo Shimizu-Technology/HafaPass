@@ -42,7 +42,7 @@ class Api::V1::Organizer::PromotersController < Api::V1::Organizer::EventResourc
     @commission ||= PartnerLinks::CommissionSummary.call(PartnerLinks::ReportService.sales(event))
     totals = @commission.fetch(item.id, PartnerLinks::CommissionSummary::EMPTY)
     json.merge(earned_cents: totals[:earned_cents], reversed_cents: totals[:reversed_cents],
-      net_commission_cents: totals[:booked_cents])
+      credited_cents: totals[:credited_cents], net_commission_cents: totals[:booked_cents])
   end
 
   def view_finance?

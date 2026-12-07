@@ -975,7 +975,11 @@ module Commerce
 
         # Donations are excluded from promoter commission; tickets and merch/extras still earn it.
         commissionable_cents = order.order_items.where.not(item_kind: OrderItem.item_kinds[:donation]).sum(:organizer_proceeds_cents)
-        amount = attribution.promoter.commission_for(commissionable_cents)
+        # p1.14: earn at the locked snapshot. A legacy attribution with a NULL
+        # snapshot (recorded before the snapshot column existed) keeps the
+        # old "current rate" behaviour on its first earning.
+        bps = attribution.commission_bps_snapshot || attribution.promoter.commission_bps
+        amount = (commissionable_cents.to_i * bps / 10_000.0).round
         return unless amount.positive?
 
         PromoterCommissionEntry.find_or_create_by!(idempotency_key: "commission:order:#{order.id}") do |entry|

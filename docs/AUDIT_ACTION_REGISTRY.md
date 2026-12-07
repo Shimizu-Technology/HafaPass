@@ -387,6 +387,7 @@ entries are described above and defined in the registry's audience variants.
 | `reconciliation_exception.reviewed_no_action` | yes | refunds | A | no | no | — | — | Resolved a Stripe early fraud warning without refunding the order. |
 | `refund.buyer_requested` | yes | refunds | O/F | yes | yes | `status`, `failure_code` | `order_id`, `payment_id`, `amount_cents`, `currency`, `manual_record`, `event_title`, `order_reference` | Requested a refund through buyer self-service. |
 | `refund.created` | historical | refunds | O/F | yes | yes | `status`, `amount_cents` | `order_id`, `amount_cents`, `event_title`, `order_reference`, `currency` | Requested a refund. |
+| `commission_credit.approved` | yes | refunds | O/F | yes | yes | `authorized_credit_cents`, `credit_cents` | `order_id`, `promoter_id`, `dispute_id`, `request_key` | Approved a finance credit against an over-reversed commission balance. |
 | `reconciliation_exception.resolved` | yes | refunds | A | yes | yes | — | — | Resolved a payment reconciliation exception. |
 | `order.fraud_refund_requested` | yes | refunds | A | yes | yes | — | — | Requested a fraud refund after a Stripe early fraud warning. |
 | `order.admin_refund_requested` | yes | refunds | A | yes | yes | — | — | Requested an administrator refund for an order. |

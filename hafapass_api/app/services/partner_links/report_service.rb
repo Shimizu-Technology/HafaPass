@@ -94,7 +94,8 @@ module PartnerLinks
       header = ["Row", "Partner", "Code", "Category", "Date (#{tz})", "Visits", "Sales", "Gross charged", "Refunds", "Refunded",
         "Net charged", "Units sold", "Units refunded or cancelled", "Net units", "Admission credentials", "Admitted",
         *DISPUTE_BUCKETS.flat_map { |bucket| ["#{bucket.humanize} disputes", "#{bucket.humanize} dispute amount"] },
-        "Commission earned", "Commission reversed", "Booked commission (earned less reversed)", "Commission paid out (separate)",
+        "Commission earned", "Commission reversed", "Commission credits (approved)",
+        "Booked commission (earned less reversed)", "Commission paid out (separate)",
         "Calculated at (#{tz})"]
       names = partners.index_by(&:id)
       rows = data[:partners].map { |row| csv_total("Partner total", row, names[row[:partner_id]]) }
