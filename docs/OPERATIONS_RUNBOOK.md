@@ -288,6 +288,16 @@ Organizers issue named, allocation-backed comps from a linked sponsor hold on th
 
 Rollback keeps the schema. Once a comp order exists, roll the API back only to a build that keeps the p1.16 linked-hold guards; rows with `face_value_cents` stay readable by older builds because the column is nullable and unused by them. For a separately authorized schema reversal before any comp exists, drain API and workers, take a Neon branch snapshot and run `20261204050400` then `20261204050300` down as a one-off job.
 
+### Same-slot comp correction release (`p1.17c`, `#306`)
+
+Authorized staff can replace an unadmitted sponsor comp in the same allocation slot without reopening inventory or touching sold/capacity counters. The original tree is cancelled with `comp_corrected`, its credentials and links are revoked, and a fresh order is created for the replacement recipient through the same `CompContext` path as issuance. Only `corrected_quantity` is bumped. The correction is allowed after cutoff.
+
+1. Deploy the API first. Pre-deploy runs `20261204050500` (adds `corrected_quantity` to `inventory_allocations` and creates the `sponsor_comp_corrections` journal table with NOWAIT locks on `sponsor_packages, inventory_allocations, tickets, users`), `20261204050520` (concurrent partial index on allocation-backed cancelled tickets), and `20261204050540` (validates the new check constraint and foreign keys). If a conflicting lock is held, the first migration fails fast; retry after that traffic clears.
+2. Publish the frontend after the API. The correction form appears only when a comp ticket is selected on the Sponsors page.
+3. Rehearse on staging: issue a four-unit hold, correct one recipient, replay the same key, then try a conflicting payload. Verify `issued: 4`, `released: 0`, `net issued: 4`, `remaining: 0`, one correction row, and no new return in reports.
+
+Rollback keeps the schema. Correction rows reference tickets, so roll back only to a build that keeps the p1.17 linked-hold guards and the correction model. For a separately authorized schema reversal before any correction exists, drain API and workers, then run all three migrations down.
+
 ### Private participant CSV preview release (`a1.01`, `#320` / `#323`)
 
 The Participant import workspace calls new organizer API routes under `/api/v1/organizer/events/:event_id/roster_import_previews`. Ship API-first (option A split PRs, or option B with Netlify auto-publishing locked through API readiness):

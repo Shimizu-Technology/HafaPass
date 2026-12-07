@@ -9,12 +9,12 @@ module Sponsors
   class CompContext
     attr_reader :package, :events_by_id, :ticket_types_by_id, :order_key_digest, :request_digest
 
-    def self.build(**)
-      new(transaction: ApplicationRecord.connection.current_transaction, **)
+    def self.build(correction: false, **)
+      new(transaction: ApplicationRecord.connection.current_transaction, correction: correction, **)
     end
 
     def initialize(transaction:, package:, events_by_id:, ticket_types_by_id:, allocations_by_type_id:, tiers_by_type_id:,
-      order_key_digest:, request_digest:)
+      order_key_digest:, request_digest:, correction: false)
       @transaction = transaction
       @package = package
       @events_by_id = events_by_id.dup.freeze
@@ -23,6 +23,7 @@ module Sponsors
       @tiers_by_type_id = tiers_by_type_id.dup.freeze
       @order_key_digest = order_key_digest
       @request_digest = request_digest
+      @correction = correction
       freeze
     end
     private_class_method :new
@@ -44,6 +45,10 @@ module Sponsors
     def allocation_for(ticket_type)
       allocation = @allocations_by_type_id[ticket_type.id]
       allocation if allocation&.sponsor_package_id == package.id
+    end
+
+    def correction?
+      @correction
     end
 
     # Issue-time active public tier price, otherwise the base price. Kept out

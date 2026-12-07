@@ -326,5 +326,94 @@ describe('Sponsors workspace', () => {
       await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(1))
       expect(apiClient.request.mock.calls[0][0].data.recipients[0].lines).toEqual([{ allocation_id: 7, quantity: 4 }])
     })
+
+    it('disables guest fields while a request is in flight (fieldset disabled)', async () => {
+      const user = userEvent.setup()
+      openPackage({ comp_issuance_enabled: true })
+      let resolveRequest
+      apiClient.request.mockImplementation(() => new Promise(resolve => { resolveRequest = resolve }))
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Issue named comps' }))
+      await fillGuest(user, 1, 'Ana Cruz', 'ana@example.test', '1')
+      await user.click(screen.getByRole('button', { name: 'Issue comps' }))
+
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(1))
+      expect(screen.getByLabelText('Guest name')).toBeDisabled()
+      expect(screen.getByLabelText('Guest email')).toBeDisabled()
+      expect(screen.getByLabelText('Tickets')).toBeDisabled()
+
+      resolveRequest(success)
+      expect(await screen.findByText(/Issued 1 comp ticket/)).toBeVisible()
+    })
+
+    it('preserves the idempotency key when setRows is called while busy', async () => {
+      const user = userEvent.setup()
+      openPackage({ comp_issuance_enabled: true })
+      let resolveRequest
+      apiClient.request
+        .mockImplementationOnce(() => new Promise((_, reject) => { resolveRequest = reject }))
+        .mockResolvedValueOnce(success)
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Issue named comps' }))
+      await fillGuest(user, 1, 'Ana Cruz', 'ana@example.test', '1')
+      await user.click(screen.getByRole('button', { name: 'Issue comps' }))
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(1))
+
+      resolveRequest(new Error('timeout'))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Issue comps' })).toBeEnabled())
+      expect(screen.getByRole('note')).toHaveTextContent(/may not have finished/)
+
+      const firstKey = apiClient.request.mock.calls[0][0].headers['Idempotency-Key']
+      await user.click(screen.getByRole('button', { name: 'Issue comps' }))
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(2))
+      const secondKey = apiClient.request.mock.calls[1][0].headers['Idempotency-Key']
+      expect(secondKey).toBe(firstKey)
+    })
+  })
+
+  describe('comp correction UI', () => {
+    const compLine = {
+      ...line, guest_quantity: 0, remaining_quantity: 0, assignments: [],
+      issued_quantity: 4, net_issued_quantity: 4, corrected_quantity: 0,
+      issued_comp_tickets: [
+        { id: 100, attendee_name: 'Ana Cruz', order_reference: 'ORD-001' },
+        { id: 101, attendee_name: 'Ben Reyes', order_reference: 'ORD-002' },
+      ],
+    }
+
+    function openWithComps() {
+      detail = {
+        ...detail, state: 'open', accepts_assignments: true, eligible_holds: [],
+        comp_issuance_enabled: true, lines: [compLine],
+      }
+    }
+
+    it('shows issued comp tickets and allows correction', async () => {
+      const user = userEvent.setup()
+      openWithComps()
+      apiClient.request.mockResolvedValueOnce({
+        data: { replayed: false, correction_id: 1, old_ticket_id: 100,
+          replacement_order: { id: 10, recipient_name: 'New Guest', ticket_count: 1, face_value_cents: 4000 } }
+      })
+      mount()
+      expect(await screen.findByText('Ana Cruz · ORD-001')).toBeVisible()
+      expect(screen.getByText('Ben Reyes · ORD-002')).toBeVisible()
+
+      const correctButtons = screen.getAllByRole('button', { name: 'Correct' })
+      await user.click(correctButtons[0])
+      expect(screen.getByText(/Replace this comp/)).toBeVisible()
+
+      await user.type(screen.getByLabelText('Replacement name'), 'New Guest')
+      await user.type(screen.getByLabelText('Replacement email'), 'new@example.test')
+      await user.click(screen.getByRole('button', { name: 'Correct comp' }))
+
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(1))
+      const [config] = apiClient.request.mock.calls[0]
+      expect(config).toMatchObject({
+        url: `${path}/comps/100/correct`, method: 'post',
+        data: expect.objectContaining({ name: 'New Guest', email: 'new@example.test' }),
+      })
+      expect(config.headers['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/)
+    })
   })
 })

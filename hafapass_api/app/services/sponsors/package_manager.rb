@@ -194,7 +194,56 @@ module Sponsors
       end
     end
 
+    # Same-slot correction (Sponsors::CorrectComp). Attempt first, then
+    # organization FOR NO KEY UPDATE → selling and pass events → original
+    # order → root ticket + children → types → allocation → package → tiers.
+    def lock_correction!(ticket, attempt, lease_token)
+      Passes::Locking.with_lock_retry do
+        SponsorPackage.transaction do
+          attempt.lock!
+          attempt.verify_owner!(lease_token)
+          @package.organization.lock!("FOR NO KEY UPDATE")
+
+          order = ticket.order
+          events = Passes::Locking.lock_events_for_order!(order)
+
+          order.lock!
+
+          allocation = ticket.inventory_allocation
+          raise Invalid, "Select an active sponsor comp ticket from this hold." unless allocation
+
+          hold = InventoryAllocation.lock("FOR NO KEY UPDATE").find(allocation.id)
+          raise Invalid, "This hold is not linked to the package." unless hold.sponsor_package_id == @package.id
+
+          type = TicketType.lock.find(hold.ticket_type_id)
+          @package.lock!("FOR NO KEY UPDATE")
+
+          tiers = lock_active_tiers!([type])
+
+          @events = events.index_by(&:id)
+          @types = { type.id => type }
+          @allocations = { hold.id => hold }
+          @lines = @package.lines.index_by(&:inventory_allocation_id)
+
+          authorize_inventory!
+          authorize!(:manage_attendees, event: @events.fetch(type.event_id))
+
+          yield @events, @types, hold, tiers
+        end
+      end
+    end
+
     private
+
+    def lock_active_tiers!(ticket_types)
+      locked = PricingTier.where(ticket_type_id: ticket_types.map(&:id)).order(:id).lock("FOR SHARE").to_a
+      by_type = locked.group_by(&:ticket_type_id)
+      at = Time.current
+      ticket_types.to_h do |type|
+        tiers = by_type.fetch(type.id, []).sort_by { |tier| [tier.position, tier.id] }
+        [type.id, tiers.find { |tier| tier.active?(at: at) }]
+      end
+    end
 
     def mutate(candidate: nil, entry: nil)
       with_context(candidate: candidate, entry: entry) do

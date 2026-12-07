@@ -14,7 +14,7 @@ const FINAL_REFUSAL_STATUSES = [400, 403, 404, 422]
 const STOCK_FIELDS = [
   ['Held', 'quantity'], ['Assigned', 'guest_quantity'], ['Unassigned', 'remaining_quantity'],
   ['Issued', 'issued_quantity'], ['Returned', 'returned_quantity'], ['Net issued', 'net_issued_quantity'],
-  ['Released', 'released_quantity'],
+  ['Corrected', 'corrected_quantity'], ['Released', 'released_quantity'],
 ]
 
 function values(event) {
@@ -153,6 +153,7 @@ function CompIssuer({ line, packageData, busy, mutate, onDone, unresolved, onUnr
     onUnresolved(null)
   }
   const setRows = next => {
+    if (busy) return
     forgetAttempt()
     setRowsState(next)
   }
@@ -182,28 +183,68 @@ function CompIssuer({ line, packageData, busy, mutate, onDone, unresolved, onUnr
       },
     })
   }}>
-    <p className="text-sm text-neutral-700">Each guest gets their own $0 order, tickets, waiver links and email after you issue.</p>
-    {retrying && <p role="note" className="rounded bg-amber-50 p-2 text-sm text-amber-900">
-      The last attempt may not have finished. Issue comps again to retry it safely: the same request is sent, so no guest
-      gets a second order. Edit the guests to start a new request instead.
-    </p>}
-    {rows.map((row, index) => <fieldset key={index} className="grid gap-3 sm:grid-cols-[1fr_1fr_6rem_auto] sm:items-end">
-      <legend className="sr-only">Guest {index + 1}</legend>
-      <Field label="Guest name"><input className="input" value={row.name} maxLength={160} required
-        onChange={event => update(index, 'name', event.target.value)} /></Field>
-      <Field label="Guest email"><input className="input" type="email" value={row.email} maxLength={255} required
-        onChange={event => update(index, 'email', event.target.value)} /></Field>
-      <Field label="Tickets"><input className="input" type="number" min="1" max={Math.min(10, line.remaining_quantity)}
-        value={row.quantity} required onChange={event => update(index, 'quantity', event.target.value)} /></Field>
-      {rows.length > 1 && <button type="button" className="btn-secondary" disabled={busy}
-        onClick={() => setRows(rows.filter((_row, current) => current !== index))}>Remove guest {index + 1}</button>}
-    </fieldset>)}
-    <div className="flex flex-wrap items-center gap-2">
-      {rows.length < MAX_COMP_RECIPIENTS && <button type="button" className="btn-secondary" disabled={busy}
-        onClick={() => setRows([...rows, blankRecipient()])}>Add another guest</button>}
-      <button type="submit" className="btn-primary" disabled={busy || total <= 0 || total > line.remaining_quantity}>Issue comps</button>
-      <span className="text-sm text-neutral-600">{total} of {line.remaining_quantity} unassigned tickets</span>
-    </div>
+    <fieldset disabled={busy}>
+      <p className="text-sm text-neutral-700">Each guest gets their own $0 order, tickets, waiver links and email after you issue.</p>
+      {retrying && <p role="note" className="rounded bg-amber-50 p-2 text-sm text-amber-900">
+        The last attempt may not have finished. Issue comps again to retry it safely: the same request is sent, so no guest
+        gets a second order. Edit the guests to start a new request instead.
+      </p>}
+      {rows.map((row, index) => <fieldset key={index} className="grid gap-3 sm:grid-cols-[1fr_1fr_6rem_auto] sm:items-end">
+        <legend className="sr-only">Guest {index + 1}</legend>
+        <Field label="Guest name"><input className="input" value={row.name} maxLength={160} required
+          onChange={event => update(index, 'name', event.target.value)} /></Field>
+        <Field label="Guest email"><input className="input" type="email" value={row.email} maxLength={255} required
+          onChange={event => update(index, 'email', event.target.value)} /></Field>
+        <Field label="Tickets"><input className="input" type="number" min="1" max={Math.min(10, line.remaining_quantity)}
+          value={row.quantity} required onChange={event => update(index, 'quantity', event.target.value)} /></Field>
+        {rows.length > 1 && <button type="button" className="btn-secondary"
+          onClick={() => setRows(rows.filter((_row, current) => current !== index))}>Remove guest {index + 1}</button>}
+      </fieldset>)}
+      <div className="flex flex-wrap items-center gap-2">
+        {rows.length < MAX_COMP_RECIPIENTS && <button type="button" className="btn-secondary"
+          onClick={() => setRows([...rows, blankRecipient()])}>Add another guest</button>}
+        <button type="submit" className="btn-primary" disabled={total <= 0 || total > line.remaining_quantity}>Issue comps</button>
+        <span className="text-sm text-neutral-600">{total} of {line.remaining_quantity} unassigned tickets</span>
+      </div>
+    </fieldset>
+  </form>
+}
+
+function CompCorrector({ ticketId, packageData, busy, mutate, onDone }) {
+  const requestKey = useRef(null)
+  const [retrying, setRetrying] = useState(false)
+  const forgetAttempt = () => { requestKey.current = null; setRetrying(false) }
+
+  return <form className="space-y-3 rounded-lg bg-amber-50 p-3" onSubmit={event => {
+    event.preventDefault()
+    requestKey.current ||= crypto.randomUUID()
+    const sentKey = requestKey.current
+    const data = Object.fromEntries(new FormData(event.currentTarget))
+    mutate('post', `${PACKAGES}/${packageData.id}/comps/${ticketId}/correct`, data, response => {
+      forgetAttempt()
+      onDone(response.data)
+    }, {
+      headers: { 'Idempotency-Key': sentKey },
+      onError: error => {
+        if (keyIsSpent(error)) return forgetAttempt()
+        if (requestKey.current === sentKey) setRetrying(true)
+      },
+    })
+  }}>
+    <fieldset disabled={busy}>
+      <p className="text-sm text-neutral-700">Replace this comp with a new recipient. The original tickets and links are revoked.</p>
+      {retrying && <p role="note" className="rounded bg-amber-50 p-2 text-sm text-amber-900">
+        The last attempt may not have finished. Submit again to retry safely.
+      </p>}
+      <div className="mt-2 grid gap-3 sm:grid-cols-3">
+        <Field label="Replacement name"><input className="input" name="name" maxLength={160} required /></Field>
+        <Field label="Replacement email"><input className="input" type="email" name="email" maxLength={255} required /></Field>
+        <Field label="Phone (optional)"><input className="input" type="tel" name="phone" maxLength={40} /></Field>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <button type="submit" className="btn-primary">Correct comp</button>
+      </div>
+    </fieldset>
   </form>
 }
 
@@ -277,6 +318,19 @@ function StockLine({ line, packageData, busy, mutate, unresolvedComps, onUnresol
         onDone={data => { setIssued(data); setEditing(null) }} />}
     </>}
     {issued && <IssuedComps orders={issued.orders} />}
+    {!!line.issued_comp_tickets?.length && <div className="space-y-2 border-t border-neutral-200 pt-3">
+      <h4 className="text-sm font-semibold">Issued comp tickets</h4>
+      <ul className="space-y-2">
+        {line.issued_comp_tickets.map(ticket => <li key={ticket.id} className="flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 text-sm">{ticket.attendee_name} · {ticket.order_reference}</p>
+          <button type="button" className="btn-secondary text-amber-700" disabled={busy}
+            aria-expanded={editing === `correct-${ticket.id}`}
+            onClick={() => setEditing(editing === `correct-${ticket.id}` ? null : `correct-${ticket.id}`)}>Correct</button>
+          {editing === `correct-${ticket.id}` && <CompCorrector ticketId={ticket.id} packageData={packageData}
+            busy={busy} mutate={mutate} onDone={() => setEditing(null)} />}
+        </li>)}
+      </ul>
+    </div>}
   </section>
 }
 

@@ -1,4 +1,5 @@
 class Order < ApplicationRecord
+  attr_accessor :skip_allocation_stock_increment
   ONLINE_DOOR_CARD_METHODS = %w[door_card_link door_card_keyed].freeze
   AGE_ACKNOWLEDGEMENT_STATUSES = %w[acknowledged not_collected exempt].freeze
   ROSTER_SOURCES = %w[roster_import roster_manual].freeze

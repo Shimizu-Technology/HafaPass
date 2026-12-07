@@ -114,6 +114,25 @@ module Api
             orders: result.orders.map { |order| comp_order_json(order) } }, status: result.replayed ? :ok : :created
         end
 
+        def correct_comp
+          ticket = Ticket.joins(:inventory_allocation)
+            .where(inventory_allocations: { sponsor_package_id: @package.id })
+            .find(params[:ticket_id])
+          result = Sponsors::CorrectComp.call(
+            package: @package, ticket: ticket, actor: current_user,
+            idempotency_key: request.headers["Idempotency-Key"],
+            recipient: correction_recipient
+          )
+          ActiveRecord::Associations::Preloader.new(records: [result.replacement_order], associations: :order_items).call
+          response.headers["Cache-Control"] = "no-store"
+          render json: {
+            replayed: result.replayed,
+            correction_id: result.correction.id,
+            old_ticket_id: result.correction.old_ticket_id,
+            replacement_order: comp_order_json(result.replacement_order)
+          }, status: result.replayed ? :ok : :created
+        end
+
         private
 
         def set_package
@@ -153,6 +172,10 @@ module Api
           params.permit(recipients: [:name, :email, :phone, { lines: %i[allocation_id quantity] }]).to_h["recipients"]
         end
 
+        def correction_recipient
+          params.permit(:name, :email, :phone).to_h.symbolize_keys
+        end
+
         # No order or waiver credential leaves this response; recipients get
         # theirs by email after the issuance commits.
         def comp_order_json(order)
@@ -177,12 +200,18 @@ module Api
 
         def line_json(line, hold)
           stock = hold.report.slice(:id, :name, :quantity, :issued_quantity, :returned_quantity, :net_issued_quantity,
-            :released_quantity, :pending_quantity, :guest_quantity, :remaining_quantity, :auto_release_at)
+            :corrected_quantity, :released_quantity, :pending_quantity, :guest_quantity, :remaining_quantity, :auto_release_at)
           data = stock.merge(event_id: line.event_id, event_name: line.event.title, ticket_type_name: line.ticket_type.name,
             per_type_cap: line.per_type_cap, can_manage_assignments: allowed?(:manage_attendees, line.event))
           if allowed?(:view_attendees, line.event)
             data[:assignments] = hold.guest_list_entries.order(:id)
               .as_json(only: %i[id guest_name guest_email guest_phone notes quantity redeemed])
+          end
+          if allowed?(:manage_attendees, line.event) && allowed?(:manage_inventory, line.event)
+            data[:issued_comp_tickets] = hold.tickets.where(parent_ticket_id: nil)
+              .where.not(status: :cancelled).includes(:order)
+              .where(orders: { source: "sponsor_comp" }).order(:id)
+              .map { |t| { id: t.id, attendee_name: t.attendee_name || t.order.buyer_name, order_reference: t.order.reference } }
           end
           data
         end

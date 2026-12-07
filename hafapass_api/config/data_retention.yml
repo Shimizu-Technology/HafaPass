@@ -1149,6 +1149,13 @@
       "action": "keep",
       "pii_columns": ["name"]
     },
+    "sponsor_comp_corrections": {
+      "category": "operational",
+      "period": "7_years_after_year_end",
+      "trigger": "created_at",
+      "action": "keep",
+      "pii_columns": []
+    },
     "sponsor_package_lines": {
       "category": "operational",
       "period": "account_lifetime",
@@ -3649,6 +3656,20 @@
       "per_claim_cap": "non-personal",
       "closed_at": "system",
       "reminder_24h_sent_at": "system",
+      "created_at": "system",
+      "updated_at": "system"
+    },
+    "sponsor_comp_corrections": {
+      "id": "system",
+      "sponsor_package_id": "system",
+      "inventory_allocation_id": "system",
+      "old_ticket_id": "system",
+      "replacement_ticket_id": "system",
+      "actor_id": "system",
+      "request_key_digest": "system",
+      "request_digest": "system",
+      "old_face_value_cents": "non-personal",
+      "replacement_face_value_cents": "non-personal",
       "created_at": "system",
       "updated_at": "system"
     },

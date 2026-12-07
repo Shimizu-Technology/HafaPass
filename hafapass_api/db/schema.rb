@@ -1180,9 +1180,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.datetime "updated_at", null: false
     t.integer "offline_reserved_quantity", default: 0, null: false
     t.bigint "sponsor_package_id"
+    t.integer "corrected_quantity", default: 0, null: false
     t.index ["auto_release_at"], name: "index_unsettled_allocations_on_auto_release_at", where: "((auto_release_at IS NOT NULL) AND (quantity > (issued_quantity + released_quantity)))"
     t.index ["sponsor_package_id"], name: "index_inventory_allocations_on_sponsor_package_id", where: "(sponsor_package_id IS NOT NULL)"
     t.index ["ticket_type_id"], name: "index_inventory_allocations_on_ticket_type_id"
+    t.check_constraint "corrected_quantity >= 0", name: "inventory_allocations_corrected_quantity_nonnegative"
     t.check_constraint "offline_reserved_quantity >= 0", name: "inventory_allocations_offline_reserved_nonnegative"
     t.check_constraint "quantity > 0 AND issued_quantity >= 0 AND released_quantity >= 0 AND (issued_quantity + released_quantity) <= quantity", name: "inventory_allocations_valid_quantities"
   end
@@ -2430,6 +2432,28 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.check_constraint "units > 0", name: "promo_redemptions_units_positive"
   end
 
+  create_table "promoter_commission_adjustments", force: :cascade do |t|
+    t.bigint "order_id", null: false
+    t.bigint "referral_attribution_id", null: false
+    t.bigint "authorized_by_user_id", null: false
+    t.bigint "reconciliation_exception_id", null: false
+    t.bigint "dispute_id"
+    t.string "request_key", limit: 128, null: false
+    t.string "request_digest", limit: 128, null: false
+    t.string "approved_reason", limit: 500, null: false
+    t.integer "authorized_credit_cents", null: false
+    t.datetime "approved_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["authorized_by_user_id"], name: "index_promoter_commission_adjustments_on_authorizer"
+    t.index ["dispute_id"], name: "index_promoter_commission_adjustments_on_dispute_id", unique: true, where: "(dispute_id IS NOT NULL)"
+    t.index ["order_id", "request_key"], name: "index_promoter_commission_adjustments_on_order_request_key", unique: true
+    t.index ["order_id"], name: "index_promoter_commission_adjustments_on_order_id"
+    t.index ["reconciliation_exception_id"], name: "index_promoter_commission_adjustments_on_exception_id"
+    t.index ["referral_attribution_id"], name: "index_promoter_commission_adjustments_on_attribution_id"
+    t.check_constraint "authorized_credit_cents >= 0", name: "promoter_commission_adjustments_authorized_credit_nonnegative"
+  end
+
   create_table "promoter_commission_entries", force: :cascade do |t|
     t.integer "amount_cents", null: false
     t.datetime "created_at", null: false
@@ -2447,6 +2471,25 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.index ["refund_id"], name: "index_promoter_commission_entries_on_refund_id"
     t.check_constraint "amount_cents <> 0", name: "promoter_commission_entries_amount_nonzero"
     t.check_constraint "kind = ANY (ARRAY[0, 1, 2])", name: "promoter_commission_entries_kind_valid"
+  end
+
+  create_table "promoter_commission_sale_effects", force: :cascade do |t|
+    t.bigint "order_id", null: false
+    t.bigint "referral_attribution_id", null: false
+    t.bigint "promoter_id", null: false
+    t.bigint "refund_id"
+    t.bigint "dispute_id"
+    t.integer "reversed_cents", null: false
+    t.datetime "applied_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["dispute_id"], name: "index_promoter_commission_sale_effects_on_dispute_id", unique: true, where: "(dispute_id IS NOT NULL)"
+    t.index ["order_id"], name: "index_promoter_commission_sale_effects_on_order_id"
+    t.index ["promoter_id"], name: "index_promoter_commission_sale_effects_on_promoter_id"
+    t.index ["referral_attribution_id"], name: "index_promoter_commission_sale_effects_on_attribution_id"
+    t.index ["refund_id"], name: "index_promoter_commission_sale_effects_on_refund_id", unique: true, where: "(refund_id IS NOT NULL)"
+    t.check_constraint "((refund_id IS NOT NULL)::integer + (dispute_id IS NOT NULL)::integer) = 1", name: "promoter_commission_sale_effects_source_exclusive"
+    t.check_constraint "reversed_cents >= 0", name: "promoter_commission_sale_effects_reversed_nonnegative"
   end
 
   create_table "promoters", force: :cascade do |t|
@@ -3349,6 +3392,27 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.index ["key"], name: "index_solid_queue_semaphores_on_key", unique: true
   end
 
+  create_table "sponsor_comp_corrections", force: :cascade do |t|
+    t.bigint "sponsor_package_id", null: false
+    t.bigint "inventory_allocation_id", null: false
+    t.bigint "old_ticket_id", null: false
+    t.bigint "replacement_ticket_id", null: false
+    t.bigint "actor_id", null: false
+    t.string "request_key_digest", limit: 64, null: false
+    t.string "request_digest", limit: 64, null: false
+    t.integer "old_face_value_cents"
+    t.integer "replacement_face_value_cents"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_sponsor_comp_corrections_on_actor_id"
+    t.index ["inventory_allocation_id"], name: "index_sponsor_comp_corrections_on_inventory_allocation_id"
+    t.index ["old_ticket_id"], name: "index_sponsor_comp_corrections_on_old_ticket_id"
+    t.index ["old_ticket_id"], name: "index_sponsor_comp_corrections_unique_old_ticket", unique: true
+    t.index ["replacement_ticket_id"], name: "index_sponsor_comp_corrections_on_replacement_ticket_id"
+    t.index ["sponsor_package_id", "request_key_digest"], name: "index_sponsor_comp_corrections_unique_package_key", unique: true
+    t.index ["sponsor_package_id"], name: "index_sponsor_comp_corrections_on_sponsor_package_id"
+  end
+
   create_table "sponsor_package_lines", force: :cascade do |t|
     t.bigint "sponsor_package_id", null: false
     t.bigint "event_id", null: false
@@ -3583,6 +3647,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.index ["event_seat_id"], name: "index_tickets_on_event_seat_id"
     t.index ["event_seat_id"], name: "index_tickets_one_active_per_event_seat", unique: true, where: "((event_seat_id IS NOT NULL) AND (status = ANY (ARRAY[0, 1, 3])))"
     t.index ["holder_user_id"], name: "index_tickets_on_holder_user_id"
+    t.index ["inventory_allocation_id", "cancellation_reason"], name: "index_tickets_allocation_cancellation_reason", where: "((inventory_allocation_id IS NOT NULL) AND (cancellation_reason IS NOT NULL))"
     t.index ["inventory_allocation_id"], name: "index_tickets_on_inventory_allocation_id", where: "(inventory_allocation_id IS NOT NULL)"
     t.index ["last_entry_device_id"], name: "index_tickets_on_last_entry_device_id", where: "(last_entry_device_id IS NOT NULL)"
     t.index ["order_id"], name: "index_tickets_on_order_id"
@@ -4273,6 +4338,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   add_foreign_key "solid_queue_ready_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "solid_queue_recurring_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "solid_queue_scheduled_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
+  add_foreign_key "sponsor_comp_corrections", "inventory_allocations"
+  add_foreign_key "sponsor_comp_corrections", "sponsor_packages"
+  add_foreign_key "sponsor_comp_corrections", "tickets", column: "old_ticket_id"
+  add_foreign_key "sponsor_comp_corrections", "tickets", column: "replacement_ticket_id"
+  add_foreign_key "sponsor_comp_corrections", "users", column: "actor_id"
   add_foreign_key "sponsor_package_lines", "events"
   add_foreign_key "sponsor_package_lines", "inventory_allocations"
   add_foreign_key "sponsor_package_lines", "sponsor_packages"

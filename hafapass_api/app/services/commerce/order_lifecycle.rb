@@ -232,13 +232,17 @@ module Commerce
             if hold.allocation_drawn? && !completed_late
               allocation_ids_by_item[hold.order_item_id] = hold.inventory_allocation_draws.order(:id).flat_map do |draw|
                 allocation = draw.inventory_allocation
-                allocation.update!(issued_quantity: allocation.issued_quantity + draw.quantity)
+                unless order.skip_allocation_stock_increment
+                  allocation.update!(issued_quantity: allocation.issued_quantity + draw.quantity)
+                end
                 Array.new(draw.quantity, allocation.id)
               end
             end
-            hold.ticket_type.increment!(:quantity_sold, hold.quantity)
-            if hold.pricing_tier
-              hold.pricing_tier.increment!(:quantity_sold, hold.quantity)
+            unless order.skip_allocation_stock_increment
+              hold.ticket_type.increment!(:quantity_sold, hold.quantity)
+              if hold.pricing_tier
+                hold.pricing_tier.increment!(:quantity_sold, hold.quantity)
+              end
             end
             if reopen_expired
               hold.update!(status: :consumed, consumed_at: Time.current, released_at: nil, release_reason: nil)

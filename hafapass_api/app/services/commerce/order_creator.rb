@@ -213,7 +213,7 @@ module Commerce
         end
         validate_launch_scope!
         at = Time.current.utc
-        unless sales_open_under_lock?(at)
+        unless @sponsor_comp_context&.correction? || sales_open_under_lock?(at)
           if event.sales_blocker(at: at) == :pass_nights_cancelled
             raise CheckoutError, "All included nights for this pass have been cancelled"
           end
@@ -314,6 +314,8 @@ module Commerce
           age_acknowledgement_scope: age_evidence[:scope],
           expires_at: expires_at
         )
+
+        order.skip_allocation_stock_increment = true if @sponsor_comp_context&.correction?
 
         if event.live_money_proof_candidate?
           LiveMoneyProofAuthorizations::Manager.claim!(
@@ -869,8 +871,10 @@ module Commerce
       # An earlier recipient's completion in this transaction advanced the
       # issued counter through another instance of this already locked row.
       allocation.reload
-      if allocation.remaining_quantity(at: at) < quantity
-        raise StockUnavailable, "There are not enough unassigned tickets in #{allocation.name}."
+      unless @sponsor_comp_context.correction?
+        if allocation.remaining_quantity(at: at) < quantity
+          raise StockUnavailable, "There are not enough unassigned tickets in #{allocation.name}."
+        end
       end
 
       { allocation => quantity }
@@ -954,7 +958,7 @@ module Commerce
       provisional_session = Seating::Credential.find_session(seat_hold_token) if seat_hold_token.present?
       provisional_holds = provisional_session&.seat_holds&.status_active&.includes(:pricing_tier)&.to_a || []
       at = Time.current.utc
-      unless sales_open_under_lock?(at)
+      unless @sponsor_comp_context&.correction? || sales_open_under_lock?(at)
         raise SalesClosed.new("This event is not currently on sale", at: at)
       end
       if offer && !offer.active?(at: at)
@@ -987,7 +991,7 @@ module Commerce
         if ticket_type.pass? && !ticket_type.included_events.where.not(status: Event::INELIGIBLE_PASS_NIGHT_STATUSES).exists?
           raise CheckoutError, "All included nights for this pass have been cancelled"
         end
-        unless sponsor_comp ? sponsor_comp_issuable?(ticket_type, at) : ticket_type.on_sale?(at: at)
+        unless (sponsor_comp && @sponsor_comp_context.correction?) || (sponsor_comp ? sponsor_comp_issuable?(ticket_type, at) : ticket_type.on_sale?(at: at))
           raise SalesClosed.new("#{ticket_type.name} is not currently on sale", at: at)
         end
         seat_holds = seat_hold_selection(ticket_type.id)
