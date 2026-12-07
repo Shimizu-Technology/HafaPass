@@ -175,4 +175,77 @@ RSpec.describe "Ticket email PDF attachments", type: :request do
     expect(order_payload).not_to have_key("attachments")
     expect(order_payload.fetch("html")).not_to include("attached as PDFs")
   end
+
+  describe "Japanese buyer notices" do
+    let(:ticket) { wallet_ticket(locale: "ja") }
+    let(:ja_notice) do
+      { ticket_documents: { notice: {
+        invalid_title: "この#{PdfCjkHelpers::KANJI}は無効です",
+        invalid_body: "#{PdfCjkHelpers::HIRAGANA}・#{PdfCjkHelpers::KATAKANA}：#{PdfCjkHelpers::MIXED}をHåfaPassで確認してください。" \
+          "#{PdfCjkHelpers::LONG_CJK}",
+        unprintable_title: "HåfaPassで#{PdfCjkHelpers::KATAKANA}を開く",
+        unprintable_body: "このメールの#{PdfCjkHelpers::HIRAGANA}リンクをご利用ください。"
+      } } }
+    end
+
+    before do
+      ticket.event.update!(title: "#{PdfCjkHelpers::MIXED} #{PdfCjkHelpers::LONG_CJK}")
+      ticket.update!(attendee_name: "山田 #{PdfCjkHelpers::LONG_CJK}")
+    end
+
+    def invalidated_notice
+      attachment = TicketEmailAttachments.for([ticket]).sole
+      ticket.rotate_scan_credential!
+      get attachment_path(attachment)
+      expect(response).to have_http_status(:ok)
+      pdf_reader(response.body)
+    end
+
+    it "words the notice in Japanese with embedded Japanese fonts, wrapped inside the page" do
+      with_locales_enabled(%w[en ja])
+
+      with_runtime_translations(:ja, ja_notice) do
+        reader = invalidated_notice
+        text = expect_clean_cjk_pdf(reader)
+        expect(text).to include("HåfaPass", "この日本語チケット・領収書は無効です")
+        expect(squish_cjk(text)).to include(squish_cjk(I18n.t("ticket_documents.notice.invalid_body", locale: :ja)))
+        expect(text).not_to include("This ticket is no longer valid", ticket.event.title, ticket.attendee_name, ticket.scan_credential)
+        expect(embedded_font_names(reader)).to include(a_string_matching(/NotoSansJP/), a_string_matching(/NotoSans-Bold/))
+      end
+    end
+
+    it "words the unprintable-ticket notice in Japanese" do
+      with_locales_enabled(%w[en ja])
+      allow_any_instance_of(TicketPdfGenerator).to receive(:generate).and_raise(TicketPdfGenerator::UnsupportedCharacterError)
+
+      with_runtime_translations(:ja, ja_notice) do
+        get attachment_path(TicketEmailAttachments.for([ticket]).sole)
+        text = expect_clean_cjk_pdf(pdf_reader(response.body))
+        expect(text).to include("HåfaPassでカタカナを開く", "このメールのひらがなリンクをご利用ください。")
+      end
+    end
+
+    it "keeps the notice in English for a persisted Japanese order while Japanese is disabled" do
+      with_runtime_translations(:ja, ja_notice) do
+        text = expect_clean_cjk_pdf(invalidated_notice)
+        expect(text).to include("This ticket is no longer valid", "Open HåfaPass and sign in to see its current status.")
+        expect(text).not_to include("無効")
+      end
+    end
+
+    it "falls back to English for missing, blank and Unicode-whitespace notice strings" do
+      with_locales_enabled(%w[en ja])
+
+      with_runtime_translations(:ja, ticket_documents: { notice: { invalid_title: "\u3000", invalid_body: "\u00A0" } }) do
+        text = expect_clean_cjk_pdf(invalidated_notice)
+        expect(text).to include("This ticket is no longer valid", "Open HåfaPass and sign in to see its current status.")
+      end
+
+      allow_any_instance_of(TicketPdfGenerator).to receive(:generate).and_raise(TicketPdfGenerator::UnsupportedCharacterError)
+      get attachment_path(TicketEmailAttachments.for([ticket.reload]).sole)
+      # Ja has no committed notice copy, so this is the missing-key path.
+      expect(expect_clean_cjk_pdf(pdf_reader(response.body)).squish).to include("Open your ticket in HåfaPass",
+        "This ticket contains text that cannot be printed. Use the ticket link in this email.")
+    end
+  end
 end

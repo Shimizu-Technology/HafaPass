@@ -138,4 +138,98 @@ RSpec.describe TicketPdfGenerator do
     text = read_pdf.pages.map(&:text).join("\n")
     expect(text).not_to include("Get directions", "Secret lot behind building", "13.514321")
   end
+
+  describe "Japanese buyer tickets" do
+    let(:ja_labels) do
+      { ticket_documents: { pdf: {
+        rehearsal_title: "テストチケット（#{PdfCjkHelpers::HIRAGANA}）",
+        rehearsal_hint: "#{PdfCjkHelpers::KATAKANA}テスト専用です",
+        ticket_number: "チケット番号",
+        date_format: "%Y年%-m月%-d日",
+        time_format: "%H:%M",
+        seller_line: "販売元：%{seller} · チケットサービス：%{service}",
+        get_directions: "道順を見る",
+        age_badge: "%{age}歳以上 · 写真付き身分証明書が必要"
+      } } }
+    end
+
+    before do
+      event.update!(title: PdfCjkHelpers::MIXED, venue_name: "グアム日本会館", venue_address: "タモン 東京通り 1-2",
+        latitude: 13.514321, longitude: 144.806543, getting_there_notes: "#{PdfCjkHelpers::HIRAGANA}の駐車場をご利用ください")
+      ticket_type.update!(name: "#{PdfCjkHelpers::HIRAGANA} #{PdfCjkHelpers::KATAKANA} #{PdfCjkHelpers::KANJI}")
+      ticket.update!(attendee_name: "山田 #{PdfCjkHelpers::LONG_CJK}")
+      order.update!(locale: "ja")
+    end
+
+    it "renders runtime Japanese labels and CJK organizer text with embedded Japanese fonts and an untouched QR" do
+      with_locales_enabled(%w[en ja])
+      expect(RQRCode::QRCode).to receive(:new).with(ticket.scan_credential, level: :m).and_call_original
+
+      with_runtime_translations(:ja, ja_labels) do
+        reader = read_pdf
+        text = expect_clean_cjk_pdf(reader)
+        expect(text).to include(PdfCjkHelpers::MIXED, ticket_type.name, "グアム日本会館", "タモン 東京通り 1-2",
+          "テストチケット（ひらがな）", "カタカナテスト専用です", "チケット番号", "道順を見る", "2026年10月12日", "18:00 – 20:00",
+          "販売元：#{event.organizer_profile.business_name} · チケットサービス：HåfaPass", "HP-T#{ticket.id}")
+        expect(text).not_to include("TEST TICKET - REHEARSAL ONLY", "Get directions", ticket.attendee_name, ticket.scan_credential)
+        expect(embedded_font_names(reader)).to include(a_string_matching(/NotoSansJP/), a_string_matching(/NotoSans-Bold/))
+      end
+    end
+
+    it "wraps a long Japanese event title onto continuation pages without dropping or clipping text" do
+      with_locales_enabled(%w[en ja])
+      event.update!(title: "#{PdfCjkHelpers::MIXED} #{PdfCjkHelpers::LONG_CJK * 3}")
+
+      with_runtime_translations(:ja, ja_labels) do
+        reader = read_pdf
+        expect_clean_cjk_pdf(reader)
+        header = ["HåfaPass", "テストチケット（ひらがな）"]
+        body = reader.pages.map { |page| header.reduce(page.text(skip_overlapping: false)) { |text, line| text.gsub(line, "") } }.join
+        expect(squish_cjk(body)).to include(squish_cjk(event.title))
+        expect(reader.page_count).to be > 1
+        expect(reader.pages.last.text).to include("HP-T#{ticket.id}", "カタカナテスト専用です")
+      end
+    end
+
+    it "shrinks a long translated header label to stay inside the fixed header" do
+      with_locales_enabled(%w[en ja])
+      header = "テストチケット・リハーサル専用・#{PdfCjkHelpers::LONG_CJK}"
+
+      with_runtime_translations(:ja, ticket_documents: { pdf: { rehearsal_title: header } }) do
+        reader = read_pdf
+        expect_clean_cjk_pdf(reader)
+        expect(reader.page_count).to eq(1)
+      end
+    end
+
+    it "renders English labels for a persisted Japanese order while Japanese is disabled" do
+      with_runtime_translations(:ja, ja_labels) do
+        reader = read_pdf
+        text = expect_clean_cjk_pdf(reader)
+        expect(text).to include("TEST TICKET - REHEARSAL ONLY", "TICKET #", "Get directions", "Monday, October 12, 2026",
+          "6:00 PM – 8:00 PM", PdfCjkHelpers::MIXED, ticket_type.name)
+        expect(text).not_to include("テストチケット", "チケット番号", "道順を見る")
+      end
+    end
+
+    it "falls back to English for missing, blank, Unicode-whitespace and placeholder-mismatched labels" do
+      with_locales_enabled(%w[en ja])
+      # Drop the committed Japanese labels so every other key is missing.
+      I18n.backend.eager_load!
+      I18n.backend.translations[:ja]&.delete(:ticket_documents)
+
+      with_runtime_translations(:ja, ticket_documents: { pdf: {
+        rehearsal_title: "\u3000",
+        rehearsal_hint: " \u00A0 ",
+        ticket_number: "チケット番号",
+        seller_line: "販売元：%{merchant}"
+      } }) do
+        text = expect_clean_cjk_pdf(read_pdf)
+        expect(text).to include("TEST TICKET - REHEARSAL ONLY", "For testing only - no real event admission", "チケット番号",
+          "Get directions", "Sold by #{event.organizer_profile.business_name} · Tickets by HåfaPass")
+      end
+    ensure
+      I18n.reload!
+    end
+  end
 end

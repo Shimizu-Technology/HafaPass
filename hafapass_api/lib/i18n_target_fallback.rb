@@ -84,6 +84,19 @@ module I18nTargetFallback
     extract_placeholders(translated) == extract_placeholders(english)
   end
 
+  # Render-time lookup for buyer documents: the target string when it is
+  # present, non-blank (including Unicode whitespace) and keeps the English
+  # placeholders, otherwise the English source. Never returns a
+  # "translation missing" marker for keys that exist in English.
+  def translate(key, locale:, **params)
+    english = I18n.t(key, locale: :en)
+    localized = I18n.t(key, locale: locale, fallback: false, default: "") unless locale.to_s == "en"
+    template = compatible_string?(english, localized) ? localized : english
+    params.empty? ? template : I18n.interpolate(template, params)
+  rescue I18n::MissingInterpolationArgument, I18n::ReservedInterpolationKey
+    I18n.t(key, locale: :en, **params)
+  end
+
   def compatible_tree(english, translated)
     case english
     when Hash
