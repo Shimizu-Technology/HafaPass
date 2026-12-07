@@ -59,6 +59,16 @@ RSpec.describe "Organizer partner stats links", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
     end
 
+    it "creates successfully when an expired unrevoked link exists" do
+      expired = create(:partner_stats_link, promoter: promoter, event: event)
+      expired.update_columns(expires_at: 1.day.ago)
+      post "/api/v1/organizer/events/#{event.id}/partner_stats_links",
+        params: { promoter_id: promoter.id }, headers: headers_for(finance_user)
+      expect(response).to have_http_status(:created)
+      expect(expired.reload.revoked_at).to be_present
+      expect(PartnerStatsLink.active.where(promoter_id: promoter.id, event_id: event.id).count).to eq(1)
+    end
+
     it "rejects cross-event promoter" do
       other_event = create(:event, :published, organizer_profile: profile)
       other_promoter = create(:promoter, event: other_event)
@@ -166,6 +176,15 @@ RSpec.describe "Organizer partner stats links", type: :request do
       post "/api/v1/organizer/events/#{event.id}/partner_stats_links/rotate",
         params: { promoter_id: promoter.id }, headers: headers_for(marketer)
       expect(response).to have_http_status(:forbidden)
+    end
+
+    it "rotates successfully when an expired unrevoked link exists" do
+      original_link.update_columns(expires_at: 1.day.ago)
+      post "/api/v1/organizer/events/#{event.id}/partner_stats_links/rotate",
+        params: { promoter_id: promoter.id }, headers: headers_for(finance_user)
+      expect(response).to have_http_status(:ok)
+      expect(original_link.reload.revoked_at).to be_present
+      expect(PartnerStatsLink.active.where(promoter_id: promoter.id, event_id: event.id).count).to eq(1)
     end
   end
 

@@ -1,4 +1,8 @@
+import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
+import { BarChart3, Check, Link2, Loader2 } from 'lucide-react'
+import apiClient from '../../api/client'
 import { formatRegistrationAnswer } from '../../utils/eventToolFormat'
 import { serviceDayString } from '../../utils/reEntryRules'
 
@@ -351,7 +355,102 @@ function calculatedAt(value, timezone) {
   }
 }
 
-export function PartnerSalesReport({ data }) {
+function StatsLinkRow({ eventId, promoterId, link, onUpdate }) {
+  const { t } = useTranslation()
+  const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState(false)
+
+  const create = useCallback(async () => {
+    setBusy(true)
+    try {
+      const res = await apiClient.post(`/organizer/events/${eventId}/partner_stats_links`, { promoter_id: promoterId })
+      onUpdate(promoterId, res.data)
+    } catch { /* handled by caller */ }
+    finally { setBusy(false) }
+  }, [eventId, promoterId, onUpdate])
+
+  const revealAndCopy = useCallback(async () => {
+    setBusy(true)
+    try {
+      const res = await apiClient.post(`/organizer/events/${eventId}/partner_stats_links/reveal`, { promoter_id: promoterId })
+      const url = `${window.location.origin}/partner-stats#${res.data.fragment_url}`
+      try { await navigator.clipboard.writeText(url) } catch { window.prompt(t('partnerStats.copyStatsLink'), url) }
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    } catch { /* handled by caller */ }
+    finally { setBusy(false) }
+  }, [eventId, promoterId, t])
+
+  const rotate = useCallback(async () => {
+    if (!window.confirm(t('partnerStats.confirmRotate'))) return
+    setBusy(true)
+    try {
+      const res = await apiClient.post(`/organizer/events/${eventId}/partner_stats_links/rotate`, { promoter_id: promoterId })
+      onUpdate(promoterId, res.data)
+    } catch { /* handled by caller */ }
+    finally { setBusy(false) }
+  }, [eventId, promoterId, onUpdate, t])
+
+  const revoke = useCallback(async () => {
+    if (!window.confirm(t('partnerStats.confirmRevoke'))) return
+    setBusy(true)
+    try {
+      await apiClient.post(`/organizer/events/${eventId}/partner_stats_links/revoke`, { promoter_id: promoterId })
+      onUpdate(promoterId, null)
+    } catch { /* handled by caller */ }
+    finally { setBusy(false) }
+  }, [eventId, promoterId, onUpdate, t])
+
+  if (busy) return <Loader2 className="h-4 w-4 animate-spin text-neutral-400" />
+
+  if (link?.active) return <span className="flex flex-wrap items-center gap-2">
+    <button type="button" className="btn-secondary inline-flex min-h-9 items-center gap-1.5 px-3 text-xs" onClick={revealAndCopy}>
+      {copied ? <><Check aria-hidden="true" className="h-3.5 w-3.5 text-emerald-600" /> {t('partnerStats.linkCopied')}</> : <><Link2 aria-hidden="true" className="h-3.5 w-3.5" /> {t('partnerStats.copyStatsLink')}</>}
+    </button>
+    <button type="button" className="btn-secondary inline-flex min-h-9 items-center gap-1.5 px-3 text-xs" onClick={rotate}>{t('partnerStats.rotateLink')}</button>
+    <button type="button" className="inline-flex min-h-9 items-center gap-1.5 px-3 text-xs text-red-600 hover:bg-red-50 rounded-lg" onClick={revoke}>{t('partnerStats.revokeLink')}</button>
+  </span>
+
+  return <button type="button" className="btn-secondary inline-flex min-h-9 items-center gap-1.5 px-3 text-xs" onClick={create}>
+    <BarChart3 aria-hidden="true" className="h-3.5 w-3.5" /> {t('partnerStats.shareStats')}
+  </button>
+}
+
+function StatsLinkSection({ eventId, partners }) {
+  const { t } = useTranslation()
+  const [links, setLinks] = useState({})
+  const [loaded, setLoaded] = useState(false)
+
+  useEffect(() => {
+    if (!eventId) return
+    apiClient.get(`/organizer/events/${eventId}/partner_stats_links`)
+      .then(res => {
+        const map = {}
+        for (const link of (res.data?.links || [])) map[link.promoter_id] = link
+        setLinks(map)
+      })
+      .catch(() => {})
+      .finally(() => setLoaded(true))
+  }, [eventId])
+
+  const handleUpdate = useCallback((promoterId, linkData) => {
+    setLinks(prev => ({ ...prev, [promoterId]: linkData }))
+  }, [])
+
+  if (!loaded || partners.length === 0) return null
+
+  return <section className="mt-6 space-y-3">
+    <h4 className="text-lg font-bold">{t('partnerStats.title')}</h4>
+    <div className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 bg-white">
+      {partners.map(p => <div key={p.partner_id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+        <span className="text-sm font-medium">{p.name} <span className="font-normal text-neutral-500">({p.code})</span></span>
+        <StatsLinkRow eventId={eventId} promoterId={p.partner_id} link={links[p.partner_id]} onUpdate={handleUpdate} />
+      </div>)}
+    </div>
+  </section>
+}
+
+export function PartnerSalesReport({ data, eventId }) {
   const partners = data.partners || []
   const totals = data.totals
   const names = Object.fromEntries(partners.map(row => [row.partner_id, row.name]))
@@ -392,5 +491,6 @@ export function PartnerSalesReport({ data }) {
       columns={[['sales', 'Sales'], ['gross_charged_cents', 'Gross charged']]} />
     <DatedTable label="Refunds by refund date" rows={data.refunds_by_refund_date} names={names}
       columns={[['refunds', 'Refunds'], ['refunded_cents', 'Refunded']]} />
+    {eventId && <StatsLinkSection eventId={eventId} partners={partners} />}
   </>
 }

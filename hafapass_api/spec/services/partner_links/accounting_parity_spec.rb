@@ -118,7 +118,6 @@ RSpec.describe "3-surface accounting parity (p1.15)", type: :request do
 
   context "synthetic over-reversal fixture (Issue #303 cents)" do
     it "matches 0, 700 and 600 cents across organizer JSON, CSV and public lookup" do
-      skip "Requires p1.14 promoter_commission_adjustments table (runs after merge)" unless ActiveRecord::Base.connection.table_exists?(:promoter_commission_adjustments)
       order = sale(subtotal: 10_000)
       earn(order, 1_000)
 

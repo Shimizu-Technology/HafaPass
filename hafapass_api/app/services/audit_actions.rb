@@ -893,7 +893,7 @@ class AuditActions
     # p1.15. Partner stats link lifecycle (scoped `:view_finance`).
     define registry, area: "promotions", audience: %w[org_owner org_finance],
       tenant: true, event_required: true,
-      snapshots: %w[promoter_id expires_at], metadata: %w[old_link_id], actions: {
+      snapshots: %w[promoter_id expires_at old_link_id], metadata: %w[promoter_id old_link_id], actions: {
         "partner_stats_link.created" => "Created a shareable partner stats link.",
         "partner_stats_link.revealed" => "Revealed a partner stats link credential.",
         "partner_stats_link.rotated" => "Rotated a partner stats link credential.",

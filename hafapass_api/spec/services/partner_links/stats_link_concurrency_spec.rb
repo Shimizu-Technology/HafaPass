@@ -9,6 +9,14 @@ require "rails_helper"
 RSpec.describe "Partner stats link concurrency", :non_transactional do
   self.use_transactional_tests = false
 
+  after do
+    db = ActiveRecord::Base.connection_db_config.configuration_hash[:database]
+    raise "Refusing cleanup on #{db}" unless db.to_s.match?(/\Ahafapass_(?:p115|api)_test\z/)
+
+    PartnerStatsLink.delete_all
+    Promoter.delete_all
+  end
+
   def run_concurrently(count, ready_timeout: 15)
     ready = Queue.new
     go = Queue.new

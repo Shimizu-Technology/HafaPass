@@ -59,16 +59,14 @@ export default function PartnerStatsPage() {
     fetch(`${baseUrl}/partner_stats/lookup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      referrerPolicy: 'no-referrer',
       body: JSON.stringify({ credential: hash }),
       signal: controller.signal,
     })
       .then(async res => {
         const body = await res.json()
         if (!res.ok) {
-          const code = body?.error
-          if (code === 'credential_expired') setError('expiredLink')
-          else if (code === 'credential_revoked') setError('revokedLink')
-          else setError('invalidLink')
+          setError('invalidLink')
         } else {
           setData(body)
         }

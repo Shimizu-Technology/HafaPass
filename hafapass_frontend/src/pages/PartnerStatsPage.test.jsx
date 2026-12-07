@@ -73,37 +73,34 @@ describe('PartnerStatsPage', () => {
     expect(screen.getByText('$100.00')).toBeInTheDocument()
   })
 
-  it('shows expired error for expired credentials', async () => {
+  it('passes referrerPolicy no-referrer on the fetch call', async () => {
     Object.defineProperty(window, 'location', {
-      value: { ...window.location, hash: '#expired-token' },
+      value: { ...window.location, hash: '#rp-token' },
       writable: true,
     })
 
     fetchSpy.mockResolvedValueOnce({
-      ok: false,
-      json: async () => ({ error: 'credential_expired' }),
+      ok: true,
+      json: async () => ({
+        partner: { name: 'RP', code: 'RP', category: null },
+        event: { id: 1, timezone: 'UTC', currency: 'usd' },
+        calculated_at: '2026-12-08T00:00:00Z',
+        commission_base: '',
+        totals: { visits: 0, sales: 0, gross_charged_cents: 0, refunds: 0, refunded_cents: 0, net_charged_cents: 0, units_sold: 0, units_returned: 0, net_units: 0, admission_credentials: 0, admitted: 0, commission: { booked_cents: 0 } },
+        visits_by_date: [], sales_by_completion_date: [], refunds_by_refund_date: [],
+        expires_at: '2027-03-08T00:00:00Z',
+      }),
     })
 
-    renderPage('#expired-token')
-    expect(await screen.findByText('partnerStats.expiredLink')).toBeInTheDocument()
+    renderPage('#rp-token')
+    await screen.findByRole('heading', { name: 'RP' })
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ referrerPolicy: 'no-referrer' }),
+    )
   })
 
-  it('shows revoked error for revoked credentials', async () => {
-    Object.defineProperty(window, 'location', {
-      value: { ...window.location, hash: '#revoked-token' },
-      writable: true,
-    })
-
-    fetchSpy.mockResolvedValueOnce({
-      ok: false,
-      json: async () => ({ error: 'credential_revoked' }),
-    })
-
-    renderPage('#revoked-token')
-    expect(await screen.findByText('partnerStats.revokedLink')).toBeInTheDocument()
-  })
-
-  it('shows invalid error for bad credentials', async () => {
+  it('shows uniform invalid error for any rejected credential', async () => {
     Object.defineProperty(window, 'location', {
       value: { ...window.location, hash: '#bad-token' },
       writable: true,

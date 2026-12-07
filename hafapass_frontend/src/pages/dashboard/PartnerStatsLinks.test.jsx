@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import apiClient, { setAuthTokenGetter } from '../../api/client'
 import SalesToolsPage from './SalesToolsPage'
 
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: key => key, i18n: { resolvedLanguage: 'en', language: 'en' } }),
+}))
 vi.mock('qrcode.react', async original => {
   const actual = await original()
   const { forwardRef } = await vi.importActual('react')
@@ -38,7 +41,7 @@ function setupApi(permissions) {
     if (path.endsWith('/promoters')) {
       return Promise.resolve({ data: { promoters: [{ id: 7, name: 'Test Partner', category: 'bar', code: 'TEST1', commission_bps: 500, attributed_orders: 2, net_commission_cents: 100 }] } })
     }
-    if (path.endsWith('/partner_stats_links')) return Promise.resolve({ data: { link: null } })
+    if (path.endsWith('/partner_stats_links')) return Promise.resolve({ data: { links: [] } })
     if (path.endsWith('/promo_codes')) return Promise.resolve({ data: [] })
     const resource = path.split('/').at(-1)
     return Promise.resolve({ data: { [resource]: [] } })
@@ -79,15 +82,28 @@ describe('Partner stats link controls on SalesToolsPage', () => {
   it('shows "Share stats" button when user has view_finance permission', async () => {
     setupApi({ view_finance: true })
     renderPage()
-    expect(await screen.findByText('Share stats')).toBeInTheDocument()
+    expect(await screen.findByText('partnerStats.shareStats')).toBeInTheDocument()
   })
 
   it('hides stats link controls when user lacks view_finance permission', async () => {
     setupApi({ view_finance: false })
     renderPage()
     await screen.findByText('Test Partner')
-    expect(screen.queryByText('Share stats')).not.toBeInTheDocument()
-    expect(screen.queryByText('Copy stats link')).not.toBeInTheDocument()
+    expect(screen.queryByText('partnerStats.shareStats')).not.toBeInTheDocument()
+    expect(screen.queryByText('partnerStats.copyStatsLink')).not.toBeInTheDocument()
+  })
+
+  it('shows controls for finance-only user (view_finance: true, manage_marketing: false)', async () => {
+    setupApi({ view_finance: true, manage_marketing: false })
+    renderPage()
+    await waitFor(() => expect(screen.queryByText('partnerStats.shareStats')).not.toBeInTheDocument())
+  })
+
+  it('hides controls for marketing-only user (view_finance: false, manage_marketing: true)', async () => {
+    setupApi({ view_finance: false, manage_marketing: true })
+    renderPage()
+    await screen.findByText('Test Partner')
+    expect(screen.queryByText('partnerStats.shareStats')).not.toBeInTheDocument()
   })
 
   it('creates a stats link on click', async () => {
@@ -97,7 +113,7 @@ describe('Partner stats link controls on SalesToolsPage', () => {
     })
     const user = userEvent.setup()
     renderPage()
-    await user.click(await screen.findByText('Share stats'))
+    await user.click(await screen.findByText('partnerStats.shareStats'))
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
       '/organizer/events/42/partner_stats_links',
       { promoter_id: 7 },
@@ -111,16 +127,16 @@ describe('Partner stats link controls on SalesToolsPage', () => {
         return Promise.resolve({ data: { promoters: [{ id: 7, name: 'Test Partner', category: 'bar', code: 'TEST1', commission_bps: 500, attributed_orders: 2, net_commission_cents: 100 }] } })
       }
       if (path.endsWith('/partner_stats_links')) {
-        return Promise.resolve({ data: { id: 1, promoter_id: 7, event_id: 42, active: true, expires_at: '2027-03-08T00:00:00Z', created_at: '2026-12-08T00:00:00Z' } })
+        return Promise.resolve({ data: { links: [{ id: 1, promoter_id: 7, event_id: 42, active: true, expires_at: '2027-03-08T00:00:00Z', created_at: '2026-12-08T00:00:00Z' }] } })
       }
       if (path.endsWith('/promo_codes')) return Promise.resolve({ data: [] })
       const resource = path.split('/').at(-1)
       return Promise.resolve({ data: { [resource]: [] } })
     })
     renderPage()
-    expect(await screen.findByText('Copy stats link')).toBeInTheDocument()
-    expect(screen.getByText('Rotate')).toBeInTheDocument()
-    expect(screen.getByText('Revoke')).toBeInTheDocument()
+    expect(await screen.findByText('partnerStats.copyStatsLink')).toBeInTheDocument()
+    expect(screen.getByText('partnerStats.rotateLink')).toBeInTheDocument()
+    expect(screen.getByText('partnerStats.revokeLink')).toBeInTheDocument()
   })
 
   it('revokes a stats link with confirmation', async () => {
@@ -131,7 +147,7 @@ describe('Partner stats link controls on SalesToolsPage', () => {
         return Promise.resolve({ data: { promoters: [{ id: 7, name: 'Test Partner', category: 'bar', code: 'TEST1', commission_bps: 500, attributed_orders: 2, net_commission_cents: 100 }] } })
       }
       if (path.endsWith('/partner_stats_links')) {
-        return Promise.resolve({ data: { id: 1, promoter_id: 7, event_id: 42, active: true, expires_at: '2027-03-08T00:00:00Z', created_at: '2026-12-08T00:00:00Z' } })
+        return Promise.resolve({ data: { links: [{ id: 1, promoter_id: 7, event_id: 42, active: true, expires_at: '2027-03-08T00:00:00Z', created_at: '2026-12-08T00:00:00Z' }] } })
       }
       if (path.endsWith('/promo_codes')) return Promise.resolve({ data: [] })
       const resource = path.split('/').at(-1)
@@ -140,7 +156,7 @@ describe('Partner stats link controls on SalesToolsPage', () => {
     apiClient.post.mockResolvedValueOnce({ data: { id: 1, active: false, revoked_at: '2026-12-08T00:00:00Z' } })
     const user = userEvent.setup()
     renderPage()
-    await user.click(await screen.findByText('Revoke'))
+    await user.click(await screen.findByText('partnerStats.revokeLink'))
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
       '/organizer/events/42/partner_stats_links/revoke',
       { promoter_id: 7 },

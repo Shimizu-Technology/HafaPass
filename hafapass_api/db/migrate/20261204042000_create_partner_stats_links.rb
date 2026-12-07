@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-class CreatePartnerStatsLinks < ActiveRecord::Migration[7.2]
+class CreatePartnerStatsLinks < ActiveRecord::Migration[8.1]
   def change
     create_table :partner_stats_links do |t|
       t.references :promoter, null: false, foreign_key: { to_table: :promoters }

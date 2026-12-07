@@ -5,6 +5,10 @@ class Api::V1::PartnerStatsController < ApplicationController
   skip_before_action :enforce_launch_capability
   before_action :set_security_headers
 
+  rescue_from PartnerStatsLink::MissingSecretError do
+    render json: { error: "service_unavailable" }, status: :service_unavailable
+  end
+
   def lookup
     credential = params.dig(:credential).to_s.strip
     if credential.blank?
@@ -19,15 +23,15 @@ class Api::V1::PartnerStatsController < ApplicationController
       return
     end
 
-    report = PartnerLinks::ReportService.new(event: link.event)
-    partner_data = report.report[:partners]&.find { |p| p[:partner_id] == link.promoter_id }
+    report_data = PartnerLinks::ReportService.new(event: link.event).report
+    partner_data = report_data[:partners]&.find { |p| p[:partner_id] == link.promoter_id }
 
     unless partner_data
       render json: { error: "invalid_credential" }, status: :unauthorized
       return
     end
 
-    render json: aggregate_response(link, partner_data, report)
+    render json: aggregate_response(link, partner_data, report_data)
   end
 
   private
@@ -37,16 +41,16 @@ class Api::V1::PartnerStatsController < ApplicationController
     response.headers["Referrer-Policy"] = "no-referrer"
   end
 
-  def aggregate_response(link, partner_data, report)
+  def aggregate_response(link, partner_data, report_data)
     {
       partner: {
         name: partner_data[:name],
         code: partner_data[:code],
         category: partner_data[:category]
       },
-      event: report.report[:event],
-      calculated_at: report.report[:calculated_at],
-      commission_base: report.report[:commission_base],
+      event: report_data[:event],
+      calculated_at: report_data[:calculated_at],
+      commission_base: report_data[:commission_base],
       totals: {
         visits: partner_data[:visits],
         sales: partner_data[:sales],
@@ -61,9 +65,9 @@ class Api::V1::PartnerStatsController < ApplicationController
         admitted: partner_data[:admitted],
         commission: partner_data[:commission]
       },
-      visits_by_date: filter_partner(report.report[:visits_by_date], link.promoter_id),
-      sales_by_completion_date: filter_partner(report.report[:sales_by_completion_date], link.promoter_id),
-      refunds_by_refund_date: filter_partner(report.report[:refunds_by_refund_date], link.promoter_id),
+      visits_by_date: filter_partner(report_data[:visits_by_date], link.promoter_id),
+      sales_by_completion_date: filter_partner(report_data[:sales_by_completion_date], link.promoter_id),
+      refunds_by_refund_date: filter_partner(report_data[:refunds_by_refund_date], link.promoter_id),
       expires_at: link.expires_at.iso8601
     }
   end

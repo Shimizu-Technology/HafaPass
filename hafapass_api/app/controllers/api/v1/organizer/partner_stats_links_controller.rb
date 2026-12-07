@@ -1,18 +1,29 @@
 # frozen_string_literal: true
 
 class Api::V1::Organizer::PartnerStatsLinksController < Api::V1::Organizer::EventResourcesController
+  before_action :set_no_store_header
+  rescue_from PartnerStatsLink::MissingSecretError, with: :secret_unavailable
+
   def show
-    response.headers["Cache-Control"] = "no-store"
-    link = event.partner_stats_links.active.find_by(promoter_id: params[:promoter_id])
-    render json: link ? serialize_link(link) : { link: nil }
+    if params[:promoter_id].present?
+      promoter = event.promoters.find(params[:promoter_id])
+      link = promoter.partner_stats_links.active.find_by(event_id: event.id)
+      render json: link ? serialize_link(link) : { link: nil }
+    else
+      links = PartnerStatsLink.active.where(event_id: event.id, promoter_id: event.promoters.select(:id))
+      render json: { links: links.map { |l| serialize_link(l) } }
+    end
   end
 
   def create
     with_partner_lock(params[:promoter_id]) do |_org, evt, promoter|
-      existing = PartnerStatsLink.active.find_by(promoter_id: promoter.id, event_id: evt.id)
+      existing = PartnerStatsLink.where(revoked_at: nil, promoter_id: promoter.id, event_id: evt.id).lock.first
       if existing
-        render json: { error: "Active link already exists" }, status: :unprocessable_entity
-        next
+        if existing.active?
+          render json: { error: "Active link already exists" }, status: :unprocessable_entity
+          next
+        end
+        existing.revoke!(user: current_user)
       end
 
       link = PartnerStatsLink.new(
@@ -44,7 +55,7 @@ class Api::V1::Organizer::PartnerStatsLinksController < Api::V1::Organizer::Even
 
   def rotate
     with_partner_lock(params[:promoter_id]) do |_org, evt, promoter|
-      old_link = PartnerStatsLink.active.lock.find_by(promoter_id: promoter.id, event_id: evt.id)
+      old_link = PartnerStatsLink.where(revoked_at: nil, promoter_id: promoter.id, event_id: evt.id).lock.first
       old_link&.revoke!(user: current_user)
 
       new_link = PartnerStatsLink.create!(
@@ -75,6 +86,14 @@ class Api::V1::Organizer::PartnerStatsLinksController < Api::V1::Organizer::Even
 
   def resource_permission
     :view_finance
+  end
+
+  def set_no_store_header
+    response.headers["Cache-Control"] = "private, no-store"
+  end
+
+  def secret_unavailable
+    render json: { error: "Service temporarily unavailable" }, status: :service_unavailable
   end
 
   def with_partner_lock(promoter_id)
