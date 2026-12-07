@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import apiClient from '../api/client'
 import EnvironmentBanner from './EnvironmentBanner'
@@ -36,5 +36,36 @@ describe('test environment identification', () => {
     render(<EnvironmentBanner offlineOnly />)
     expect(screen.getByRole('status')).toHaveTextContent('Test payments')
     expect(apiClient.get).not.toHaveBeenCalled()
+  })
+})
+
+describe('with browser storage blocked', () => {
+  const securityError = () => new DOMException('The operation is insecure.', 'SecurityError')
+  beforeEach(() => { vi.clearAllMocks(); window.localStorage.clear() })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('renders nothing offline when reading storage throws', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw securityError() })
+    const view = render(<EnvironmentBanner offlineOnly />)
+    expect(view.container).toBeEmptyDOMElement()
+    expect(apiClient.get).not.toHaveBeenCalled()
+  })
+  it('renders nothing offline when the localStorage getter itself throws', () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => { throw securityError() })
+    const view = render(<EnvironmentBanner offlineOnly />)
+    expect(view.container).toBeEmptyDOMElement()
+  })
+  it('still shows the live banner when storage writes throw', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw securityError() })
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw securityError() })
+    apiClient.get.mockResolvedValue({ data: { environment: 'test', payment_mode: 'stripe' } })
+    render(<EnvironmentBanner />)
+    expect(await screen.findByRole('status')).toHaveTextContent('Test environment')
+  })
+  it('still shows the live banner when the localStorage getter throws', async () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => { throw securityError() })
+    apiClient.get.mockResolvedValue({ data: { environment: 'production', payment_mode: 'test' } })
+    render(<EnvironmentBanner />)
+    expect(await screen.findByRole('status')).toHaveTextContent('Test payments')
   })
 })
