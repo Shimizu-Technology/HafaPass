@@ -381,6 +381,10 @@ entries are described above and defined in the registry's audience variants.
 | `promoter.created` | yes | promotions | O/M | yes | yes | `event_id`, `category`, `commission_bps`, `active` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title` | Created a promoter. |
 | `promoter.deleted` | yes | promotions | O/M | yes | yes | `event_id`, `category`, `commission_bps`, `active` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title` | Deleted a promoter. |
 | `promoter.updated` | yes | promotions | O/M | yes | yes | `event_id`, `category`, `commission_bps`, `active` | `source_event_id`, `event_state_change_id`, `ticket_count`, `event_title` | Updated a promoter. |
+| `partner_stats_link.created` | yes | promotions | O/F | yes | yes | `promoter_id`, `expires_at`, `old_link_id` | `promoter_id`, `old_link_id` | Created a shareable partner stats link. |
+| `partner_stats_link.revealed` | yes | promotions | O/F | yes | yes | `promoter_id`, `expires_at`, `old_link_id` | `promoter_id`, `old_link_id` | Revealed a partner stats link credential. |
+| `partner_stats_link.rotated` | yes | promotions | O/F | yes | yes | `promoter_id`, `expires_at`, `old_link_id` | `promoter_id`, `old_link_id` | Rotated a partner stats link credential. |
+| `partner_stats_link.revoked` | yes | promotions | O/F | yes | yes | `promoter_id`, `expires_at`, `old_link_id` | `promoter_id`, `old_link_id` | Revoked a partner stats link. |
 | `reconciliation_exception.buyer_refund_requested` | yes | refunds | A | yes | yes | — | — | Requested a refund of a card payment that arrived after its order was released. |
 | `reconciliation_exception.manually_resolved` | yes | refunds | A | no | no | — | — | Resolved a payment reconciliation exception with a review note. |
 | `reconciliation_exception.resolved_without_ledger_change` | yes | refunds | A | no | no | — | — | Resolved a payment reconciliation exception after verifying no refund or payment record needed to change. |

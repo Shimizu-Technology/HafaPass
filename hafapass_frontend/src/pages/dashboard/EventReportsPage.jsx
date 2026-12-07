@@ -245,7 +245,7 @@ function ReportSession({ views, event, path, beginRequest }) {
       to({ tab: 'registrations', question_id: question.question_id, answer_value: question.kind === 'short_text' ? bucket.label : bucket.value, search: null, page: null })} />}
     {data && roster && <RegistrationReport data={data} changePage={page => change({ page })} />}
     {data && payouts && <PayoutsReport series={data.payout_series} eventId={event.id} />}
-    {data && partners && <PartnerSalesReport data={data} />}
+    {data && partners && <PartnerSalesReport data={data} eventId={event.id} />}
   </>
 }
 

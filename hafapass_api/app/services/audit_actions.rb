@@ -890,6 +890,16 @@ class AuditActions
         "commission_credit.approved" => "Approved a finance credit against an over-reversed commission balance."
       }
 
+    # p1.15. Partner stats link lifecycle (scoped `:view_finance`).
+    define registry, area: "promotions", audience: %w[org_owner org_finance],
+      tenant: true, event_required: true,
+      snapshots: %w[promoter_id expires_at old_link_id], metadata: %w[promoter_id old_link_id], actions: {
+        "partner_stats_link.created" => "Created a shareable partner stats link.",
+        "partner_stats_link.revealed" => "Revealed a partner stats link credential.",
+        "partner_stats_link.rotated" => "Rotated a partner stats link credential.",
+        "partner_stats_link.revoked" => "Revoked a partner stats link."
+      }
+
     define registry, area: "marketing_partners", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
       snapshots: %w[event_id distribution_partner_id active expires_at], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {

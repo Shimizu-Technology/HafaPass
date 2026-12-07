@@ -93,6 +93,7 @@ describe('private buyer surface notranslate protection vs public discovery', () 
     '/pricing',
     '/go/:code',
     '/refer/:code',
+    '/partner-stats',
     '/policies/:policy',
     '*',
   ]

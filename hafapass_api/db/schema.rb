@@ -1971,6 +1971,27 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.check_constraint "tin_match_status::text = ANY (ARRAY['unverified'::character varying::text, 'matched'::character varying::text, 'missing_or_invalid'::character varying::text, 'not_issued'::character varying::text, 'mismatch'::character varying::text, 'invalid_request'::character varying::text, 'duplicate'::character varying::text, 'matched_ssn'::character varying::text, 'matched_ein'::character varying::text, 'matched_both'::character varying::text])", name: "tax_information_tin_match_status_valid"
   end
 
+  create_table "partner_stats_links", force: :cascade do |t|
+    t.bigint "promoter_id", null: false
+    t.bigint "event_id", null: false
+    t.string "token_digest", limit: 64, null: false
+    t.string "salt", limit: 64, null: false
+    t.integer "key_version", null: false
+    t.bigint "created_by_user_id"
+    t.bigint "revoked_by_user_id"
+    t.datetime "revoked_at"
+    t.datetime "expires_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["created_by_user_id"], name: "index_partner_stats_links_on_created_by_user_id"
+    t.index ["event_id", "promoter_id"], name: "index_partner_stats_links_unique_active", unique: true, where: "(revoked_at IS NULL)"
+    t.index ["event_id"], name: "index_partner_stats_links_on_event_id"
+    t.index ["promoter_id"], name: "index_partner_stats_links_on_promoter_id"
+    t.index ["revoked_by_user_id"], name: "index_partner_stats_links_on_revoked_by_user_id"
+    t.index ["token_digest"], name: "index_partner_stats_links_on_token_digest", unique: true
+    t.check_constraint "key_version > 0", name: "partner_stats_links_key_version_positive"
+  end
+
   create_table "payment_events", force: :cascade do |t|
     t.integer "amount_cents"
     t.datetime "created_at", null: false
@@ -4182,6 +4203,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   add_foreign_key "organizer_sales_export_requests", "users", column: "actor_user_id"
   add_foreign_key "organizer_tax_informations", "organizations"
   add_foreign_key "organizer_tax_informations", "users", column: "irs_validation_admin_id"
+  add_foreign_key "partner_stats_links", "events"
+  add_foreign_key "partner_stats_links", "promoters"
+  add_foreign_key "partner_stats_links", "users", column: "created_by_user_id"
+  add_foreign_key "partner_stats_links", "users", column: "revoked_by_user_id"
   add_foreign_key "payment_events", "payments", on_delete: :restrict
   add_foreign_key "payment_events", "webhook_events", on_delete: :restrict
   add_foreign_key "payment_readiness_reviews", "connected_accounts", on_delete: :restrict
