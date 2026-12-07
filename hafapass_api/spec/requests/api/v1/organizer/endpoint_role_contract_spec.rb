@@ -9,10 +9,11 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
   CONTRACT = {
     owner: %i[view create edit publish content cancel clone recurrence inventory prices seating attendees search crm finance_export
       guests waitlist resend door scan undo refunds reports settlements payouts payout_settings tax_settings
-      invite remove role transfer staff promo promoters campaigns organization profile verification activity partner_report],
+      invite remove role transfer staff promo promoters campaigns organization profile verification activity
+      partner_report partner_commission_credits],
     manager: %i[view create edit publish content clone recurrence inventory prices seating attendees search crm finance_export
       guests waitlist resend door scan undo reports staff promo promoters campaigns activity partner_report],
-    finance: %i[view attendees finance_export refunds reports settlements payouts activity partner_report],
+    finance: %i[view attendees finance_export refunds reports settlements payouts activity partner_report partner_commission_credits],
     marketer: %i[view content promo promoters campaigns],
     box_office_assigned: %i[view attendees search crm guests waitlist resend door scan undo],
     box_office_unassigned: [],
@@ -84,6 +85,9 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
     when :promo then get "#{path}/promo_codes", headers: headers
     when :promoters then get "#{path}/promoters", headers: headers
     when :partner_report then get "#{path}/partner_sales_report/export", headers: headers
+    when :partner_commission_credits
+      post "#{path}/partner_commission_credits", params: { order_id: order.id,
+        reason: "role-contract", request_key: "role-#{SecureRandom.hex(3)}" }, headers: headers
     when :campaigns then get "#{path}/communication_campaigns", headers: headers
     when :organization then patch "/api/v1/organizer/organization", params: { organization: { marketing_mailing_address: "123 Marine Drive, Hagåtña, GU 96910", certified: true } }, headers: headers
     when :profile then put "/api/v1/organizer_profile", params: { business_description: "Contract description" }, headers: headers
@@ -139,7 +143,8 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
             expect(event.reload.max_capacity).to eq(500)
           elsif allowed.include?(capability)
             status = { create: 201, clone: 201, invite: 201, remove: 204, resend: 202,
-              refunds: 422, payouts: 422, publish: 422, recurrence: 422, settlements: 422, verification: 422 }.fetch(capability, 200)
+              refunds: 422, payouts: 422, publish: 422, recurrence: 422, settlements: 422, verification: 422,
+              partner_commission_credits: 422 }.fetch(capability, 200)
             expect(response.status).to eq(status), "#{capability}: #{response.body}"
             expect(event.reload.max_capacity).to eq(600) if capability == :edit
           else

@@ -1948,9 +1948,14 @@ module Commerce
     def record_referral!(order, promoter)
       return unless promoter
 
+      # Snapshot the locked promoter's rate (p1.14): a later rate edit never
+      # changes commission on this sale, and `OrderLifecycle` reads the
+      # snapshot at first earning. A still-uncompleted legacy attribution
+      # with a NULL snapshot earns at the promoter's current rate.
       order.create_referral_attribution!(
         promoter: promoter,
         code_snapshot: promoter.code,
+        commission_bps_snapshot: promoter.commission_bps,
         source: attribution_value(:source),
         medium: attribution_value(:medium),
         campaign: attribution_value(:campaign),

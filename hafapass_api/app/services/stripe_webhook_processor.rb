@@ -577,7 +577,9 @@ class StripeWebhookProcessor
       before_data = dispute.attributes.slice("status", "reason", "closed_at") unless new_dispute
       provider_status = value(object, :status).to_s
       if dispute.persisted? && (dispute.won? || dispute.lost?)
-        apply_dispute_loss_to_sale!(dispute) if dispute.lost? && !dispute.loss_reversed_at
+        if dispute.lost? && !dispute.loss_reversed_at && !late_win?(provider_status)
+          apply_dispute_loss_to_sale!(dispute)
+        end
         if dispute.lost? && late_win?(provider_status)
           reverse_dispute_loss!(receipt, payment, dispute, provider_status)
         elsif dispute.won? && provider_status == "lost"
@@ -736,10 +738,52 @@ class StripeWebhookProcessor
     return if UnfulfilledCapture.isolated_payment?(dispute.payment_id)
 
     if Commerce::SaleEffectHold.owner?(dispute.payment_id)
+      # A redelivered loss webhook can arrive while this dispute's own
+      # sale-effects hold is still open (ownership_unproven -> owner_proven
+      # transition races the second delivery). Resolve the matching hold
+      # under the sale lock BEFORE appending the kind-3 reversal, so the v2
+      # guard's dispute-scoped hold check doesn't roll back the webhook.
+      resolve_own_sale_effects_hold!(dispute)
       Commerce::SaleEffectHold.cancel_disputed_tickets!(dispute.order, dispute)
+      record_dispute_commission_reversal!(dispute)
     else
       Commerce::SaleEffectHold.hold!(dispute,
         reason: dispute.order.fulfilled_by_payment_id ? "not_fulfilling_payment" : "ownership_unproven")
+    end
+  end
+
+  # Close the exact `never_fulfilled_sale_effects_held` hold whose source is
+  # this dispute. Keeps unrelated holds on the order intact (`release!`
+  # would try to resolve each in turn).
+  def resolve_own_sale_effects_hold!(dispute)
+    hold = ReconciliationException.open.where(order_id: dispute.order_id,
+      code: FinancialIntegrity::SALE_EFFECTS_HELD_CODE)
+      .where("details ->> 'source_type' = ?", "Dispute")
+      .where("details ->> 'source_id' = ?", dispute.id.to_s).first
+    return unless hold
+
+    hold.resolve_with_evidence!
+  end
+
+  # p1.14. On a lost dispute whose payment owns the sale, record the
+  # cumulative commission reversal via the shared evaluator. The v2 guard
+  # requires a non-null owning payment on a new kind-3 deduction, so a
+  # payment-less dispute (legacy Stripe data) is skipped here and recorded
+  # only on the held-release path if one later appears. A late-won dispute
+  # never reaches this writer; the guard refuses it.
+  def record_dispute_commission_reversal!(dispute)
+    return unless dispute.order.referral_attribution
+    return if dispute.payment_id.nil?
+
+    result = Commerce::CommissionReversal.call(order: dispute.order, source: dispute)
+    # A replayed dispute (already-journaled source) never retroactively
+    # mutates the open finance exception; mirror `RefundCreator`.
+    return if result.replayed?
+
+    if result.applied? && result.excess?
+      Commerce::CommissionReversalException.record_excess!(dispute.order, result, source: dispute)
+    elsif result.applied?
+      Commerce::CommissionReversalException.resolve_if_excess_cleared!(dispute.order, source: dispute)
     end
   end
 
