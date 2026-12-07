@@ -18,6 +18,7 @@ import {
   loadGateFilter,
   saveGateFilter,
 } from '../../utils/scannerGateFilter'
+import { serviceDayString } from '../../utils/reEntryRules'
 import ScannerPage from './ScannerPage'
 
 vi.mock('../../api/client', () => ({
@@ -105,36 +106,44 @@ afterEach(async () => {
   window.sessionStorage.clear()
 })
 
-describe('gate filter – offline', () => {
-  const athlete = async () => makeTicket(901, 'athlete-qr', { ticket_type: 'Athlete Check-In', attendee_name: 'Mina Cruz' })
-  const spectator = async () => makeTicket(902, 'spectator-qr', { ticket_type: 'Spectator · Row A Seat 12', attendee_name: 'Jose Reyes' })
-  const vip = async () => makeTicket(903, 'vip-qr', { ticket_type: 'VIP', attendee_name: 'Ana Taitano' })
+const today = () => serviceDayString(Date.now(), { timezone: 'Pacific/Guam' })
+const reEntryEvent = { id: EVENT_ID, timezone: 'Pacific/Guam', re_entry_mode: 'exit_scan' }
+const ageOptions = { schema_version: 2, age_rule_format: 1, age_rule_revision: 3, event: reEntryEvent }
 
-  it('shows no filter badge until the ticket list is ready', async () => {
+async function chooseLane(user, ...lanes) {
+  await openPicker(user)
+  for (const lane of lanes) await user.click(screen.getByTestId(`scanner-gate-filter-option-${lane}`))
+  await user.click(screen.getByTestId('scanner-gate-filter-save'))
+  await waitFor(() => expect(screen.queryByTestId('scanner-gate-filter-picker')).not.toBeInTheDocument())
+}
+
+describe('gate filter – offline', () => {
+  const athlete = () => makeTicket(901, 'athlete-qr', { ticket_type: 'Athlete Check-In', ticket_type_name: 'Athlete Check-In', attendee_name: 'Mina Cruz' })
+  const spectator = () => makeTicket(902, 'spectator-qr', { ticket_type: 'Spectator · Row A Seat 12', ticket_type_name: 'Spectator', seat: 'Row A Seat 12', attendee_name: 'Jose Reyes' })
+  const vip = () => makeTicket(903, 'vip-qr', { ticket_type: 'VIP', ticket_type_name: 'VIP', attendee_name: 'Ana Taitano' })
+
+  it('hides the filter until a signed ticket list with lanes is ready', async () => {
     await prepareOffline([])
-    // The card still renders even with an empty manifest only because there are
-    // lanes to show; an empty manifest hides it until a signed list arrives.
     expect(screen.queryByTestId('scanner-gate-filter')).not.toBeInTheDocument()
   })
 
-  it('offers the lanes present on the manifest, grouped by type name', async () => {
+  it('offers the lanes on the manifest and renders the card above the camera', async () => {
     await prepareOffline([await athlete(), await spectator(), await vip()])
     const user = userEvent.setup()
     expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent('All lanes')
     expect(screen.getByTestId('scanner-gate-filter')).toHaveAttribute('data-active', 'false')
+    const card = screen.getByTestId('scanner-gate-filter')
+    const camera = document.getElementById('scanner-camera')
+    expect(card.compareDocumentPosition(camera) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await openPicker(user)
-    const picker = screen.getByTestId('scanner-gate-filter-picker')
-    const labels = within(picker).getAllByRole('checkbox').map(input => input.parentElement.textContent.trim())
+    const labels = within(screen.getByTestId('scanner-gate-filter-picker')).getAllByRole('checkbox').map(input => input.parentElement.textContent.trim())
     expect(labels).toEqual(['Athlete Check-In', 'Spectator', 'VIP'])
   })
 
-  it('refuses a wrong-lane ticket without admitting or queuing anything, and names the ticket type and active filter', async () => {
+  it('holds a wrong-lane ticket without admitting or queuing, naming its type and the active filter', async () => {
     await prepareOffline([await athlete(), await spectator()])
     const user = userEvent.setup()
-    await openPicker(user)
-    await user.click(screen.getByTestId('scanner-gate-filter-option-Athlete Check-In'))
-    await user.click(screen.getByTestId('scanner-gate-filter-save'))
-    await waitFor(() => expect(screen.queryByTestId('scanner-gate-filter-picker')).not.toBeInTheDocument())
+    await chooseLane(user, 'Athlete Check-In')
     expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent('Athlete Check-In')
     expect(screen.getByTestId('scanner-gate-filter')).toHaveAttribute('data-active', 'true')
 
@@ -142,19 +151,29 @@ describe('gate filter – offline', () => {
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
     expect(overlay()).toHaveClass('bg-amber-500')
     expect(overlay()).toHaveTextContent('Wrong gate')
-    expect(overlay()).toHaveTextContent(/This ticket is a Spectator/)
-    expect(overlay()).toHaveTextContent(/This phone admits Athlete Check-In/)
+    expect(overlay()).toHaveTextContent('Ticket type: Spectator. This phone admits Athlete Check-In.')
     expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(0)
     expect(apiClient.post).not.toHaveBeenCalled()
   })
 
-  it('still admits an in-filter ticket normally and queues the admission', async () => {
-    await prepareOffline([await athlete(), await spectator()])
+  it('keeps type names containing a middle dot as separate lanes', async () => {
+    const adult = await makeTicket(911, 'adult-qr', { ticket_type: 'Athlete', ticket_type_name: 'Athlete' })
+    const youth = await makeTicket(912, 'youth-qr', { ticket_type: 'Athlete · Youth', ticket_type_name: 'Athlete · Youth' })
+    await prepareOffline([adult, youth])
     const user = userEvent.setup()
-    await openPicker(user)
-    await user.click(screen.getByTestId('scanner-gate-filter-option-Athlete Check-In'))
-    await user.click(screen.getByTestId('scanner-gate-filter-save'))
+    await chooseLane(user, 'Athlete')
+    await enterCode('youth-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(overlay()).toHaveTextContent('Ticket type: Athlete · Youth. This phone admits Athlete.')
+    expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(0)
+    await dismissOverlay()
+    await enterCode('adult-qr')
+    expect(await screen.findByText('Admitted offline')).toBeInTheDocument()
+  })
 
+  it('admits an in-filter ticket normally and queues the admission', async () => {
+    await prepareOffline([await athlete(), await spectator()])
+    await chooseLane(userEvent.setup(), 'Athlete Check-In')
     await enterCode('athlete-qr')
     expect(await screen.findByText('Admitted offline')).toBeInTheDocument()
     const queued = await queuedActions(EVENT_ID, device.id)
@@ -162,22 +181,18 @@ describe('gate filter – offline', () => {
     expect(queued[0]).toMatchObject({ ticket_id: 901, kind: 'admit' })
   })
 
-  it('persists the filter per event and never leaks to a different event', async () => {
+  it('persists per event and never leaks to a different event', async () => {
     await prepareOffline([await athlete(), await spectator()])
-    const user = userEvent.setup()
-    await openPicker(user)
-    await user.click(screen.getByTestId('scanner-gate-filter-option-Athlete Check-In'))
-    await user.click(screen.getByTestId('scanner-gate-filter-save'))
+    await chooseLane(userEvent.setup(), 'Athlete Check-In')
     await waitFor(() => expect(loadGateFilter(OWNER, EVENT_ID)).toEqual({ lanes: ['Athlete Check-In'] }))
     expect(loadGateFilter(OWNER, OTHER_EVENT_ID)).toBeNull()
 
-    // Re-mount: the saved filter re-hydrates for the same event but stays empty for a different event.
     cleanup()
     render(<MemoryRouter><ScannerPage offlineOnly offlineEventId={EVENT_ID} /></MemoryRouter>)
     await waitFor(() => expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent('Athlete Check-In'))
     cleanup()
     await saveDevice(OTHER_EVENT_ID, { ...device, identifier: 'other-door' })
-    await saveVerifiedManifest(await signedManifest(OTHER_EVENT_ID, [await makeTicket(930, 'other-qr', { ticket_type: 'Spectator' })], {
+    await saveVerifiedManifest(await signedManifest(OTHER_EVENT_ID, [await makeTicket(930, 'other-qr', { ticket_type: 'Spectator', ticket_type_name: 'Spectator' })], {
       expires_at: new Date(Date.now() + 2 * 3_600_000).toISOString(),
     }))
     window.localStorage.setItem('hafapass_scanner_event_id', String(OTHER_EVENT_ID))
@@ -186,36 +201,51 @@ describe('gate filter – offline', () => {
     expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent('All lanes')
   })
 
-  it('requires a confirmation before clearing an active filter and admits every lane afterwards', async () => {
+  it('clears an active filter only after an inline two-step confirmation', async () => {
     await prepareOffline([await athlete(), await spectator()])
     const user = userEvent.setup()
-    await openPicker(user)
-    await user.click(screen.getByTestId('scanner-gate-filter-option-Athlete Check-In'))
-    await user.click(screen.getByTestId('scanner-gate-filter-save'))
-    expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent('Athlete Check-In')
-
-    // No confirm from the volunteer: the filter stays active.
-    window.confirm.mockReturnValueOnce(false)
+    await chooseLane(user, 'Athlete Check-In')
     await openPicker(user)
     await user.click(screen.getByTestId('scanner-gate-filter-clear'))
-    expect(window.confirm).toHaveBeenCalled()
+    expect(screen.getByTestId('scanner-gate-filter-clear-confirm')).toHaveTextContent('Confirm: admit all lanes')
+    expect(screen.getByTestId('scanner-gate-filter-clear-confirm').className).toContain('min-h-11')
+    expect(screen.getByTestId('scanner-gate-filter-clear-keep').className).toContain('min-h-11')
     expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent('Athlete Check-In')
 
-    // A confirmed clear restores every lane.
-    window.confirm.mockReturnValueOnce(true)
+    await user.click(screen.getByTestId('scanner-gate-filter-clear-keep'))
+    expect(screen.queryByTestId('scanner-gate-filter-clear-confirm')).not.toBeInTheDocument()
+    expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent('Athlete Check-In')
+
     await user.click(screen.getByTestId('scanner-gate-filter-clear'))
+    await user.click(screen.getByTestId('scanner-gate-filter-clear-confirm'))
     await waitFor(() => expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent('All lanes'))
+    expect(window.confirm).not.toHaveBeenCalled()
+    expect(loadGateFilter(OWNER, EVENT_ID)).toBeNull()
     await enterCode('spectator-qr')
     expect(await screen.findByText('Admitted offline')).toBeInTheDocument()
   })
 
-  it('refuses a wrong-lane admit chosen from attendee search without queuing anything', async () => {
+  it('shows a saved lane that is no longer on the list so it can be unchecked', async () => {
     await prepareOffline([await athlete(), await spectator()])
+    saveGateFilter(OWNER, EVENT_ID, { lanes: ['Retired Lane', 'Athlete Check-In'] })
+    cleanup()
+    render(<MemoryRouter><ScannerPage offlineOnly offlineEventId={EVENT_ID} /></MemoryRouter>)
+    await waitFor(() => expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent('Retired Lane, Athlete Check-In'))
     const user = userEvent.setup()
     await openPicker(user)
-    await user.click(screen.getByTestId('scanner-gate-filter-option-Athlete Check-In'))
+    const stale = screen.getByTestId('scanner-gate-filter-option-Retired Lane')
+    expect(stale).toBeChecked()
+    expect(stale.closest('label')).toHaveTextContent('(not in current list)')
+    await user.click(stale)
     await user.click(screen.getByTestId('scanner-gate-filter-save'))
+    await waitFor(() => expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent(/^Athlete Check-In$/))
+    expect(loadGateFilter(OWNER, EVENT_ID)).toEqual({ lanes: ['Athlete Check-In'] })
+  })
 
+  it('refuses a wrong-lane Admit chosen from attendee search without queuing anything', async () => {
+    await prepareOffline([await athlete(), await spectator()])
+    const user = userEvent.setup()
+    await chooseLane(user, 'Athlete Check-In')
     await user.type(screen.getByLabelText('Attendee name or ticket number'), 'jose')
     await user.click(screen.getByRole('button', { name: 'Search' }))
     const row = (await screen.findByText(/Jose Reyes · HP-T902/)).closest('.rounded-xl')
@@ -225,24 +255,19 @@ describe('gate filter – offline', () => {
     expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(0)
   })
 
-  it('groups every night of a multi-night pass under one lane and admits the whole pass with its filter row', async () => {
-    const night1 = await makeTicket(1101, 'pass-n1-qr', { ticket_type: '3-Day Pass', attendee_name: 'Pass Guest' })
-    const night2 = await makeTicket(1102, 'pass-n2-qr', { ticket_type: '3-Day Pass', attendee_name: 'Pass Guest' })
-    const night3 = await makeTicket(1103, 'pass-n3-qr', { ticket_type: '3-Day Pass', attendee_name: 'Pass Guest' })
-    const spec = await makeTicket(1200, 'solo-spec-qr', { ticket_type: 'Spectator · Row A Seat 1', attendee_name: 'Solo Guest' })
-    await prepareOffline([night1, night2, night3, spec])
+  it('treats every night of a multi-night pass as one lane', async () => {
+    const nights = [1101, 1102, 1103].map(id => makeTicket(id, `pass-n${id}-qr`, { ticket_type: '3-Day Pass', ticket_type_name: '3-Day Pass', attendee_name: 'Pass Guest' }))
+    const spec = await makeTicket(1200, 'solo-spec-qr', { ticket_type: 'Spectator', ticket_type_name: 'Spectator', attendee_name: 'Solo Guest' })
+    await prepareOffline([...(await Promise.all(nights)), spec])
     const user = userEvent.setup()
     await openPicker(user)
-    const picker = screen.getByTestId('scanner-gate-filter-picker')
-    const labels = within(picker).getAllByRole('checkbox').map(input => input.parentElement.textContent.trim())
+    const labels = within(screen.getByTestId('scanner-gate-filter-picker')).getAllByRole('checkbox').map(input => input.parentElement.textContent.trim())
     expect(labels).toEqual(['3-Day Pass', 'Spectator'])
     await user.click(screen.getByTestId('scanner-gate-filter-option-3-Day Pass'))
     await user.click(screen.getByTestId('scanner-gate-filter-save'))
-    expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent('3-Day Pass')
 
-    await enterCode('pass-n2-qr')
+    await enterCode('pass-n1102-qr')
     expect(await screen.findByText('Admitted offline')).toBeInTheDocument()
-    // Dismiss the success overlay by tapping it once it has armed.
     await waitFor(() => expect(overlay()).toHaveAttribute('data-armed', 'true'))
     fireEvent.click(overlay())
     await waitFor(() => expect(overlay()).toBeNull())
@@ -254,95 +279,185 @@ describe('gate filter – offline', () => {
     expect(queued[0]).toMatchObject({ ticket_id: 1102, kind: 'admit' })
   })
 
-  it('shows a session-only hint when the browser cannot persist the filter', async () => {
-    const localSet = Storage.prototype.setItem
+  it('says the filter is session-only when the browser cannot persist it', async () => {
+    const realSet = Storage.prototype.setItem
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function setItem(key, value) {
-      if (String(key).startsWith(GATE_FILTER_STORAGE_PREFIX)) throw new Error('denied')
-      return localSet.call(this, key, value)
+      if (String(key).startsWith(GATE_FILTER_STORAGE_PREFIX) && this === window.localStorage) throw new Error('denied')
+      return realSet.call(this, key, value)
     })
     await prepareOffline([await athlete(), await spectator()])
-    const user = userEvent.setup()
-    await openPicker(user)
-    await user.click(screen.getByTestId('scanner-gate-filter-option-Athlete Check-In'))
-    await user.click(screen.getByTestId('scanner-gate-filter-save'))
-    expect(await screen.findByText('This browser could not save the gate filter. The filter is active for this session only.')).toBeInTheDocument()
-    // The in-memory filter still blocks the wrong lane.
+    await chooseLane(userEvent.setup(), 'Athlete Check-In')
+    expect(await screen.findByTestId('scanner-gate-filter-persist')).toHaveTextContent('saved the gate filter for this tab only')
     await enterCode('spectator-qr')
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
     expect(overlay()).toHaveTextContent('Wrong gate')
     expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(0)
   })
 
-  it('still verifies an in-filter ID-check ticket and queues the denial through the normal flow', async () => {
-    const entry = await makeTicket(1301, 'verify-qr', {
-      ticket_type: 'Athlete Check-In',
-      id_check: { min_age: 18, rule_version: 3, timezone: 'Pacific/Guam' },
-      stored_door_check_mode: 'verify',
-      door_check_mode: 'verify',
+  it('says the filter will reset when no store accepts it', async () => {
+    const realSet = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function setItem(key, value) {
+      if (String(key).startsWith(GATE_FILTER_STORAGE_PREFIX)) throw new Error('denied')
+      return realSet.call(this, key, value)
     })
-    await prepareOffline([entry], { options: {
-      schema_version: 2,
-      age_rule_format: 1,
-      age_rule_revision: 3,
-      event: { id: EVENT_ID, timezone: 'Pacific/Guam', re_entry_mode: 'exit_scan' },
-    } })
-    const user = userEvent.setup()
-    await openPicker(user)
-    await user.click(screen.getByTestId('scanner-gate-filter-option-Athlete Check-In'))
-    await user.click(screen.getByTestId('scanner-gate-filter-save'))
-
-    await enterCode('verify-qr')
-    const dialog = await screen.findByRole('dialog', { name: 'CHECK ID · 18+' })
-    expect(dialog).toBeInTheDocument()
-    fireEvent.click(within(dialog).getByRole('button', { name: 'ID OK & Admit' }))
-    await waitFor(async () => expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(1))
-    const [action] = await queuedActions(EVENT_ID, device.id)
-    expect(action).toMatchObject({ ticket_id: entry.ticket_id, kind: 'admit', source: 'offline' })
+    await prepareOffline([await athlete(), await spectator()])
+    await chooseLane(userEvent.setup(), 'Athlete Check-In')
+    expect(await screen.findByTestId('scanner-gate-filter-persist')).toHaveTextContent('will reset on reload')
+    await enterCode('spectator-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(0)
   })
 
-  it('refuses a wrong-lane ticket without opening its ID-check dialog', async () => {
-    const entry = await makeTicket(1302, 'verify-wrong-qr', {
-      ticket_type: 'Spectator',
-      id_check: { min_age: 21, rule_version: 3, timezone: 'Pacific/Guam' },
-      stored_door_check_mode: 'verify',
-      door_check_mode: 'verify',
+  it('does not crash when reading or writing the saved filter throws', async () => {
+    const realGet = Storage.prototype.getItem
+    const realSet = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function getItem(key) {
+      if (String(key).startsWith(GATE_FILTER_STORAGE_PREFIX)) throw new Error('denied')
+      return realGet.call(this, key)
     })
-    await prepareOffline([entry], { options: {
-      schema_version: 2,
-      age_rule_format: 1,
-      age_rule_revision: 3,
-      event: { id: EVENT_ID, timezone: 'Pacific/Guam', re_entry_mode: 'exit_scan' },
-    } })
-    const user = userEvent.setup()
-    // Pre-seed the filter so the picker UI isn't needed.
-    saveGateFilter(OWNER, EVENT_ID, { lanes: ['Athlete Check-In'] })
-    cleanup()
-    render(<MemoryRouter><ScannerPage offlineOnly offlineEventId={EVENT_ID} /></MemoryRouter>)
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function setItem(key, value) {
+      if (String(key).startsWith(GATE_FILTER_STORAGE_PREFIX)) throw new Error('denied')
+      return realSet.call(this, key, value)
+    })
+    await prepareOffline([await athlete(), await spectator()])
+    expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent('All lanes')
+    await chooseLane(userEvent.setup(), 'Athlete Check-In')
     expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent('Athlete Check-In')
+    expect(screen.getByTestId('scanner-gate-filter-persist')).toHaveTextContent('will reset on reload')
+  })
 
+  it('still runs the age/ID check for an in-filter ticket and admits after ID OK', async () => {
+    const entry = await makeTicket(1301, 'verify-qr', {
+      ticket_type: 'Athlete Check-In', ticket_type_name: 'Athlete Check-In',
+      id_check: { min_age: 18, rule_version: 3, timezone: 'Pacific/Guam' },
+      stored_door_check_mode: 'verify', door_check_mode: 'verify',
+    })
+    await prepareOffline([entry], { options: ageOptions })
+    await chooseLane(userEvent.setup(), 'Athlete Check-In')
+    await enterCode('verify-qr')
+    const dialog = await screen.findByRole('dialog', { name: 'CHECK ID · 18+' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ID OK & Admit' }))
+    await waitFor(async () => expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(1))
+    expect((await queuedActions(EVENT_ID, device.id))[0]).toMatchObject({ ticket_id: 1301, kind: 'admit', source: 'offline' })
+  })
+
+  it('still queues an ID denial for an in-filter ticket', async () => {
+    const entry = await makeTicket(1305, 'deny-qr', {
+      ticket_type: 'Athlete Check-In', ticket_type_name: 'Athlete Check-In',
+      id_check: { min_age: 18, rule_version: 3, timezone: 'Pacific/Guam' },
+      stored_door_check_mode: 'verify', door_check_mode: 'verify',
+    })
+    await prepareOffline([entry], { options: ageOptions })
+    await chooseLane(userEvent.setup(), 'Athlete Check-In')
+    await enterCode('deny-qr')
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'CHECK ID · 18+' })).getByRole('button', { name: 'Deny ID' }))
+    await waitFor(async () => expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(1))
+    expect((await queuedActions(EVENT_ID, device.id))[0]).toMatchObject({ ticket_id: 1305, kind: 'id_denied' })
+  })
+
+  it('does not open the ID check for a wrong-lane ticket', async () => {
+    const entry = await makeTicket(1302, 'verify-wrong-qr', {
+      ticket_type: 'Spectator', ticket_type_name: 'Spectator',
+      id_check: { min_age: 21, rule_version: 3, timezone: 'Pacific/Guam' },
+      stored_door_check_mode: 'verify', door_check_mode: 'verify',
+    })
+    await prepareOffline([entry, await athlete()], { options: ageOptions })
+    await chooseLane(userEvent.setup(), 'Athlete Check-In')
     await enterCode('verify-wrong-qr')
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
     expect(overlay()).toHaveTextContent('Wrong gate')
     expect(screen.queryByRole('dialog', { name: /CHECK ID/ })).not.toBeInTheDocument()
     expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(0)
-    // Satisfy the "user" import by referencing it.
-    expect(user).toBeDefined()
+  })
+
+  it('still holds an in-filter ticket with a missing waiver for door verification', async () => {
+    const entry = await makeTicket(1310, 'waiver-qr', { ticket_type: 'Athlete Check-In', ticket_type_name: 'Athlete Check-In', waiver_signed: false })
+    await prepareOffline([entry])
+    await chooseLane(userEvent.setup(), 'Athlete Check-In')
+    await enterCode('waiver-qr')
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('Waiver missing: verify')
+    expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(0)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm & Admit' }))
+    await waitFor(async () => expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(1))
+  })
+
+  it.each(['cancelled', 'transferred', 'payment_blocked', 'refund_pending'])(
+    'keeps the red refusal for a %s ticket outside the filter instead of Wrong gate', async state => {
+      const bad = await makeTicket(1320, 'bad-qr', { ticket_type: 'Spectator', ticket_type_name: 'Spectator', state })
+      await prepareOffline([bad, await athlete()])
+      await chooseLane(userEvent.setup(), 'Athlete Check-In')
+      await enterCode('bad-qr')
+      await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
+      expect(overlay()).toHaveClass('bg-red-700')
+      expect(overlay()).not.toHaveTextContent('Wrong gate')
+      expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(0)
+    })
+
+  describe('with re-entry exit scans', () => {
+    const inside = () => makeTicket(1401, 'inside-qr', {
+      ticket_type: 'Spectator', ticket_type_name: 'Spectator', state: 'admitted', occupancy_state: 'inside', occupancy_day: today(),
+      last_entry_at: new Date(Date.now() - 5 * 60_000).toISOString(), last_entry_gate: 'Gate 1', re_entry_count: 0,
+    })
+
+    it('never blocks an exit scan with the entry gate filter', async () => {
+      await prepareOffline([await inside(), await athlete()], { options: { event: reEntryEvent } })
+      const user = userEvent.setup()
+      await chooseLane(user, 'Athlete Check-In')
+      await user.click(within(screen.getByTestId('re-entry-mode-toggle')).getByRole('button', { name: 'EXIT' }))
+      await enterCode('inside-qr')
+      await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'exit_success'))
+      expect(screen.queryByText('Wrong gate')).not.toBeInTheDocument()
+      expect(await queuedActions(EVENT_ID, device.id)).toMatchObject([{ ticket_id: 1401, kind: 'exit' }])
+    })
+
+    it('keeps the filter card above the camera in exit mode', async () => {
+      await prepareOffline([await inside(), await athlete()], { options: { event: reEntryEvent } })
+      const card = screen.getByTestId('scanner-gate-filter')
+      const camera = document.getElementById('scanner-camera')
+      expect(card.compareDocumentPosition(camera) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('still re-enters an in-filter ticket and holds a wrong-lane re-entry', async () => {
+      const outsideAthlete = await makeTicket(1410, 're-athlete-qr', {
+        ticket_type: 'Athlete Check-In', ticket_type_name: 'Athlete Check-In', state: 'admitted', occupancy_state: 'outside', occupancy_day: today(),
+        last_entry_at: new Date(Date.now() - 30 * 60_000).toISOString(), last_exit_at: new Date(Date.now() - 20 * 60_000).toISOString(), re_entry_count: 0,
+      })
+      const outsideSpectator = await makeTicket(1411, 're-spec-qr', {
+        ticket_type: 'Spectator', ticket_type_name: 'Spectator', state: 'admitted', occupancy_state: 'outside', occupancy_day: today(),
+        last_entry_at: new Date(Date.now() - 30 * 60_000).toISOString(), last_exit_at: new Date(Date.now() - 20 * 60_000).toISOString(), re_entry_count: 0,
+      })
+      await prepareOffline([outsideAthlete, outsideSpectator], { options: { event: reEntryEvent } })
+      await chooseLane(userEvent.setup(), 'Athlete Check-In')
+      await enterCode('re-spec-qr')
+      await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+      expect(overlay()).toHaveTextContent('Wrong gate')
+      expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(0)
+      await dismissOverlay()
+      await enterCode('re-athlete-qr')
+      expect(await screen.findByText('Re-entered offline')).toBeInTheDocument()
+      expect(await queuedActions(EVENT_ID, device.id)).toMatchObject([{ ticket_id: 1410, kind: 'admit' }])
+    })
   })
 })
 
 describe('gate filter – online', () => {
-  async function prepareOnline(tickets, options = {}) {
-    const serverManifest = await signedManifest(EVENT_ID, tickets, options)
+  const posts = suffix => apiClient.post.mock.calls.filter(([url]) => url.endsWith(suffix))
+  let serverManifest
+  let searchRows
+
+  async function prepareOnline(tickets, options = { schema_version: 2 }) {
+    serverManifest = await signedManifest(EVENT_ID, tickets, options)
+    searchRows = null
     apiClient.get.mockImplementation(url => {
       if (url === '/organizer/events') return Promise.resolve({ data: { events: [{ id: EVENT_ID, status: 'published', title: 'Gate-filtered event' }] } })
       if (url.endsWith('/manifest')) return Promise.resolve({ data: serverManifest })
-      if (url.endsWith('/search')) return Promise.reject(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }))
+      if (url.endsWith('/search')) return searchRows ? Promise.resolve({ data: searchRows }) : Promise.reject(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }))
       return Promise.resolve({ data: { counts: {}, permissions: {}, recent_actions: [] } })
     })
     apiClient.post.mockImplementation((url, payload) => {
       if (url.endsWith('/scanner_devices')) return Promise.resolve({ data: device })
-      if (url.endsWith('/scan')) return Promise.resolve({ data: { status: 'ready', ticket: tickets.find(t => t.ticket_id === payload.ticket_id) } })
+      if (url.endsWith('/scan')) return Promise.resolve({ data: { status: 'ready', ticket: { ...serverManifest.payload.tickets.find(entry => entry.ticket_id === payload.ticket_id), door_check_mode: 'instant' } } })
       if (url.endsWith('/sync')) return Promise.resolve({ data: { device: { ...device, last_sequence: payload.actions.at(-1).sequence },
         results: payload.actions.map(action => ({ ...action, result: 'accepted' })), summary: {} } })
       throw new Error(`Unexpected POST ${url}`)
@@ -352,30 +467,48 @@ describe('gate filter – online', () => {
     await waitFor(() => expect(screen.getByTestId('scanner-list-age')).toHaveTextContent('List updated just now'))
   }
 
-  it('refuses a wrong-lane scan without a preview POST or a queued admission', async () => {
-    const online1 = await makeTicket(1001, 'online-athlete-qr', { ticket_type: 'Athlete Check-In', attendee_name: 'Mina Cruz' })
-    const online2 = await makeTicket(1002, 'online-vip-qr', { ticket_type: 'VIP', attendee_name: 'Ana Taitano' })
-    await prepareOnline([online1, online2], { schema_version: 2 })
+  const online1 = () => makeTicket(1001, 'online-athlete-qr', { ticket_type: 'Athlete Check-In', ticket_type_name: 'Athlete Check-In', attendee_name: 'Mina Cruz' })
+  const online2 = () => makeTicket(1002, 'online-vip-qr', { ticket_type: 'VIP', ticket_type_name: 'VIP', attendee_name: 'Ana Taitano' })
+
+  it('refuses a wrong-lane scan without a preview POST or queued admission, and still previews the right lane', async () => {
+    await prepareOnline([await online1(), await online2()])
+    await chooseLane(userEvent.setup(), 'Athlete Check-In')
+    await enterCode('online-vip-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(overlay()).toHaveTextContent('Ticket type: VIP. This phone admits Athlete Check-In.')
+    expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(0)
+    expect(posts('/scan')).toHaveLength(0)
+    expect(posts('/sync')).toHaveLength(0)
+
+    await dismissOverlay()
+    await enterCode('online-athlete-qr')
+    await waitFor(() => expect(posts('/scan')).toHaveLength(1))
+    await waitFor(() => expect(posts('/sync')).toHaveLength(1))
+  })
+
+  it('refuses a wrong-lane Admit from online attendee search without any admission call', async () => {
+    await prepareOnline([await online1(), await online2()])
+    await chooseLane(userEvent.setup(), 'Athlete Check-In')
+    searchRows = [{ id: 1002, code: 'HP-T1002', attendee_name: 'Ana Taitano', ticket_type: 'VIP', status: 'issued', admission_allowed: true }]
     const user = userEvent.setup()
-    await openPicker(user)
-    await user.click(screen.getByTestId('scanner-gate-filter-option-Athlete Check-In'))
-    await user.click(screen.getByTestId('scanner-gate-filter-save'))
-    expect(screen.getByTestId('scanner-gate-filter-label')).toHaveTextContent('Athlete Check-In')
+    await user.type(screen.getByLabelText('Attendee name or ticket number'), 'ana')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    const row = (await screen.findByText(/Ana Taitano · HP-T1002/)).closest('.rounded-xl')
+    await user.click(within(row).getByRole('button', { name: 'Admit' }))
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(overlay()).toHaveTextContent('Wrong gate')
+    expect(posts('/scan')).toHaveLength(0)
+    expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(0)
+  })
 
-    const scansAtSetup = apiClient.post.mock.calls.filter(([url]) => url.endsWith('/scan')).length
-
+  it('refuses a wrong-lane ticket that only appears after the ticket list refreshes mid-scan', async () => {
+    await prepareOnline([await online1()])
+    await chooseLane(userEvent.setup(), 'Athlete Check-In')
+    serverManifest = await signedManifest(EVENT_ID, [await online1(), await online2()], { schema_version: 2, version: 2 })
     await enterCode('online-vip-qr')
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
     expect(overlay()).toHaveTextContent('Wrong gate')
-    expect(overlay()).toHaveTextContent(/This ticket is a VIP/)
-    expect(overlay()).toHaveTextContent(/This phone admits Athlete Check-In/)
+    expect(posts('/scan')).toHaveLength(0)
     expect(await queuedActions(EVENT_ID, device.id)).toHaveLength(0)
-    const scansNow = apiClient.post.mock.calls.filter(([url]) => url.endsWith('/scan')).length
-    expect(scansNow).toBe(scansAtSetup)
-
-    // And the right lane still goes through the normal flow.
-    await dismissOverlay()
-    await enterCode('online-athlete-qr')
-    await waitFor(() => expect(apiClient.post.mock.calls.some(([url]) => url.endsWith('/scan'))).toBe(true))
   })
 })

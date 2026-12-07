@@ -37,12 +37,17 @@ function signedManifest(version, tickets) {
 }
 
 const ticket = (id, credential, attendee, type) => ({
-  ticket_id: id, code: `HP-T${id}`, credential_hash: hash(credential), attendee_name: attendee, ticket_type: type, state: 'valid',
+  ticket_id: id, code: `HP-T${id}`, credential_hash: hash(credential), attendee_name: attendee, ticket_type: type, ticket_type_name: type.split(' · ')[0], ...(type.includes(' · ') ? { seat: type.split(' · ')[1] } : {}), state: 'valid',
 })
 
 async function scan(page, credential) {
   await page.getByLabel('Ticket QR code').fill(credential)
   await page.getByRole('button', { name: 'Check in ticket', exact: true }).click()
+}
+
+async function dismissIfPresent(page) {
+  const overlay = page.getByTestId('scan-result-overlay')
+  if (await overlay.count()) await expect(overlay).toHaveCount(0, { timeout: 5000 })
 }
 
 async function dismiss(page) {
@@ -77,10 +82,14 @@ test('per-scanner gate filter holds wrong-lane tickets in amber at 390px without
     const athlete = tickets.find(t => t.code === 'HP-T1')
     return json(route, { status: 'ready', ticket: { ...athlete, door_check_mode: 'instant' } })
   })
-  await page.route('**/api/v1/organizer/events/77/scanner_devices/9/sync', route => route.fulfill({
-    status: 200, contentType: 'application/json',
-    body: JSON.stringify({ device, results: [], summary: {} }),
-  }))
+  await page.route('**/api/v1/organizer/events/77/scanner_devices/9/sync', route => {
+    const { actions } = route.request().postDataJSON()
+    return json(route, {
+      device: { ...device, last_sequence: actions.at(-1).sequence },
+      results: actions.map(action => ({ ...action, result: 'accepted' })),
+      summary: { admitted: actions.length },
+    })
+  })
 
   await page.goto('/dashboard/scanner?event=77')
   await expect(page.getByTestId('scanner-gate-filter')).toBeVisible()
@@ -106,19 +115,39 @@ test('per-scanner gate filter holds wrong-lane tickets in amber at 390px without
   const overlay = page.getByTestId('scan-result-overlay')
   await expect(overlay).toHaveAttribute('data-result', 'warning')
   await expect(page.getByRole('alertdialog', { name: 'Wrong gate' })).toBeVisible()
-  await expect(overlay).toContainText('This ticket is a Spectator')
+  await expect(overlay).toContainText('Ticket type: Spectator')
   await expect(overlay).toContainText('This phone admits Athlete Check-In')
   await expect(page.getByTestId('scanner-pending-count')).toHaveText('0')
   expect(scanRequestCount).toBe(0)
   await page.screenshot({ path: testInfo.outputPath('gate-filter-wrong-gate-390.png') })
   await dismiss(page)
 
-  // The matching lane admits normally.
+  // The matching lane admits normally and reaches the server exactly once.
   await scan(page, 'athlete-mina')
-  await expect(page.getByText('Waiting for server confirmation')).toBeVisible()
-  await expect(page.getByTestId('scanner-pending-count')).toHaveText('1')
+  await expect.poll(() => scanRequestCount).toBe(1)
+  await expect(page.getByTestId('scan-result-overlay')).toHaveAttribute('data-result', 'success')
+  await dismissIfPresent(page)
 
-  // No horizontal overflow at 390px in either state.
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-  expect(overflow).toBeLessThanOrEqual(0)
+  // No horizontal overflow at 390px.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+
+  // The filter survives a reload.
+  await page.reload()
+  await expect(page.getByTestId('scanner-gate-filter-label')).toHaveText('Athlete Check-In')
+  await expect(page.getByTestId('scanner-gate-filter')).toHaveAttribute('data-active', 'true')
+
+  // Clearing takes an inline two-step confirmation with 44px targets.
+  await page.getByTestId('scanner-gate-filter-change').click()
+  await page.getByTestId('scanner-gate-filter-clear').click()
+  const confirmClear = page.getByTestId('scanner-gate-filter-clear-confirm')
+  const keep = page.getByTestId('scanner-gate-filter-clear-keep')
+  expect((await confirmClear.boundingBox()).height).toBeGreaterThanOrEqual(44)
+  expect((await keep.boundingBox()).height).toBeGreaterThanOrEqual(44)
+  await keep.click()
+  await expect(page.getByTestId('scanner-gate-filter-label')).toHaveText('Athlete Check-In')
+  await page.getByTestId('scanner-gate-filter-clear').click()
+  await confirmClear.click()
+  await expect(page.getByTestId('scanner-gate-filter-label')).toHaveText('All lanes')
+  await page.reload()
+  await expect(page.getByTestId('scanner-gate-filter-label')).toHaveText('All lanes')
 })
