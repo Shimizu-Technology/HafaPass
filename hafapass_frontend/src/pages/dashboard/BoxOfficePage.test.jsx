@@ -277,6 +277,19 @@ describe('admission context and age alerts', () => {
     window.sessionStorage.clear()
   })
 
+  const baseEvent = (overrides = {}) => ({
+    id: 37, organization_id: 1, permissions: { box_office: true }, title: 'Door Event',
+    starts_at: new Date(Date.now() - 3600000).toISOString(),
+    ends_at: new Date(Date.now() + 18000000).toISOString(),
+    box_office_admit_window: {
+      opens_at: new Date(Date.now() - 3600000).toISOString(),
+      closes_at: new Date(Date.now() + 18000000).toISOString(),
+      server_now: new Date().toISOString(),
+      open: true,
+    },
+    ...overrides,
+  })
+
   it('shows age alert for restricted types from admission context', async () => {
     apiClient.get.mockImplementation(url => Promise.resolve({ data:
       url === '/config' ? { launch_capabilities: { door_card: true } }
@@ -284,18 +297,44 @@ describe('admission context and age alerts', () => {
       : url.endsWith('/summary') ? {}
       : url.endsWith('/admission_context') ? { rows: [
         { ticket_type_id: 7, ticket_type_name: 'VIP', admission_event_id: 37, restricted: true,
-          door_check_mode: 'verify', door_alert_label: 'CHECK ID · 18+ — VIP only', min_age: 18,
-          stored_door_check_mode: 'instant' }
+          door_check_mode: 'verify', door_alert_label: 'CHECK ID · 18+ · VIP only', min_age: 18,
+          stored_door_check_mode: 'instant', stored_door_alert_label: 'VIP only', admissions_per_night: 1,
+          rule_version: 1, service_day: new Date().toISOString().slice(0, 10) }
       ] }
-      : { id: 37, organization_id: 1, permissions: { box_office: true }, title: 'Door Event',
+      : baseEvent({
           ticket_types: [{ id: 7, name: 'VIP', price_cents: 2000, current_price_cents: 2000,
-            door_check_mode: 'instant', quantity_available: 10, quantity_sold: 0 }] }
+            door_check_mode: 'instant', quantity_available: 10, quantity_sold: 0 }]
+        })
     }))
     mountBoxOffice()
-    expect(await screen.findByText('CHECK ID · 18+ — VIP only')).toBeInTheDocument()
+    expect(await screen.findByText('CHECK ID · 18+ · VIP only')).toBeInTheDocument()
   })
 
-  it('disables admit-now for types restricted via admission context even when stored as instant', async () => {
+  it('hard-blocks admit-now for stored verify type even when admission context loaded', async () => {
+    apiClient.get.mockImplementation(url => Promise.resolve({ data:
+      url === '/config' ? { launch_capabilities: { door_card: true } }
+      : url === '/organizer/card_present_account' ? { payment_ready: true }
+      : url.endsWith('/summary') ? {}
+      : url.endsWith('/admission_context') ? { rows: [
+        { ticket_type_id: 7, ticket_type_name: 'GA', admission_event_id: 37, restricted: false,
+          door_check_mode: 'verify', door_alert_label: null, min_age: null,
+          stored_door_check_mode: 'verify', stored_door_alert_label: null, admissions_per_night: 1,
+          rule_version: 1, service_day: new Date().toISOString().slice(0, 10) }
+      ] }
+      : baseEvent({
+          ticket_types: [{ id: 7, name: 'GA', price_cents: 1000, current_price_cents: 1000,
+            door_check_mode: 'verify', quantity_available: 10, quantity_sold: 0 }]
+        })
+    }))
+    mountBoxOffice()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Add GA' }))
+    const checkbox = screen.getByLabelText(/Sell and admit now/)
+    expect(checkbox).toBeDisabled()
+    expect(screen.queryByText(/ID checked for all/)).not.toBeInTheDocument()
+  })
+
+  it('shows "ID checked for all N" for age-restricted types stored as instant', async () => {
     apiClient.get.mockImplementation(url => Promise.resolve({ data:
       url === '/config' ? { launch_capabilities: { door_card: true } }
       : url === '/organizer/card_present_account' ? { payment_ready: true }
@@ -303,17 +342,23 @@ describe('admission context and age alerts', () => {
       : url.endsWith('/admission_context') ? { rows: [
         { ticket_type_id: 7, ticket_type_name: 'GA', admission_event_id: 37, restricted: true,
           door_check_mode: 'verify', door_alert_label: 'CHECK ID · 21+', min_age: 21,
-          stored_door_check_mode: 'instant' }
+          stored_door_check_mode: 'instant', stored_door_alert_label: null, admissions_per_night: 1,
+          rule_version: 1, service_day: new Date().toISOString().slice(0, 10) }
       ] }
-      : { id: 37, organization_id: 1, permissions: { box_office: true }, title: 'Door Event',
+      : baseEvent({
           ticket_types: [{ id: 7, name: 'GA', price_cents: 1000, current_price_cents: 1000,
-            door_check_mode: 'instant', quantity_available: 10, quantity_sold: 0 }] }
+            door_check_mode: 'instant', quantity_available: 10, quantity_sold: 0 }]
+        })
     }))
     mountBoxOffice()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Add GA' }))
-    const checkbox = screen.getByLabelText(/Sell and admit now/)
-    expect(checkbox).toBeDisabled()
+    const admitCheckbox = screen.getByLabelText(/Sell and admit now/)
+    expect(admitCheckbox).toBeEnabled()
+    expect(await screen.findByText('ID checked for all 1')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Process sale/ })).toBeDisabled()
+    await user.click(screen.getByLabelText(/ID checked for all 1/))
+    expect(screen.getByRole('button', { name: /Process sale/ })).toBeEnabled()
   })
 
   it('displays scan_now directive after a restricted cash sale completes unadmitted', async () => {
@@ -322,9 +367,10 @@ describe('admission context and age alerts', () => {
       : url === '/organizer/card_present_account' ? { payment_ready: true }
       : url.endsWith('/summary') ? {}
       : url.endsWith('/admission_context') ? { rows: [] }
-      : { id: 37, organization_id: 1, permissions: { box_office: true }, title: 'Door Event',
+      : baseEvent({
           ticket_types: [{ id: 7, name: 'VIP', price_cents: 2000, current_price_cents: 2000,
-            door_check_mode: 'instant', quantity_available: 10, quantity_sold: 0 }] }
+            door_check_mode: 'instant', quantity_available: 10, quantity_sold: 0 }]
+        })
     }))
     apiClient.post.mockResolvedValueOnce({ data: {
       id: 922, status: 'completed', total_cents: 2000, admitted_count: 0,
@@ -340,6 +386,54 @@ describe('admission context and age alerts', () => {
     await user.click(screen.getByRole('button', { name: /Process sale/ }))
     expect(await screen.findByText('Scan now · check ID')).toBeInTheDocument()
     expect(screen.getByText(/VIP — CHECK ID · 18\+/)).toBeInTheDocument()
+  })
+
+  it('renders server refusal when admission_context is unavailable and admit_now submitted', async () => {
+    apiClient.get.mockImplementation(url => {
+      if (url.endsWith('/admission_context')) return Promise.reject({ response: { status: 404 } })
+      return Promise.resolve({ data:
+        url === '/config' ? { launch_capabilities: { door_card: true } }
+        : url === '/organizer/card_present_account' ? { payment_ready: true }
+        : url.endsWith('/summary') ? {}
+        : baseEvent({
+            ticket_types: [{ id: 7, name: 'GA', price_cents: 1000, current_price_cents: 1000,
+              door_check_mode: 'instant', quantity_available: 10, quantity_sold: 0 }]
+          })
+      })
+    })
+    apiClient.post.mockRejectedValueOnce({ response: { status: 422, data: {
+      error: "Tickets requiring door verification cannot be admitted at the time of sale. Turn off 'Sell and admit now' so the scanner verifies them at entry.",
+      terminal_state: 'failed'
+    } } })
+    mountBoxOffice()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Add GA' }))
+    await user.click(screen.getByRole('button', { name: /Process sale/ }))
+    expect(await screen.findByText(/door verification/)).toBeInTheDocument()
+  })
+
+  it('strips admit_now from card sale payloads', async () => {
+    apiClient.get.mockImplementation(url => Promise.resolve({ data:
+      url === '/config' ? { launch_capabilities: { door_card: true } }
+      : url === '/organizer/card_present_account' ? { payment_ready: true }
+      : url.endsWith('/summary') ? {}
+      : url.endsWith('/admission_context') ? { rows: [] }
+      : { ...baseEvent(), online_door_card_enabled: true, buyer_fee_percent: 0,
+          ticket_types: [{ id: 7, name: 'GA', price_cents: 1000, current_price_cents: 1000,
+            door_check_mode: 'instant', quantity_available: 10, quantity_sold: 0 }] }
+    }))
+    apiClient.post.mockResolvedValueOnce({ data: { id: 1, reference: 'R-1', status: 'waiting', payment_method: 'door_card_keyed', total_cents: 1000, pending: true, expires_at: new Date(Date.now() + 600000).toISOString(), tickets: [] } })
+    mountBoxOffice()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Add GA' }))
+    await user.click(screen.getByRole('button', { name: /Enter card on this device/ }))
+    // Online card methods auto-open buyer info
+    await user.type(screen.getByLabelText('Buyer name'), 'Card Buyer')
+    await user.click(screen.getByRole('button', { name: /Prepare Stripe checkout/ }))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledTimes(1))
+    const payload = apiClient.post.mock.calls[0][1]
+    expect(payload).not.toHaveProperty('admit_now')
+    expect(payload).not.toHaveProperty('id_check_capable')
   })
 })
 
@@ -386,6 +480,7 @@ describe('receipt stays dependable on bad signal', () => {
       if (url === '/config') return Promise.resolve({ data: { launch_capabilities: { door_card: true } } })
       if (url === '/organizer/card_present_account') return Promise.resolve({ data: { payment_ready: true } })
       if (url.endsWith('/summary')) return Promise.resolve({ data: {} })
+      if (url.endsWith('/admission_context')) return Promise.resolve({ data: { rows: [] } })
       eventCalls += 1
       return eventCalls === 1 ? Promise.resolve({ data: eventBody }) : eventReply()
     })
@@ -445,6 +540,7 @@ describe('receipt stays dependable on bad signal', () => {
     let undone = false
     apiClient.get.mockImplementation(async url => {
       if (url.endsWith('/box_office_undo')) return { data: { sale: undone ? null : offer, checked_at: new Date(now).toISOString() } }
+      if (url.endsWith('/admission_context')) return { data: { rows: [] } }
       if (url === '/organizer/events/37') return { data: eventBody }
       return { data: {} }
     })

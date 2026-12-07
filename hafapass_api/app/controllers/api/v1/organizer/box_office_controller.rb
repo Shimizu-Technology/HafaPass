@@ -186,9 +186,9 @@ module Api
             event: @event,
             user: current_user,
             parameters: params.permit(:buyer_name, :buyer_email, :buyer_phone, :payment_method, :seat_hold_token,
-              :expected_total_cents, :admit_now, :sales_location, :id_check_capable,
+              :expected_total_cents, :admit_now, :sales_location, :id_check_capable, :id_check_outcome, :id_check_count,
               line_items: [:ticket_type_id, :quantity], registration_answers: {},
-              id_check_scope: [:ticket_type_id, :outcome, :min_age, :rule_version, :service_day, :credential_hash]),
+              id_check_scope: [:ticket_type_id, :admission_event_id, :outcome, :min_age, :rule_version, :service_day]),
             idempotency_key: request.headers["Idempotency-Key"],
             request: request
           )

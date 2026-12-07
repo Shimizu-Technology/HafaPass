@@ -72,6 +72,7 @@ module Commerce
 
           admitted_at = Time.current if admit_now?
           admission_event = validate_admit_now!(location_entry, locked_events, admitted_at) if admit_now?
+
           order = OrderCreator.call(
             event: event,
             user: nil,
@@ -97,8 +98,8 @@ module Commerce
           admitted_actions = []
           scan_now_directive = nil
           if admit_now?
-            id_checks = build_id_checks_for_tickets(order, admission_event, admitted_at) if id_check_capable?
             begin
+              id_checks = build_id_checks_for_tickets(order, admission_event, admitted_at) if id_check_capable?
               admitted_actions = Admissions::BoxOfficeAdmitter.call(
                 order: order, actor: user, request: request, occurred_at: admitted_at,
                 event: admission_event, id_checks_by_ticket: id_checks || {}
@@ -106,11 +107,7 @@ module Commerce
             rescue Admissions::IdEvidence::VerificationRequired
               scan_now_directive = build_scan_now_directive(order, admission_event, admitted_at)
             rescue Ticket::AdmissionError => e
-              if id_check_capable? && e.message.include?("door verification")
-                scan_now_directive = build_scan_now_directive(order, admission_event, admitted_at)
-              else
-                raise OrderCreator::CheckoutError, e.message
-              end
+              raise OrderCreator::CheckoutError, e.message
             end
           end
 
@@ -193,10 +190,13 @@ module Commerce
       end
 
       selected = event.ticket_types.where(id: requested_ticket_type_ids).includes(:ticket_type_included_events).to_a
-      if !id_check_capable? && selected.any? { |type| type.door_check_mode == "verify" }
+
+      # Stored door_check_mode == "verify" always blocks admission, even with id_check_capable.
+      if selected.any? { |type| type.door_check_mode == "verify" }
         raise OrderCreator::CheckoutError,
           "Tickets requiring door verification cannot be admitted at the time of sale. Turn off 'Sell and admit now' so the scanner verifies them at entry."
       end
+
       if selected.any?(&:pass?)
         eligible_ids = selected.map do |type|
           type.pass? ? type.ticket_type_included_events.map(&:included_event_id) : [event.id]
@@ -205,7 +205,11 @@ module Commerce
           eligible_ids.include?(night.id) && Admissions::BoxOfficeAdmitter.eligible_night?(night, actor: user) &&
             night.admit_now_open?(at: now)
         end.min_by { |night| [-night.admit_now_window.fetch(:opens_at).to_i, night.id] }
-        return target if target
+
+        if target
+          refuse_restricted_without_capability!(selected, target)
+          return target
+        end
 
         raise OrderCreator::CheckoutError, I18n.t(:pass_admission_unavailable, scope: :box_office)
       end
@@ -223,6 +227,7 @@ module Commerce
           "Door admission is closed for this event. Turn off 'Sell and admit now' to issue tickets without check-in."
       end
 
+      refuse_restricted_without_capability!(selected, event)
       event
     end
 
@@ -230,35 +235,61 @@ module Commerce
       @id_check_capable ||= ActiveModel::Type::Boolean.new.cast(parameters["id_check_capable"]) == true
     end
 
-    def build_id_checks_for_tickets(order, admission_event, at)
-      scope_entries = Array(parameters["id_check_scope"])
-      checks_by_type = {}
-      scope_entries.each do |entry|
-        entry = entry.stringify_keys if entry.respond_to?(:stringify_keys)
-        next unless entry.is_a?(Hash)
+    # Fast-fail when a non-capable client tries to admit restricted types.
+    def refuse_restricted_without_capability!(selected, admission_target)
+      return if id_check_capable?
 
-        type_id = entry["ticket_type_id"].to_i
-        next unless type_id.positive?
+      restricted = selected.any? do |type|
+        min_age = AgeRestrictions::Resolver.effective_min_age(event: admission_target, ticket_type: type)
+        min_age && [18, 21].include?(min_age)
+      end
+      return unless restricted
 
-        checks_by_type[type_id] = {
-          id_check_capable: true,
-          id_check_outcome: entry["outcome"].to_s,
-          id_check: entry.slice("min_age", "rule_version", "service_day", "credential_hash").transform_keys(&:to_s)
-        }
+      raise OrderCreator::CheckoutError,
+        "Tickets requiring door verification cannot be admitted at the time of sale. Turn off 'Sell and admit now' so the scanner verifies them at entry."
+    end
+
+    def build_id_checks_for_tickets(order, admission_event, admitted_at)
+      submitted_outcome = parameters["id_check_outcome"].to_s
+      submitted_count = parameters["id_check_count"].to_i
+      scope_entries = Array(parameters["id_check_scope"]).filter_map do |e|
+        e = e.stringify_keys if e.respond_to?(:stringify_keys)
+        e if e.is_a?(Hash)
       end
 
+      scope_lookup = {}
+      scope_entries.each do |entry|
+        pair_key = [entry["ticket_type_id"].to_i, (entry["admission_event_id"] || admission_event.id).to_i]
+        raise Admissions::IdEvidence::VerificationRequired.new(nil) if scope_lookup.key?(pair_key)
+        scope_lookup[pair_key] = entry
+      end
+
+      scannable = order.tickets.where(event_id: admission_event.id).includes(:ticket_type).reject(&:pass_parent?)
+      restricted_tickets = scannable.select do |ticket|
+        Admissions::IdEvidence.scope(ticket, event: admission_event, at: admitted_at)
+      end
+
+      raise Admissions::IdEvidence::VerificationRequired.new(nil) unless submitted_count == restricted_tickets.size
+      raise Admissions::IdEvidence::VerificationRequired.new(nil) unless submitted_outcome == "ok"
+
       ticket_checks = {}
-      order.tickets.where(event_id: admission_event.id).includes(:ticket_type).each do |ticket|
-        next if ticket.pass_parent?
-        type_check = checks_by_type[ticket.ticket_type_id]
-        if type_check
-          scope = Admissions::IdEvidence.scope(ticket, event: admission_event, at: at)
-          ticket_checks[ticket.id] = type_check.merge(
-            id_check: (type_check[:id_check] || {}).merge(
-              "credential_hash" => scope&.fetch("credential_hash", nil)
-            ).compact
-          )
+      restricted_tickets.each do |ticket|
+        scope = Admissions::IdEvidence.scope(ticket, event: admission_event, at: admitted_at)
+        pair_key = [ticket.ticket_type_id, admission_event.id]
+        entry = scope_lookup[pair_key]
+
+        unless entry && entry["outcome"].to_s == "ok" &&
+            entry["min_age"].to_i == scope.fetch("min_age") &&
+            entry["rule_version"].to_i == scope.fetch("rule_version") &&
+            entry["service_day"].to_s == scope.fetch("service_day")
+          raise Admissions::IdEvidence::VerificationRequired.new(scope)
         end
+
+        ticket_checks[ticket.id] = {
+          id_check_capable: true,
+          id_check_outcome: "ok",
+          id_check: scope
+        }
       end
       ticket_checks
     end
@@ -302,7 +333,12 @@ module Commerce
         raise Conflict, "Idempotency-Key was already used for a different sale"
       end
 
-      Result.new(order: order, replayed: true)
+      directive = nil
+      if admit_now? && id_check_capable? && order.tickets.none?(&:checked_in?)
+        replay_event = order.tickets.first&.event || event
+        directive = build_scan_now_directive(order, replay_event, order.completed_at || Time.current)
+      end
+      Result.new(order: order, replayed: true, scan_now_directive: directive)
     end
 
     def request_digest
@@ -312,12 +348,18 @@ module Commerce
         # Preserve the legacy digest when neither new field is active so a
         # pre-deploy saved sale whose response was lost replays without 409.
         requested["admit_now"] = true if admit_now?
-        requested["id_check_capable"] = true if id_check_capable?
-        if id_check_capable? && parameters["id_check_scope"].present?
-          requested["id_check_scope"] = Admissions::IdEvidence.fingerprint(
-            id_check_capable: true,
-            id_check: parameters["id_check_scope"]
-          )
+        if id_check_capable?
+          requested["id_check_capable"] = true
+          requested["id_check_outcome"] = parameters["id_check_outcome"] if parameters["id_check_outcome"].present?
+          requested["id_check_count"] = parameters["id_check_count"].to_i if parameters["id_check_count"].present?
+          if parameters["id_check_scope"].present?
+            canonical = Array(parameters["id_check_scope"]).filter_map do |e|
+              e = e.stringify_keys if e.respond_to?(:stringify_keys)
+              next unless e.is_a?(Hash)
+              e.slice("ticket_type_id", "admission_event_id", "outcome", "min_age", "rule_version", "service_day")
+            end.sort_by { |e| [e["ticket_type_id"].to_i, e["admission_event_id"].to_i] }
+            requested["id_check_scope_digest"] = Digest::SHA256.hexdigest(canonical.to_json)
+          end
         end
         location = parameters["sales_location"].to_s.strip.presence
         requested["sales_location"] = location if location
