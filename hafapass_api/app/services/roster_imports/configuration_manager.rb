@@ -251,6 +251,9 @@ module RosterImports
         if GuestListEntry.where(ticket_type_id: ticket_type.id, redeemed: false).exists?
           raise Error.new("Clear unredeemed guest list entries on this ticket type before reserving it for roster issuance.", code: "ticket_type_has_guest_list")
         end
+        if InventoryAllocation.where(ticket_type_id: ticket_type.id).where.not(sponsor_package_id: nil).exists?
+          raise Error.new("Unlink sponsor package holds on this ticket type before reserving it for roster issuance.", code: "ticket_type_has_sponsor_package")
+        end
         if WaitlistOffer.where(ticket_type_id: ticket_type.id).holding_inventory.exists? ||
             WaitlistEntry.where(ticket_type_id: ticket_type.id, status: [:waiting, :offered]).exists?
           raise Error.new("Clear waitlist entries and offers on this ticket type before reserving it for roster issuance.", code: "ticket_type_has_waitlist")

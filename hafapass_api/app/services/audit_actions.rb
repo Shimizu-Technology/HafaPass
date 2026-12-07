@@ -725,12 +725,35 @@ class AuditActions
 
     define registry, area: "tickets", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
-      snapshots: %w[ticket_type_id quantity purpose auto_release_at issued_quantity released_quantity], metadata: %w[], actions: {
+      snapshots: %w[ticket_type_id quantity purpose auto_release_at issued_quantity released_quantity sponsor_package_id], metadata: %w[], actions: {
         "inventory_allocation.created" => "Created an inventory hold.",
         "inventory_allocation.updated" => "Updated an inventory hold.",
         "inventory_allocation.deleted" => "Deleted an inventory hold.",
         "inventory_allocation.issued" => "Issued tickets from an inventory hold.",
         "inventory_allocation.released" => "Released tickets from an inventory hold."
+      }
+
+    define registry, area: "tickets", audience: %w[org_owner org_manager],
+      tenant: true, event_required: false, snapshots: %w[organization_id archived_at], metadata: %w[], actions: {
+        "sponsor.created" => "Created a sponsor.",
+        "sponsor.updated" => "Updated a sponsor.",
+        "sponsor.deleted" => "Deleted a sponsor."
+      }
+
+    define registry, area: "tickets", audience: %w[org_owner org_manager],
+      tenant: true, event_required: false, snapshots: %w[sponsor_id organization_id event_id event_series_id state claim_deadline_at per_claim_cap closed_at],
+      metadata: %w[], actions: {
+        "sponsor_package.created" => "Created a sponsor package.",
+        "sponsor_package.updated" => "Updated a sponsor package.",
+        "sponsor_package.deleted" => "Deleted a sponsor package."
+      }
+
+    define registry, area: "tickets", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true, snapshots: %w[sponsor_package_id event_id ticket_type_id inventory_allocation_id per_type_cap],
+      metadata: %w[], actions: {
+        "sponsor_package_line.created" => "Linked a sponsor hold.",
+        "sponsor_package_line.updated" => "Updated a sponsor hold link.",
+        "sponsor_package_line.deleted" => "Unlinked a sponsor hold."
       }
 
     define registry, area: "tickets", audience: %w[org_owner org_manager],

@@ -112,6 +112,36 @@ changes holders. A late offline admit with a revoked credential and a time
 before an accepted transfer is saved as a conflict in the door journal. It
 does not change admission state.
 
+### Sponsor package holds
+
+Package operations take organization `FOR KEY SHARE` → selling and included
+pass events in ascending event ID with `FOR NO KEY UPDATE` → ticket types in
+ID order → allocations in ID order with `FOR NO KEY UPDATE` → package
+`FOR NO KEY UPDATE`. Linked guest redemption, update and cancellation take
+the guest entry at rank 3a, between the event locks and rank-5 inventory.
+Checkout acquires its attempt before the prefix when present. Package composition
+and pass nights are read before locking and rechecked after the package lock.
+A changed lock set retries the whole prefix. Series event removal locks the
+selling event and refuses removal while a package in that series links a hold.
+
+The sweep dispatches linked candidates before generic hold locking. If a generic
+candidate was linked while waiting for its locks, the generic transaction exits
+before dispatching it through the package prefix. The package deadline is the
+source of truth. Release rereads it under lock and subtracts named guest
+reservations. Cancellation or reduction at or after cutoff advances the
+allocation's released counter in the same transaction. Before cutoff the
+freed quantity goes back to the package. Waitlists are checked once per affected
+event after commit. A named guest can redeem their existing reserved quantity
+after cutoff, including after a sweep. Generic hold and guest writes refuse
+linked rows.
+
+New linking requires `HAFAPASS_SPONSOR_PACKAGE_LINKING_ENABLED=true`. Enable
+it only after every serving API and scheduled worker, including the rollback
+build, supports the linked guards and package-aware release and redemption.
+Switching linking off preserves those paths for existing links. After the first
+linked write, retain the additive schema and roll back only to a linked-aware
+build.
+
 ## Path order
 
 | Path | Lock order |
