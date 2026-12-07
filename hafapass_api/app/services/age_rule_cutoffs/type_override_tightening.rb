@@ -9,6 +9,12 @@ module AgeRuleCutoffs
         new(ticket_type: ticket_type, previous_override: previous_override,
           new_override: new_override, actor: actor, now: now).call
       end
+
+      def effective_min_age_for(admission_event, override)
+        event_age = AgeRuleCutoffs.min_age_for_enum(admission_event.age_restriction_before_type_cast) || 0
+        override_age = override ? (AgeRestrictions::Resolver::MIN_AGES[override] || 0) : 0
+        [event_age, override_age].max
+      end
     end
 
     def initialize(ticket_type:, previous_override:, new_override:, actor:, now:)
@@ -26,16 +32,17 @@ module AgeRuleCutoffs
       changed_pairs = build_changed_pairs(admission_events)
       return Result.new(changed: false, warnings: []) if changed_pairs.empty?
 
-      warnings = []
-      is_tightening = changed_pairs.any? { |p| p[:current_min_age] > p[:previous_min_age] }
+      tightened_pairs = changed_pairs.select { |p| p[:current_min_age] > p[:previous_min_age] }
+      warnings = tightened_pairs.any? ? door_proximity_warnings(admission_events) : []
 
-      if is_tightening
-        warnings.concat(door_proximity_warnings(admission_events))
+      affected_events = changed_pairs.map { |p| p[:admission_event] }.uniq(&:id)
+      bump_revisions_and_manifests!(affected_events)
+      record_cutoffs!(changed_pairs, affected_events)
+
+      if tightened_pairs.any?
+        create_changes_and_dispatches!(tightened_pairs)
+        log_audit!(tightened_pairs)
       end
-
-      record_cutoffs!(changed_pairs)
-      bump_revisions_and_manifests!(changed_pairs.map { |p| p[:admission_event] }.uniq(&:id))
-      create_changes_and_dispatches!(changed_pairs, is_tightening: is_tightening)
 
       Result.new(changed: true, warnings: warnings)
     end
@@ -55,8 +62,8 @@ module AgeRuleCutoffs
 
     def build_changed_pairs(admission_events)
       admission_events.filter_map do |admission_event|
-        previous_min = effective_min_age(admission_event, @previous_override)
-        current_min = effective_min_age(admission_event, @new_override)
+        previous_min = self.class.effective_min_age_for(admission_event, @previous_override)
+        current_min = self.class.effective_min_age_for(admission_event, @new_override)
         next if previous_min == current_min
 
         {
@@ -68,15 +75,20 @@ module AgeRuleCutoffs
       end
     end
 
-    def effective_min_age(admission_event, override)
-      event_age = AgeRuleCutoffs.min_age_for_enum(admission_event.age_restriction_before_type_cast) || 0
-      override_age = override ? (AgeRestrictions::Resolver::MIN_AGES[override] || 0) : 0
-      [event_age, override_age].max
+    def bump_revisions_and_manifests!(admission_events)
+      admission_events.each do |event|
+        next unless event.ever_published?
+        event.increment!(:age_rule_version)
+        Event.where(id: event.id).update_all("admission_manifest_generation = admission_manifest_generation + 1")
+      end
     end
 
-    def record_cutoffs!(changed_pairs)
+    def record_cutoffs!(changed_pairs, affected_events)
+      published_ids = affected_events.select(&:ever_published?).map(&:id).to_set
       changed_pairs.each do |pair|
         admission_event = pair[:admission_event]
+        next unless published_ids.include?(admission_event.id)
+
         AgeRuleCutoff.create!(
           admission_event_id: admission_event.id,
           selling_ticket_type_id: pair[:selling_ticket_type_id],
@@ -90,15 +102,8 @@ module AgeRuleCutoffs
       end
     end
 
-    def bump_revisions_and_manifests!(admission_events)
-      admission_events.each do |event|
-        event.increment!(:age_rule_version)
-        Event.where(id: event.id).update_all("admission_manifest_generation = admission_manifest_generation + 1")
-      end
-    end
-
-    def create_changes_and_dispatches!(changed_pairs, is_tightening:)
-      pairs_by_event = changed_pairs.group_by { |p| p[:admission_event].id }
+    def create_changes_and_dispatches!(tightened_pairs)
+      pairs_by_event = tightened_pairs.group_by { |p| p[:admission_event].id }
 
       pairs_by_event.each do |_event_id, pairs|
         admission_event = pairs.first[:admission_event]
@@ -119,7 +124,7 @@ module AgeRuleCutoffs
         event_change = admission_event.event_changes.create!(
           actor_user: @actor,
           change_type: "age_restriction_changed",
-          reason: is_tightening ? "Age rule tightened on ticket type" : "Age rule changed on ticket type",
+          reason: "Age rule tightened on ticket type",
           urgent: true,
           before_data: { "rules" => before_rules },
           after_data: { "rules" => after_rules, "effective_at" => @now.iso8601 },
@@ -127,6 +132,22 @@ module AgeRuleCutoffs
         )
         event_change.dispatch_notice!
       end
+    end
+
+    def log_audit!(tightened_pairs)
+      AuditLogger.record!(
+        action: "ticket_type.age_rule_tightened",
+        auditable: @ticket_type,
+        actor: @actor,
+        before_data: { age_restriction_override: @previous_override },
+        after_data: { age_restriction_override: @new_override },
+        metadata: {
+          ticket_type_id: @ticket_type.id,
+          admission_event_ids: tightened_pairs.map { |p| p[:admission_event].id }.uniq,
+          previous_override: @previous_override,
+          new_override: @new_override
+        }
+      )
     end
 
     def door_proximity_warnings(admission_events)

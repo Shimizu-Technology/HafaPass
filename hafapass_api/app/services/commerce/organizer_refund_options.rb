@@ -79,10 +79,42 @@ module Commerce
         checked_in_at: ticket.checked_in_at, transferred: ticket.transferred? || ticket.transferred_away_from?(order),
         refund_pending: pending, refundable_cents: amount, ticket_type_name: ticket.ticket_type.name,
         attendee_name: ticket.attendee_name, is_pass_parent: ticket.pass_parent?,
-        selectable: blocked.nil?, unavailable_reason: blocked
+        selectable: blocked.nil?, unavailable_reason: blocked,
+        id_denial_refund_exception: id_denial_refund_exception(ticket, children)
       }.tap do |option|
         option[:included_nights_count] = children.map(&:event_id).uniq.size if ticket.pass_parent?
       end
+    end
+
+    def id_denial_refund_exception(ticket, children)
+      tickets_to_check = ticket.pass_parent? ? children : [ticket]
+      tickets_to_check.filter_map do |t|
+        denial = t.admission_actions.where(kind: :id_denied).order(received_at: :desc).first
+        next unless denial
+
+        selling_type = t.pass_child? ? t.parent_ticket&.ticket_type : t.ticket_type
+        next unless selling_type
+
+        qualifies = AgeRuleCutoffs::RefundException.qualifies?(
+          order: order,
+          ticket_type: selling_type,
+          admission_event: t.event,
+          denial_rule_version: denial.id_check_rule_version
+        )
+        tightening = AgeRuleCutoffs::RefundException.find_qualifying_tightening(
+          admission_event_id: t.event_id,
+          selling_ticket_type_id: selling_type.id,
+          denial_rule_version: denial.id_check_rule_version,
+          completed_at: order.completed_at
+        )
+        {
+          qualifies: qualifies,
+          admission_event_id: t.event_id,
+          denied_at: denial.received_at,
+          denial_rule_version: denial.id_check_rule_version,
+          tightening_effective_at: tightening&.effective_at
+        }
+      end.presence
     end
   end
 end

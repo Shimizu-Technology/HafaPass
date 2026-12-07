@@ -16,13 +16,15 @@ RSpec.describe "p1.08 type override tightening concurrency", :non_transactional 
 
   after do
     connection = ApplicationRecord.connection
-    raise "Isolated test database required" unless connection.pool.db_config.database.match?(/p108|_test/)
+    database = connection.pool.db_config.database
+    raise "Isolated test database required (got #{database})" unless database.match?(/\Ahafapass_(?:p108|api)_test\z/)
 
     connection.execute("TRUNCATE TABLE audit_logs, age_rule_cutoffs, event_changes, event_notice_dispatches, users, organizer_profiles, events, site_settings, checkout_attempts CASCADE")
   end
 
   let(:organizer) { create(:organizer_profile) }
   let(:organization) { organizer.organization }
+  let(:actor) { organizer.user }
   let(:event) { create(:event, :published, organizer_profile: organizer, age_restriction: :all_ages, starts_at: 2.hours.from_now, ends_at: 6.hours.from_now) }
   let(:ticket_type) { create(:ticket_type, event: event) }
 
@@ -56,21 +58,23 @@ RSpec.describe "p1.08 type override tightening concurrency", :non_transactional 
     worker&.join(10)
   end
 
-  it "tightening waits on a concurrent type update holding the type lock" do
+  it "concurrent type update blocks on the ticket type lock then commits its override" do
     lock = -> {
       organization.lock!("FOR KEY SHARE")
       event.lock!("FOR NO KEY UPDATE")
       ticket_type.lock!
     }
 
+    org_id = organization.id
+    event_id = event.id
+    type_id = ticket_type.id
+
     contender = -> {
-      Passes::Locking.with_lock_retry do
-        ActiveRecord::Base.transaction do
-          organization.reload.lock!("FOR KEY SHARE")
-          Passes::Locking.lock_events!([event.reload])
-          ticket_type.reload.lock!
-          ticket_type.update!(age_restriction_override: 1)
-        end
+      ActiveRecord::Base.transaction do
+        Organization.lock("FOR KEY SHARE").find(org_id)
+        Event.lock("FOR NO KEY UPDATE").find(event_id)
+        tt = TicketType.lock.find(type_id)
+        tt.update!(age_restriction_override: 1)
       end
     }
 
@@ -79,7 +83,7 @@ RSpec.describe "p1.08 type override tightening concurrency", :non_transactional 
     expect(ticket_type.reload.age_restriction_override).to eq(1)
   end
 
-  it "tightening vs pass-inclusion edit: contending writers serialize on the event lock" do
+  it "pass type tightening blocks on event lock and commits cutoffs" do
     night = create(:event, :published, organizer_profile: organizer, starts_at: 2.hours.from_now, ends_at: 6.hours.from_now)
     pass_type = create(:ticket_type, event: event, is_pass: true)
     pass_type.ticket_type_included_events.create!(included_event: night, position: 0)
@@ -90,19 +94,29 @@ RSpec.describe "p1.08 type override tightening concurrency", :non_transactional 
       pass_type.lock!
     }
 
+    org_id = organization.id
+    event_id = event.id
+    night_id = night.id
+    pass_id = pass_type.id
+
     contender = -> {
-      Passes::Locking.with_lock_retry do
-        ActiveRecord::Base.transaction do
-          organization.reload.lock!("FOR KEY SHARE")
-          Passes::Locking.lock_events!([event.reload, night.reload])
-          pass_type.reload.lock!
-          pass_type.update!(age_restriction_override: 2)
-        end
+      ActiveRecord::Base.transaction do
+        Organization.lock("FOR KEY SHARE").find(org_id)
+        Passes::Locking.lock_events!([Event.find(event_id), Event.find(night_id)])
+        tt = TicketType.lock.find(pass_id)
+        tt.update!(age_restriction_override: 2)
+        AgeRuleCutoffs::TypeOverrideTightening.call(
+          ticket_type: tt.reload,
+          previous_override: nil,
+          new_override: 2,
+          actor: actor
+        )
       end
     }
 
     while_blocked(lock, contender)
 
     expect(pass_type.reload.age_restriction_override).to eq(2)
+    expect(AgeRuleCutoff.where(selling_ticket_type_id: pass_type.id).count).to eq(1)
   end
 end

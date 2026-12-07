@@ -151,8 +151,10 @@ module Api
           base_attributes = parsed_event_params(parse_times: false, resolve_map_location: can_manage_before_lock)
 
           updated = false
+          age_warnings = []
           Passes::Locking.with_lock_retry do
             updated = false
+            age_warnings = []
             ActiveRecord::Base.transaction do
               current_organization.lock!("FOR KEY SHARE")
               attributes = base_attributes.deep_dup
@@ -251,17 +253,80 @@ module Api
               end
 
               updated = @event.update(attributes)
+              age_warnings = []
               if updated && @event.saved_change_to_age_rule_version? && @event.ever_published?
-                # Drafts have never sold tickets or issued packs, so no sale
-                # needs its sale-time classified. Writing cutoff rows for a
-                # draft would also permanently block its later delete via
-                # `restrict_with_error`.
-                AgeRuleCutoffs::Recorder.record_locked_edit!(
-                  event: @event,
-                  previous_min_age: previous_enum,
-                  current_min_age: @event.age_restriction_before_type_cast,
-                  selling_ticket_type_ids: AgeRuleCutoffs::PackFence.affected_ticket_type_ids_for(@event.id)
-                )
+                current_enum = @event.age_restriction_before_type_cast.to_i
+                all_type_ids = AgeRuleCutoffs::PackFence.affected_ticket_type_ids_for(@event.id)
+                type_overrides = TicketType.where(id: all_type_ids).pluck(:id, :age_restriction_override).to_h
+
+                actually_changed_ids = all_type_ids.select do |type_id|
+                  override = type_overrides[type_id]
+                  prev_eff = AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for(
+                    OpenStruct.new(age_restriction_before_type_cast: previous_enum), override
+                  )
+                  curr_eff = AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for(@event, override)
+                  prev_eff != curr_eff
+                end
+
+                if actually_changed_ids.any?
+                  AgeRuleCutoffs::Recorder.record_locked_edit!(
+                    event: @event,
+                    previous_min_age: previous_enum,
+                    current_min_age: current_enum,
+                    selling_ticket_type_ids: actually_changed_ids
+                  )
+                end
+
+                tightened_ids = actually_changed_ids.select do |type_id|
+                  override = type_overrides[type_id]
+                  prev_eff = AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for(
+                    OpenStruct.new(age_restriction_before_type_cast: previous_enum), override
+                  )
+                  curr_eff = AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for(@event, override)
+                  curr_eff > prev_eff
+                end
+
+                if tightened_ids.any?
+                  now = Time.current
+                  tightened_rules_before = tightened_ids.map do |tid|
+                    override = type_overrides[tid]
+                    { "selling_ticket_type_id" => tid, "admission_event_id" => @event.id,
+                      "min_age" => AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for(
+                        OpenStruct.new(age_restriction_before_type_cast: previous_enum), override
+                      ),
+                      "rule_version" => @event.age_rule_version - 1 }
+                  end.sort_by { |r| [r["selling_ticket_type_id"], r["admission_event_id"]] }
+
+                  tightened_rules_after = tightened_ids.map do |tid|
+                    override = type_overrides[tid]
+                    { "selling_ticket_type_id" => tid, "admission_event_id" => @event.id,
+                      "min_age" => AgeRuleCutoffs::TypeOverrideTightening.effective_min_age_for(@event, override),
+                      "rule_version" => @event.age_rule_version }
+                  end.sort_by { |r| [r["selling_ticket_type_id"], r["admission_event_id"]] }
+
+                  age_change = @event.event_changes.create!(
+                    actor_user: current_user,
+                    change_type: "age_restriction_changed",
+                    reason: params[:change_reason].to_s.strip.presence || "Event age rule tightened",
+                    urgent: true,
+                    before_data: { "rules" => tightened_rules_before },
+                    after_data: { "rules" => tightened_rules_after, "effective_at" => now.iso8601 },
+                    occurred_at: now
+                  )
+                  age_change.dispatch_notice!
+
+                  Event.where(id: @event.id).update_all("admission_manifest_generation = admission_manifest_generation + 1")
+
+                  opens_at = @event.doors_open_at || @event.starts_at
+                  if opens_at
+                    hours = (opens_at - now) / 1.hour
+                    if hours <= 0
+                      age_warnings << "doors_open:#{@event.id}"
+                    elsif hours <= 24
+                      age_warnings << "doors_near:#{@event.id}"
+                    end
+                  end
+                end
               end
               if updated && (@event.saved_change_to_ends_at? || @event.saved_change_to_starts_at?)
                 RosterImportPreview.shorten_deadlines_for!(*locked_events)
@@ -286,7 +351,9 @@ module Api
             end
           end
           if updated
-            render json: event_json(@event)
+            json = event_json(@event)
+            json[:age_warnings] = age_warnings if age_warnings.any?
+            render json: json
           else
             render json: { errors: @event.errors.full_messages }, status: :unprocessable_entity
           end
