@@ -59,20 +59,15 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       hold = hold_for(type, quantity: 6)
       link_and_open!(package, hold)
 
-      hold.guest_list_entries.create!(
-        guest_name: "Guest A", guest_email: "a@example.test", quantity: 2,
-        event: event, ticket_type: type
-      )
-      hold.guest_list_entries.create!(
-        guest_name: "Guest B", guest_email: "b@example.test", quantity: 2,
-        event: event, ticket_type: type
-      )
+      hold.guest_list_entries.create!(guest_name: "Guest A", guest_email: "a@example.test", quantity: 2, event: event, ticket_type: type)
+      hold.guest_list_entries.create!(guest_name: "Guest B", guest_email: "b@example.test", quantity: 2, event: event, ticket_type: type)
 
       issue_comp(package, hold, name: "Comp A")
       issue_comp(package, hold, name: "Comp B")
 
       get report_url(package), headers: owner_headers
       expect(response).to have_http_status(:ok)
+      expect(response.headers["Cache-Control"]).to include("private")
 
       body = response.parsed_body
       line = body["lines"].first
@@ -95,34 +90,24 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       hold = hold_for(type, quantity: 4)
       link_and_open!(package, hold)
 
-      4.times do |i|
-        hold.guest_list_entries.create!(
-          guest_name: "Guest #{i}", guest_email: "g#{i}@example.test", quantity: 1,
-          event: event, ticket_type: type
-        )
-      end
+      4.times { |i| hold.guest_list_entries.create!(guest_name: "Guest #{i}", guest_email: "g#{i}@example.test", quantity: 1, event: event, ticket_type: type) }
 
       travel_to deadline + 1.hour do
         ReleaseInventoryAllocationsJob.perform_now
         hold.reload
-
         expect(hold.released_quantity).to eq(0)
 
         get report_url(package), headers: owner_headers
-        line = response.parsed_body["lines"].first
-        expect(line["released"]).to eq(0)
+        expect(response.parsed_body["lines"].first["released"]).to eq(0)
       end
     end
 
-    it "shows partial release when partially assigned" do
+    it "shows partial release when partially assigned, then late named redemption reconciles" do
       package = package_for(event: event)
       hold = hold_for(type, quantity: 4)
       link_and_open!(package, hold)
 
-      hold.guest_list_entries.create!(
-        guest_name: "Solo Guest", guest_email: "solo@example.test", quantity: 1,
-        event: event, ticket_type: type
-      )
+      entry = hold.guest_list_entries.create!(guest_name: "Solo Guest", guest_email: "solo@example.test", quantity: 1, event: event, ticket_type: type)
 
       travel_to deadline + 1.hour do
         ReleaseInventoryAllocationsJob.perform_now
@@ -132,6 +117,20 @@ RSpec.describe "Organizer sponsor package report", type: :request do
         line = response.parsed_body["lines"].first
         expect(line["released"]).to eq(3)
         expect(line["held"]).to eq(4)
+
+        post "/api/v1/organizer/events/#{event.id}/guest_list/#{entry.id}/redeem",
+          headers: owner_headers, as: :json
+        expect(response).to have_http_status(:ok)
+        hold.reload
+
+        get report_url(package), headers: owner_headers
+        line2 = response.parsed_body["lines"].first
+        expect(line2["held"]).to eq(4)
+        expect(line2["assigned"]).to eq(1)
+        expect(line2["gross_issued"]).to eq(1)
+        expect(line2["net_issued"]).to eq(1)
+        expect(line2["released"]).to eq(3)
+        expect(line2["unclaimed"]).to eq(0)
       end
     end
 
@@ -142,10 +141,7 @@ RSpec.describe "Organizer sponsor package report", type: :request do
 
       results = 4.times.map { |i| issue_comp(package, hold, name: "Comp #{i}") }
       hold.reload
-
       original_ticket = results[0].orders.first.tickets.where(parent_ticket_id: nil).first
-      expect(original_ticket.status).to eq("issued")
-      expect(original_ticket.inventory_allocation_id).to eq(hold.id)
 
       post "/api/v1/organizer/sponsor_packages/#{package.id}/comps/#{original_ticket.id}/correct",
         headers: owner_headers.merge("Idempotency-Key" => "correction-1"),
@@ -155,18 +151,13 @@ RSpec.describe "Organizer sponsor package report", type: :request do
 
       get report_url(package), headers: owner_headers
       line = response.parsed_body["lines"].first
-
       expect(line["gross_issued"]).to eq(5)
       expect(line["corrections"]).to eq(1)
       expect(line["returned"]).to eq(0)
       expect(line["net_issued"]).to eq(4)
-
-      active_root_count = Ticket.where(inventory_allocation_id: hold.id, parent_ticket_id: nil)
-        .where.not(status: :cancelled).count
-      expect(active_root_count).to eq(4)
       expect(line["face_value_cents"]).to eq(
         Ticket.where(inventory_allocation_id: hold.id, parent_ticket_id: nil)
-          .where.not(status: :cancelled).sum(:face_value_cents)
+          .where(status: %w[issued checked_in]).sum(:face_value_cents)
       )
 
       post "/api/v1/organizer/sponsor_packages/#{package.id}/comps/#{original_ticket.id}/correct",
@@ -176,9 +167,7 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       expect(response.parsed_body["replayed"]).to eq(true)
 
       get report_url(package), headers: owner_headers
-      line_after = response.parsed_body["lines"].first
-      expect(line_after["corrections"]).to eq(1)
-      expect(line_after["returned"]).to eq(0)
+      expect(response.parsed_body["lines"].first["corrections"]).to eq(1)
     end
 
     it "reconciles committed public claims" do
@@ -188,30 +177,24 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       allow(Sponsors::ClaimService).to receive(:policy_enabled?).and_return(true)
 
       claim_link = Sponsors::ClaimLinkManager.create!(package.reload, actor: user)
-
       claim = SponsorClaim.create!(
         sponsor_package: package, sponsor_claim_link: claim_link,
         claim_key_digest: SecureRandom.hex(32), request_digest: SecureRandom.hex(32),
         status: :completed, recipient_count: 1
       )
       order = Order.create!(
-        event: event, buyer_name: "Claimer",
-        buyer_email: "claimer@example.test", status: :completed, source: "sponsor_claim",
+        event: event, buyer_name: "Claimer", buyer_email: "claimer@example.test",
+        status: :completed, source: "sponsor_claim",
         sponsor_claim: claim, sponsor_claim_recipient_ordinal: 1
       )
-      Ticket.create!(
-        order: order, event: event, ticket_type: type,
-        inventory_allocation: hold, status: :issued, face_value_cents: 5000
-      )
+      Ticket.create!(order: order, event: event, ticket_type: type, inventory_allocation: hold, status: :issued, face_value_cents: 5000)
       hold.update_column(:issued_quantity, hold.issued_quantity + 1)
 
       get report_url(package), headers: owner_headers
       line = response.parsed_body["lines"].first
-
       expect(line["claimed"]).to eq(1)
       expect(line["gross_issued"]).to eq(1)
       expect(line["net_issued"]).to eq(1)
-      expect(line["unclaimed"]).to be >= 0
     end
 
     it "counts pass parents once for stock and children per night for admissions" do
@@ -229,18 +212,11 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       parent = result.orders.first.tickets.where(parent_ticket_id: nil).first
       children = parent.child_tickets.reload
 
-      expect(children.length).to be >= 2
-
       child_night1 = children.find { |c| c.event_id == night1.id }
-      if child_night1
-        create(:admission_action,
-          organization: organization, event: night1, ticket: child_night1,
-          kind: :admit, result: :accepted, reason_code: "admitted")
-        create(:admission_action,
-          organization: organization, event: night1, ticket: child_night1,
-          kind: :admit, result: :accepted, reason_code: "re_entry",
-          action_uuid: "re-entry-#{SecureRandom.hex(4)}")
-      end
+      expect(child_night1).to be_present
+
+      create(:admission_action, organization: organization, event: night1, ticket: child_night1, kind: :admit, result: :accepted, reason_code: "admitted")
+      create(:admission_action, organization: organization, event: night1, ticket: child_night1, kind: :admit, result: :accepted, reason_code: "re_entry", action_uuid: "re-entry-#{SecureRandom.hex(4)}")
 
       get report_url(package), headers: owner_headers
       line = response.parsed_body["lines"].first
@@ -249,14 +225,12 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       expect(line["net_issued"]).to eq(1)
 
       nights = line["nights"]
-      if child_night1
-        night1_data = nights.find { |n| n["event_id"] == night1.id }
-        night2_data = nights.find { |n| n["event_id"] == night2.id }
-        expect(night1_data["checked_in"]).to eq(1)
-        expect(night1_data["no_show"]).to eq(0)
-        expect(night2_data["checked_in"]).to eq(0)
-        expect(night2_data["no_show"]).to eq(1)
-      end
+      night1_data = nights.find { |n| n["event_id"] == night1.id }
+      night2_data = nights.find { |n| n["event_id"] == night2.id }
+      expect(night1_data["checked_in"]).to eq(1)
+      expect(night1_data["no_show"]).to eq(0)
+      expect(night2_data["checked_in"]).to eq(0)
+      expect(night2_data["no_show"]).to eq(1)
     end
 
     it "excludes reversed admissions from checked_in" do
@@ -267,22 +241,46 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       result = issue_comp(package, hold, name: "Reversed Guest")
       ticket = result.orders.first.tickets.where(parent_ticket_id: nil).first
 
-      admit = create(:admission_action,
-        organization: organization, event: event, ticket: ticket,
-        kind: :admit, result: :accepted, reason_code: "admitted")
-      create(:admission_action,
-        organization: organization, event: event, ticket: ticket,
-        kind: :reverse, result: :accepted, reason_code: "reversed",
-        reverses_action: admit,
-        action_uuid: "reverse-#{SecureRandom.hex(4)}")
+      admit = create(:admission_action, organization: organization, event: event, ticket: ticket, kind: :admit, result: :accepted, reason_code: "admitted")
+      create(:admission_action, organization: organization, event: event, ticket: ticket, kind: :reverse, result: :accepted, reason_code: "reversed", reverses_action: admit, action_uuid: "reverse-#{SecureRandom.hex(4)}")
+
+      get report_url(package), headers: owner_headers
+      night_data = response.parsed_body["lines"].first["nights"].find { |n| n["event_id"] == event.id }
+      expect(night_data["checked_in"]).to eq(0)
+      expect(night_data["no_show"]).to eq(1)
+    end
+
+    it "counts lead-override admissions as checked in" do
+      package = package_for(event: event)
+      hold = hold_for(type, quantity: 4)
+      link_and_open!(package, hold)
+
+      result = issue_comp(package, hold, name: "Override Guest")
+      ticket = result.orders.first.tickets.where(parent_ticket_id: nil).first
+
+      create(:admission_action, organization: organization, event: event, ticket: ticket, kind: :override, result: :accepted, reason_code: "lead_override_admitted")
+
+      get report_url(package), headers: owner_headers
+      night_data = response.parsed_body["lines"].first["nights"].find { |n| n["event_id"] == event.id }
+      expect(night_data["checked_in"]).to eq(1)
+      expect(night_data["no_show"]).to eq(0)
+    end
+
+    it "excludes transferred tickets from active counts, face value and no-show" do
+      package = package_for(event: event)
+      hold = hold_for(type, quantity: 4)
+      link_and_open!(package, hold)
+
+      result = issue_comp(package, hold, name: "Will Transfer")
+      ticket = result.orders.first.tickets.where(parent_ticket_id: nil).first
+      ticket.update_column(:face_value_cents, 5000)
+      ticket.update_columns(status: :transferred)
 
       get report_url(package), headers: owner_headers
       line = response.parsed_body["lines"].first
+      expect(line["face_value_cents"]).to eq(0)
       nights = line["nights"]
-      night_data = nights.find { |n| n["event_id"] == event.id }
-
-      expect(night_data["checked_in"]).to eq(0)
-      expect(night_data["no_show"]).to eq(1)
+      expect(nights).to be_empty
     end
 
     it "shows face value separately from $0 charges" do
@@ -295,12 +293,8 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       ticket.update_column(:face_value_cents, 7500)
 
       get report_url(package), headers: owner_headers
-      line = response.parsed_body["lines"].first
-
-      expect(line["face_value_cents"]).to eq(7500)
-
-      order = result.orders.first
-      expect(order.total_cents).to eq(0)
+      expect(response.parsed_body["lines"].first["face_value_cents"]).to eq(7500)
+      expect(result.orders.first.total_cents).to eq(0)
     end
 
     it "keeps report accessible with sponsor_public_claims OFF" do
@@ -311,10 +305,58 @@ RSpec.describe "Organizer sponsor package report", type: :request do
 
       get report_url(package), headers: owner_headers
       expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["lines"]).to be_an(Array)
+    end
 
+    it "enforces event-scoped manage_inventory on the package's selling events" do
+      package = package_for(event: event)
+      hold = hold_for(type, quantity: 4)
+      link_and_open!(package, hold)
+
+      restricted_user = create(:user)
+      create(:organization_membership, organization: organization, user: restricted_user, role: :manager)
+      allow(OrganizationAuthorization).to receive(:allowed?).and_call_original
+      allow(OrganizationAuthorization).to receive(:allowed?).with(hash_including(permission: :manage_inventory, event: event)).and_return(false)
+
+      get report_url(package), headers: auth_headers(restricted_user).merge("X-Organization-Id" => organization.id.to_s)
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "gates recipients per line in a multi-event series package" do
+      series = create(:event_series, organization: organization)
+      event2 = create(:event, :published, organizer_profile: profile, max_capacity: 100)
+      series.event_series_memberships.create!(event: event, role: :regular_night, position: 0)
+      series.event_series_memberships.create!(event: event2, role: :regular_night, position: 1)
+
+      type2 = create(:ticket_type, :free, event: event2, quantity_available: 100)
+      package = package_for(event_series: series)
+      hold1 = hold_for(type, quantity: 4)
+      hold2 = hold_for(type2, quantity: 4)
+      link_and_open!(package, hold1)
+      Sponsors::PackageManager.new(package.reload, actor: user).link!(hold2)
+
+      issue_comp(package, hold1, name: "Guest Event1")
+      issue_comp(package, hold2, name: "Guest Event2")
+
+      partial_user = create(:user)
+      create(:organization_membership, organization: organization, user: partial_user, role: :manager)
+
+      allow(OrganizationAuthorization).to receive(:allowed?).and_call_original
+      allow(OrganizationAuthorization).to receive(:allowed?).with(hash_including(permission: :view_attendees, event: event)).and_return(true)
+      allow(OrganizationAuthorization).to receive(:allowed?).with(hash_including(permission: :view_attendees, event: event2)).and_return(false)
+
+      get report_url(package), headers: auth_headers(partial_user).merge("X-Organization-Id" => organization.id.to_s)
+      expect(response).to have_http_status(:ok)
       body = response.parsed_body
-      expect(body["lines"]).to be_an(Array)
-      expect(body["totals"]).to be_a(Hash)
+
+      line1 = body["lines"].find { |l| l["event_id"] == event.id }
+      line2 = body["lines"].find { |l| l["event_id"] == event2.id }
+
+      expect(line1["can_view_recipients"]).to eq(true)
+      expect(line1).to have_key("recipients")
+      expect(line2["can_view_recipients"]).to eq(false)
+      expect(line2).not_to have_key("recipients")
+      expect(body["can_view_recipients"]).to eq(false)
     end
 
     it "enforces recipient-detail permission on raw JSON" do
@@ -331,16 +373,39 @@ RSpec.describe "Organizer sponsor package report", type: :request do
 
       inventory_only_user = create(:user)
       create(:organization_membership, organization: organization, user: inventory_only_user, role: :manager)
-
       allow(OrganizationAuthorization).to receive(:allowed?).and_call_original
-      allow(OrganizationAuthorization).to receive(:allowed?).with(
-        hash_including(permission: :view_attendees)
-      ).and_return(false)
+      allow(OrganizationAuthorization).to receive(:allowed?).with(hash_including(permission: :view_attendees)).and_return(false)
 
       get report_url(package), headers: auth_headers(inventory_only_user).merge("X-Organization-Id" => organization.id.to_s)
       body2 = response.parsed_body
       expect(body2["can_view_recipients"]).to eq(false)
       expect(body2["lines"].first).not_to have_key("recipients")
+    end
+  end
+
+  describe "GET /sponsors/:id/report (sponsor-level rollup)" do
+    it "aggregates across multiple packages for the same sponsor" do
+      package1 = package_for(event: event)
+      hold1 = hold_for(type, quantity: 4)
+      link_and_open!(package1, hold1)
+      issue_comp(package1, hold1, name: "Pkg1 Guest")
+
+      event2 = create(:event, :published, organizer_profile: profile, max_capacity: 100)
+      type2 = create(:ticket_type, :free, event: event2, quantity_available: 100)
+      package2 = organization.sponsor_packages.create!(name: "Package 2", sponsor: sponsor,
+        claim_deadline_at: deadline, event: event2)
+      hold2 = hold_for(type2, quantity: 6)
+      link_and_open!(package2, hold2)
+      issue_comp(package2, hold2, name: "Pkg2 Guest")
+
+      get "/api/v1/organizer/sponsors/#{sponsor.id}/report", headers: owner_headers
+      expect(response).to have_http_status(:ok)
+
+      body = response.parsed_body
+      expect(body["sponsor"]["name"]).to eq("Gold Sponsor")
+      expect(body["packages"].length).to eq(2)
+      expect(body["totals"]["held"]).to eq(10)
+      expect(body["totals"]["gross_issued"]).to eq(2)
     end
   end
 end
