@@ -50,12 +50,15 @@ module Api
 
         def update
           included_ids_param = params.key?(:included_event_ids) ? params[:included_event_ids] : nil
+          age_override_param = params.key?(:age_restriction_override)
           updated = false
           forbidden = false
+          age_warnings = []
           Passes::Locking.with_lock_retry do
             @ticket_type.errors.clear
             updated = false
             forbidden = false
+            age_warnings = []
             Event.transaction do
               included_events = resolve_included_events(@ticket_type, included_ids_param)
               if @ticket_type.errors.any?
@@ -64,7 +67,15 @@ module Api
 
               @event.organization.lock!("FOR KEY SHARE")
               existing_included = @ticket_type.included_events.to_a
-              locked_events = Passes::Locking.lock_events!([@event, *existing_included, *included_events])
+
+              all_events_to_lock = [@event, *existing_included, *included_events]
+              if age_override_param
+                pass_selling_ids = AgeRuleCutoffs::PackFence.pass_selling_event_ids_for(*existing_included.map(&:id))
+                extra = @event.organization.events.where(id: pass_selling_ids).to_a
+                all_events_to_lock = (all_events_to_lock + extra).uniq(&:id)
+              end
+
+              locked_events = Passes::Locking.lock_events!(all_events_to_lock)
               locked_event_ids = locked_events.map(&:id)
               current_existing_ids = @ticket_type.ticket_type_included_events.pluck(:included_event_id)
               if (current_existing_ids - locked_event_ids).any?
@@ -72,6 +83,7 @@ module Api
               end
 
               @ticket_type.lock!
+              @ticket_type.reload
               if !included_ids_param.nil?
                 existing_events = current_existing_ids.any? ? Event.where(id: current_existing_ids).to_a : []
                 unless authorized_for_included_events?(included_events + existing_events)
@@ -80,9 +92,41 @@ module Api
                 end
               end
 
-              if @ticket_type.update(parsed_ticket_type_params) &&
+              previous_override = @ticket_type.age_restriction_override
+              tt_params = parsed_ticket_type_params
+              new_override = age_override_param ? normalize_age_override(params[:age_restriction_override]) : previous_override
+              tt_params["age_restriction_override"] = new_override if age_override_param
+
+              if age_override_param && previous_override != new_override
+                is_tightening = age_override_tightening?(previous_override, new_override, @ticket_type)
+                if is_tightening
+                  affected_ids = @ticket_type.pass? ?
+                    [@ticket_type.id] :
+                    AgeRuleCutoffs::PackFence.affected_ticket_type_ids_for(@event.id).select { |id| id == @ticket_type.id }
+                  blocking = AgeRuleCutoffs::PackFence.blocking_packs(event: @event, affected_ticket_type_ids: affected_ids)
+                  if blocking.any?
+                    return render json: {
+                      error: "Signed cash packs must be stopped and handed off before tightening the age rule.",
+                      code: "offline_cash_pack_blocking",
+                      blocking_pack_ids: blocking
+                    }, status: :unprocessable_entity
+                  end
+                end
+              end
+
+              if @ticket_type.update(tt_params) &&
                   sync_included_events!(@ticket_type, included_events, included_ids_param)
                 RosterImportPreview.shorten_deadlines_for!(@event) unless included_ids_param.nil?
+
+                if age_override_param && previous_override != new_override && @event.ever_published?
+                  result = AgeRuleCutoffs::TypeOverrideTightening.call(
+                    ticket_type: @ticket_type,
+                    previous_override: previous_override,
+                    new_override: new_override,
+                    actor: current_user
+                  )
+                  age_warnings = result.warnings if result.changed
+                end
                 updated = true
               else
                 raise ActiveRecord::Rollback
@@ -93,7 +137,9 @@ module Api
             render json: { error: "You do not have permission to perform this action" }, status: :forbidden
           elsif updated
             @ticket_type.reload
-            render json: ticket_type_json(@ticket_type)
+            json = ticket_type_json(@ticket_type)
+            json[:age_warnings] = age_warnings if age_warnings.any?
+            render json: json
           else
             render json: { errors: @ticket_type.errors.full_messages }, status: :unprocessable_entity
           end
@@ -261,7 +307,8 @@ module Api
           params.permit(
             :name, :description, :price_cents, :quantity_available,
             :max_per_order, :max_per_buyer, :door_allocation, :sales_start_at, :sales_end_at, :sort_order,
-            :admissions_per_night, :pass_transfer_cap, :attendee_info_mode, :door_check_mode, :door_alert_label, :door_instructions, :scanner_show_buyer, :visibility
+            :admissions_per_night, :pass_transfer_cap, :attendee_info_mode, :door_check_mode, :door_alert_label, :door_instructions, :scanner_show_buyer, :visibility,
+            :age_restriction_override
           )
         end
 
@@ -295,6 +342,7 @@ module Api
             max_per_buyer: tt.max_per_buyer,
             visibility: tt.visibility,
             attendee_info_mode: tt.attendee_info_mode,
+            age_restriction_override: tt.age_restriction_override,
             door_check_mode: tt.door_check_mode,
             door_alert_label: tt.door_alert_label,
             door_instructions: tt.door_instructions,
@@ -345,6 +393,40 @@ module Api
 
         def age_policy_approval
           @age_policy_approval ||= AgeRestrictions::Resolver.read_only_policy_approval
+        end
+
+        def normalize_age_override(value)
+          return nil if value.nil? || value.to_s.strip.empty? || value.to_s == "null"
+          int_value = Integer(value, exception: false)
+          return int_value if [1, 2].include?(int_value)
+
+          case value.to_s
+          when "eighteen_plus" then 1
+          when "twenty_one_plus" then 2
+          when "all_ages", "inherit" then nil
+          end
+        end
+
+        def age_override_tightening?(previous, current, ticket_type)
+          if ticket_type.pass?
+            ticket_type.ticket_type_included_events.includes(:included_event).any? do |link|
+              event = link.included_event
+              next false unless event&.eligible_pass_night?
+              prev_min = effective_override_min(event, previous)
+              curr_min = effective_override_min(event, current)
+              curr_min > prev_min
+            end
+          else
+            prev_min = effective_override_min(@event, previous)
+            curr_min = effective_override_min(@event, current)
+            curr_min > prev_min
+          end
+        end
+
+        def effective_override_min(event, override)
+          event_age = AgeRuleCutoffs.min_age_for_enum(event.age_restriction_before_type_cast) || 0
+          override_age = override ? (AgeRestrictions::Resolver::MIN_AGES[override] || 0) : 0
+          [event_age, override_age].max
         end
       end
     end
