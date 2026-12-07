@@ -9,6 +9,7 @@ import { useAuth } from '@clerk/clerk-react'
 import { useLocation, useParams, Link } from 'react-router-dom'
 import { Calendar, MapPin, Clock, AlertTriangle, Loader2, Download, Share2, Smartphone, ChevronDown, ChevronUp, Sparkles, Sun } from 'lucide-react'
 import api, { getApiAuthContext, subscribeApiAuthContext } from '../api/client'
+import { apiErrorCodeMessage, buyerApiErrorMessage, isTimeoutError, slowConnectionMessage } from '../api/errors'
 import QRCode from '../components/QRCode'
 import PassTicketCard from '../components/PassTicketCard'
 import TicketSwitcher from '../components/TicketSwitcher'
@@ -223,7 +224,8 @@ function TransferredRefundSupport() {
 
 // `framed`: OrderTickets draws the page frame (and any switcher) around this ticket.
 function TicketContent({ authContext, siblings: orderTickets = [], shown, framed = false }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const offline = useSyncExternalStore(subscribeConnectivity, isOffline, () => false)
   const reducedMotion = usePrefersReducedMotion()
   const { credential } = useParams()
@@ -291,7 +293,13 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
           setError(t('buyerAccount.ticketPage.failedToLoadTicketPleaseTryAgain'))
         } else {
           setOfflineDirections(!err.response ? listCachedVenueDirections() : [])
-          setError(t('buyerAccount.ticketPage.failedToLoadTicketPleaseTryAgain'))
+          // TicketPage renders dedicated localized offline guidance (`offlineTicket`)
+          // beneath `error`, so keep the load summary on `failedToLoadTicketPleaseTryAgain`
+          // rather than duplicating generic offline/network copy.
+          setError(
+            apiErrorCodeMessage(err, t)
+            || (isTimeoutError(err) ? slowConnectionMessage(t) : t('buyerAccount.ticketPage.failedToLoadTicketPleaseTryAgain')),
+          )
         }
       } finally {
         if (current()) setLoading(false)
@@ -307,7 +315,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
     const current = currentOperation()
     if (!current()) return
     if (import.meta.env.VITE_HAFAPASS_DEMO_DATA === '1') {
-      setDownloadError('PDF download is off in this demo preview. The sample ticket stays available here; real purchases include a downloadable PDF.')
+      setDownloadError(t('buyerAccount.ticketPage.demoPdfUnavailable'))
       return
     }
     let downloadUrl
@@ -336,7 +344,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
       const unsupportedText = error.response?.status === 422 && failure?.error_code === 'unsupported_pdf_text'
       setDownloadError(unsupportedText
         ? t('buyerAccount.ticketPage.thePDFCannotDisplaySomeTextOnThis')
-        : t('buyerAccount.ticketPage.weCouldnTDownloadThePDFYourTicket'))
+        : buyerApiErrorMessage(error, t('buyerAccount.ticketPage.weCouldnTDownloadThePDFYourTicket'), t, { language }))
     } finally {
       downloadLink?.remove()
       if (downloadUrl) revokeObjectUrlLater(downloadUrl)
@@ -386,7 +394,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
         window.location.assign(response.data.url)
       }
     } catch (err) {
-      if (current()) setWalletError(err.response?.data?.error || t('buyerAccount.ticketPage.walletIsUnavailable', { wallet: kind === 'apple' ? 'Apple' : 'Google' }))
+      if (current()) setWalletError(buyerApiErrorMessage(err, t('buyerAccount.ticketPage.walletIsUnavailable', { wallet: kind === 'apple' ? 'Apple' : 'Google' }), t, { language }))
     } finally {
       if (walletUrl) revokeObjectUrlLater(walletUrl)
       if (current()) setWalletLoading(null)
@@ -428,7 +436,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
                     {loc.venue_address && <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">{loc.venue_address}</p>}
                     {loc.getting_there_notes && (
                       <p className="mt-1.5 text-xs text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
-                        <span className="font-semibold text-neutral-900">{t('directions.gettingThere')}: </span>
+                        <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
                         {loc.getting_there_notes}
                       </p>
                     )}
@@ -594,7 +602,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
                     )}
                     {hasDirections(event) && event.getting_there_notes && (
                       <p className="mt-1.5 rounded-lg bg-neutral-50 px-2.5 py-1.5 text-xs text-neutral-700 font-sans whitespace-pre-line [overflow-wrap:anywhere]">
-                        <span className="font-semibold text-neutral-900">{t('directions.gettingThere')}: </span>
+                        <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
                         {event.getting_there_notes}
                       </p>
                     )}

@@ -11,6 +11,18 @@ module Api
           render json: { error: error.message }, status: :unprocessable_entity
         end
 
+        rescue_from Commerce::OrderCreator::CheckoutError do |error|
+          render json: { error: error.message }, status: :unprocessable_entity
+        end
+
+        # recovery_required is false for a key the server has fenced or bound to
+        # another payload, so the client starts a new key. An in-progress or
+        # ownership conflict keeps the key for a retry.
+        rescue_from CheckoutAttempt::Conflict do |error|
+          recovery_required = error.recovery_required && !error.is_a?(CheckoutAttempt::RequestMismatch)
+          render json: { error: error.message, recovery_required: recovery_required }, status: :conflict
+        end
+
         rescue_from Sponsors::PackageManager::Forbidden do |error|
           render json: { error: error.message }, status: :forbidden
         end
@@ -24,6 +36,7 @@ module Api
             @package.as_json(only: %i[id sponsor_id name state claim_deadline_at event_id event_series_id closed_at per_claim_cap])
               .merge(timezone: @package.event&.timezone || "Pacific/Guam", accepts_assignments: @package.accepts_assignments?, cutoff: @package.cutoff?,
                 linking_enabled: linking_enabled?, eligible_holds: eligible_holds,
+                comp_issuance_enabled: Sponsors::PackageManager.linking_enabled? && @package.accepts_assignments?,
                 lines: lines.map { |line| line_json(line, allocations.fetch(line.inventory_allocation_id)) })
           end
           response.headers["Cache-Control"] = "no-store"
@@ -92,6 +105,15 @@ module Api
           head :no_content
         end
 
+        def issue_comps
+          result = Sponsors::CompIssuer.call(package: @package, actor: current_user,
+            idempotency_key: request.headers["Idempotency-Key"], recipients: comp_recipients)
+          ActiveRecord::Associations::Preloader.new(records: result.orders, associations: :order_items).call
+          response.headers["Cache-Control"] = "no-store"
+          render json: { replayed: result.replayed, issued_order_count: result.orders.size,
+            orders: result.orders.map { |order| comp_order_json(order) } }, status: result.replayed ? :ok : :created
+        end
+
         private
 
         def set_package
@@ -114,6 +136,29 @@ module Api
 
         def assignment_attributes
           params.permit(:guest_name, :guest_email, :guest_phone, :notes, :quantity).to_h.symbolize_keys
+        end
+
+        # permit drops array elements that are not objects, which would issue the
+        # remaining entries with a 201. Check the raw arrays first so any
+        # malformed element refuses the whole request.
+        def comp_recipients
+          recipients = params[:recipients]
+          return nil unless recipients.is_a?(Array)
+
+          unless recipients.all? { |entry| entry.is_a?(ActionController::Parameters) } &&
+              recipients.all? { |entry| entry[:lines].is_a?(Array) && entry[:lines].all?(ActionController::Parameters) }
+            raise Sponsors::PackageManager::Invalid, "Each recipient and ticket line must be an object."
+          end
+
+          params.permit(recipients: [:name, :email, :phone, { lines: %i[allocation_id quantity] }]).to_h["recipients"]
+        end
+
+        # No order or waiver credential leaves this response; recipients get
+        # theirs by email after the issuance commits.
+        def comp_order_json(order)
+          items = order.order_items.select(&:item_ticket?)
+          { id: order.id, reference: order.reference, event_id: order.event_id, recipient_name: order.buyer_name,
+            ticket_count: items.sum(&:quantity), face_value_cents: items.sum { |item| item.face_value_cents.to_i * item.quantity } }
         end
 
         def linking_enabled?

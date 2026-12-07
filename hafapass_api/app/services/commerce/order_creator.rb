@@ -31,10 +31,17 @@ module Commerce
     @cap_alert_mutex = Mutex.new
     class CheckoutError < StandardError
       attr_accessor :terminal_failure
+      attr_reader :code
+
+      def initialize(message = nil, code: nil)
+        @code = code
+        super(message)
+      end
     end
     class AttendeeGroupingChanged < CheckoutError; end
     class AgeConfirmationRefreshRequired < CheckoutError; end
-    EXEMPT_AGE_SOURCES = %w[box_office guest_list comp organizer_comp roster_import roster_manual].freeze
+    EXEMPT_AGE_SOURCES = %w[box_office guest_list comp organizer_comp roster_import roster_manual sponsor_comp].freeze
+    SPONSOR_COMP_SOURCE = "sponsor_comp"
 
     class PricingConflict < CheckoutError
       attr_reader :details
@@ -75,11 +82,11 @@ module Commerce
       payment_required: nil, service_fee: true, complimentary: false, source: nil, payment_method: nil,
       payment_provider: nil, buyer_terms_version: nil, buyer_terms_digest: nil, buyer_terms_accepted_at: nil,
       catalog_items: nil, registration_answers: nil, attendee_assignments: nil, require_registration_answers: false,
-      waiver_acceptances: nil, age_acknowledgement: nil, referral_code: nil, attribution: nil, waitlist_offer_token: nil, seat_hold_token: nil, live_money_proof_authorization: nil,
+      waiver_acceptances: nil, expected_required_waiver_ids: nil, age_acknowledgement: nil, referral_code: nil, attribution: nil, waitlist_offer_token: nil, seat_hold_token: nil, live_money_proof_authorization: nil,
       waiting_room_token: nil, cash_sale_key: nil, cash_sale_request_digest: nil, checkout_key_digest: nil, checkout_request_digest: nil,
       checkout_attempt: nil, checkout_lease_token: nil, expected_total_cents: nil, client_quote_required: false,
       checkout_ip_digest: nil, enforce_buyer_limits: false, cash_sale_context_locked: false, roster_issuance_context_locked: false,
-      locale: AppLocale::DEFAULT, sales_location: nil,
+      locale: AppLocale::DEFAULT, sales_location: nil, sponsor_comp_context: nil,
       inventory_allocation_id: nil, guest_list_entry: nil, guest_list_actor: nil, request_ip: nil, request_user_agent: nil)
       @event = event
       @line_items = line_items
@@ -113,6 +120,7 @@ module Commerce
       # them; any answer staff do supply is still validated.
       @require_registration_answers = require_registration_answers
       @waiver_acceptances = waiver_acceptances || []
+      @expected_required_waiver_ids = expected_required_waiver_ids
       @age_acknowledgement = age_acknowledgement
       @normalized_age_acknowledgement = nil
       @request_ip = request_ip
@@ -146,6 +154,8 @@ module Commerce
       if (@inventory_allocation_id || @guest_list_entry) && !(guest_comp || (roster_comp && @guest_list_entry.nil?))
         raise ArgumentError, "Only staff complimentary orders may specify an inventory hold or guest entry"
       end
+      @sponsor_comp_context = sponsor_comp_context
+      validate_sponsor_comp_arguments!
       # The buyer's language for receipts and ticket emails; staff-created orders stay English.
       @locale = AppLocale.normalize(locale) || AppLocale::DEFAULT
     end
@@ -172,7 +182,8 @@ module Commerce
       # Activate any due scheduled fee change before acquiring checkout locks so
       # age disclosure approval, fee calculation, and checkout totals read the
       # same SiteSetting state without running fee activation under locks.
-      SiteSetting.instance unless @cash_sale_context_locked || @checkout_attempt&.order_id
+      # Sponsor comp issuance activates it before taking its package prefix.
+      SiteSetting.instance unless @cash_sale_context_locked || @sponsor_comp_context || @checkout_attempt&.order_id
 
       Passes::Locking.with_lock_retry do
         order = nil
@@ -285,8 +296,8 @@ module Commerce
           source: source,
           payment_method: payment_method,
           sales_location: @sales_location,
-          checkout_key_digest: @checkout_key_digest,
-          checkout_request_digest: @checkout_request_digest,
+          checkout_key_digest: @sponsor_comp_context&.order_key_digest || @checkout_key_digest,
+          checkout_request_digest: @sponsor_comp_context&.request_digest || @checkout_request_digest,
           checkout_recovery_expires_at: @checkout_key_digest ? 30.minutes.from_now : nil,
           checkout_ip_digest: @checkout_ip_digest,
           cash_sale_key: @cash_sale_key,
@@ -389,7 +400,11 @@ module Commerce
         end
       end
       order.reload
-      guest_access_token = GuestOrderAccess.issue!(order) if order.user_id.nil? && !order.online_door_card? && !order.roster_order?
+      # A sponsor comp is still inside the issuer's transaction. Its recipient
+      # access is created by completion and mailed only after the outer commit.
+      if order.user_id.nil? && !order.online_door_card? && !order.roster_order? && !@sponsor_comp_context
+        guest_access_token = GuestOrderAccess.issue!(order)
+      end
       Result.new(order: order, payment: payment&.reload, payment_intent: intent, guest_access_token: guest_access_token)
     rescue CheckoutLock::Busy
       @checkout_attempt&.release!(@checkout_lease_token)
@@ -409,6 +424,17 @@ module Commerce
       :waitlist_offer_token, :seat_hold_token, :live_money_proof_authorization
 
     def lock_checkout_context!
+      if @sponsor_comp_context
+        # docs/LOCKING.md: the issuer already owns attempt → organization →
+        # events → ticket types → allocations → package → tiers. Nothing here
+        # takes a second attempt or reacquires those rows.
+        raise ArgumentError, "Sponsor comp context requires the issuer's open transaction" unless @sponsor_comp_context.current?
+
+        @locked_events_by_id = @sponsor_comp_context.events_by_id
+        @sponsor_package_context_locked = true
+        return
+      end
+
       if @cash_sale_context_locked
         unless source == "box_office" && payment_method == "door_cash" && Order.connection.transaction_open?
           raise ArgumentError, "Cash sale context requires the caller's open transaction"
@@ -486,6 +512,24 @@ module Commerce
       @normalized_age_acknowledgement = AgeRestrictions::Acknowledgement.normalize(@age_acknowledgement)
     rescue AgeRestrictions::Acknowledgement::InvalidError => e
       raise CheckoutError, e.message
+    end
+
+    # A sponsor comp is reachable only through the trusted context, and the
+    # context only through its source. No request flag selects either.
+    def validate_sponsor_comp_arguments!
+      if @sponsor_comp_context.nil?
+        raise ArgumentError, "Sponsor comp orders require the trusted package context" if source.to_s == SPONSOR_COMP_SOURCE
+
+        return
+      end
+      unless @sponsor_comp_context.is_a?(Sponsors::CompContext) && source.to_s == SPONSOR_COMP_SOURCE && complimentary &&
+          !service_fee && payment_required == false && referral_code.blank? && attribution.blank? &&
+          !@enforce_buyer_limits && @sponsor_comp_context.locked_event?(event) && @inventory_allocation_id.nil? &&
+          @guest_list_entry.nil? && @checkout_key_digest.nil? && @checkout_attempt.nil? && !@cash_sale_context_locked &&
+          !@roster_issuance_context_locked && waitlist_offer_token.blank? && seat_hold_token.blank? &&
+          catalog_items.empty? && promo_code_id.nil? && @promo_code_input.nil?
+        raise ArgumentError, "Sponsor comp context accepts only a trusted complimentary package order"
+      end
     end
 
     def age_acknowledgement_exempt?
@@ -792,6 +836,9 @@ module Commerce
     end
 
     def locked_allocations(ticket_type_ids, at:)
+      # The sponsor comp context already holds its package allocations.
+      return {} if @sponsor_comp_context
+
       scope = InventoryAllocation.where(ticket_type_id: ticket_type_ids)
       if source == "box_office" && seat_hold_token.blank?
         scope = scope.box_office.for_location(@sales_location || event.resolve_box_office_location(nil))
@@ -802,6 +849,31 @@ module Commerce
       end
       scope.select("inventory_allocations.*", Arel.sql(InventoryAllocation::UNASSIGNED_SELECT_SQL, at: at))
         .order(:id).lock("FOR NO KEY UPDATE").group_by(&:ticket_type_id)
+    end
+
+    # design-p1.md: the trusted sponsor flow may issue hidden and
+    # not-yet-on-sale types (staff already see hidden ones). A switched-off,
+    # paused or ended type stays closed to comps as it is to sales.
+    def sponsor_comp_issuable?(ticket_type, at)
+      !ticket_type.switched_off? && !ticket_type.sales_paused? &&
+        (ticket_type.sales_end_at.nil? || ticket_type.sales_end_at > at)
+    end
+
+    # Draws the whole line from the package hold already locked by the issuer.
+    # The hold's unassigned stock already counts toward event and pass-night
+    # capacity, so the issue converts that commitment into tickets.
+    def sponsor_comp_draws(ticket_type, quantity, at:)
+      allocation = @sponsor_comp_context.allocation_for(ticket_type)
+      raise CheckoutError, "Select a hold linked to this sponsor package." unless allocation
+
+      # An earlier recipient's completion in this transaction advanced the
+      # issued counter through another instance of this already locked row.
+      allocation.reload
+      if allocation.remaining_quantity(at: at) < quantity
+        raise StockUnavailable, "There are not enough unassigned tickets in #{allocation.name}."
+      end
+
+      { allocation => quantity }
     end
 
     def allocation_draws_for(allocations, quantity)
@@ -861,7 +933,12 @@ module Commerce
       # session, including checkouts with several ticket types.
       roster_source = Order::ROSTER_SOURCES.include?(source.to_s)
       ticket_types = quantities.to_h do |ticket_type_id, _quantity|
-        ticket_type = event.ticket_types.lock.find_by(id: ticket_type_id)
+        ticket_type = if @sponsor_comp_context
+          candidate = @sponsor_comp_context.ticket_type(ticket_type_id)
+          candidate if candidate&.event_id == event.id
+        else
+          event.ticket_types.lock.find_by(id: ticket_type_id)
+        end
         unless ticket_type && buyer_may_see?(ticket_type, offer)
           raise CheckoutError, @code_refusal || "Ticket type #{ticket_type_id} not found for this event"
         end
@@ -902,6 +979,7 @@ module Commerce
       end
       tiers.values.compact.uniq(&:id).sort_by(&:id).each(&:lock!)
       seat_hold_session_for_checkout if seat_hold_token.present?
+      sponsor_comp = !@sponsor_comp_context.nil?
 
       selections = quantities.map do |ticket_type_id, quantity|
         ticket_type = ticket_types.fetch(ticket_type_id)
@@ -909,7 +987,7 @@ module Commerce
         if ticket_type.pass? && !ticket_type.included_events.where.not(status: Event::INELIGIBLE_PASS_NIGHT_STATUSES).exists?
           raise CheckoutError, "All included nights for this pass have been cancelled"
         end
-        unless ticket_type.on_sale?(at: at)
+        unless sponsor_comp ? sponsor_comp_issuable?(ticket_type, at) : ticket_type.on_sale?(at: at)
           raise SalesClosed.new("#{ticket_type.name} is not currently on sale", at: at)
         end
         seat_holds = seat_hold_selection(ticket_type.id)
@@ -918,11 +996,15 @@ module Commerce
           raise CheckoutError, "Your seat hold changed; retry checkout"
         end
         reserved_seat_quantity = seat_holds.length
-        allocation_draws = allocation_draws_for(allocations.fetch(ticket_type.id, []), quantity)
+        allocation_draws = if sponsor_comp
+          sponsor_comp_draws(ticket_type, quantity, at: at)
+        else
+          allocation_draws_for(allocations.fetch(ticket_type.id, []), quantity)
+        end
         if roster_source && (@inventory_allocation_id.blank? || allocation_draws.values.sum != quantity)
           raise StockUnavailable, "Roster issuance must draw exclusively from its reserved inventory hold"
         end
-        available = if roster_source
+        available = if roster_source || sponsor_comp
           allocation_draws.values.sum
         else
           ticket_type.checkout_available_quantity(at: at) + reserved_seat_quantity + allocation_draws.values.sum +
@@ -931,7 +1013,8 @@ module Commerce
         if quantity > available
           raise StockUnavailable, "Only #{available} tickets available for #{ticket_type.name}"
         end
-        @inventory_exhausted = true if quantity == available
+        # A sponsor draw converts stock the hold already removed from sale.
+        @inventory_exhausted = true if quantity == available && !sponsor_comp
         max_per_order = max_per_order_for(ticket_type)
         if max_per_order && quantity > max_per_order
           raise CheckoutError, "Maximum #{max_per_order} tickets per order for #{ticket_type.name}"
@@ -950,6 +1033,7 @@ module Commerce
           unit_price_cents: complimentary ? 0 : (seat_holds.first&.unit_price_cents || tier&.price_cents || ticket_type.price_cents),
           quantity: quantity
         }
+        selection[:face_value_cents] = @sponsor_comp_context.face_value_cents(ticket_type) if sponsor_comp
         if offer
           selection[:pricing_tier] = offer.pricing_tier
           selection[:unit_price_cents] = offer.unit_price_cents
@@ -1423,7 +1507,8 @@ module Commerce
           tax_cents: 0,
           organizer_proceeds_cents: [subtotal - discounts[index] - organizer_fees[index], 0].max,
           currency: order.currency,
-          metadata: attendee_metadata_for(selection[:ticket_type])
+          metadata: attendee_metadata_for(selection[:ticket_type]),
+          face_value_cents: selection[:face_value_cents]
         )
         draws = selection[:allocation_draws]
         hold = order.inventory_holds.create!(
@@ -1570,9 +1655,21 @@ module Commerce
       now = Time.current
       plans = {}
       expected_keys = []
+      valid_slots = Set.new
+      applicable_by_ticket_type = {}
+      expected_required_ids = Waivers::SignatureValidator.normalize_expected_required_waiver_ids(@expected_required_waiver_ids)
       selections.each do |selection|
         ticket_type = selection[:ticket_type]
-        applicable = @published_waivers.select { |waiver| waiver.applies_to_ticket_type?(ticket_type.id) }
+        slot_count = selection[:quantity] * ticket_type.admissions_for_pass
+        slot_count.times { |index| valid_slots << [ticket_type.id, index] }
+        applicable_by_ticket_type[ticket_type.id] = @published_waivers.select { |waiver| waiver.applies_to_ticket_type?(ticket_type.id) }
+      end
+      applicable_ids_by_ticket_type = applicable_by_ticket_type.transform_values { |waivers| waivers.map(&:id) }
+      current_required_ids = applicable_by_ticket_type.values.flatten.select(&:required?).map(&:id).uniq
+
+      selections.each do |selection|
+        ticket_type = selection[:ticket_type]
+        applicable = applicable_by_ticket_type.fetch(ticket_type.id)
         next if applicable.empty?
 
         if Order::ROSTER_SOURCES.include?(source.to_s)
@@ -1595,7 +1692,7 @@ module Commerce
 
             if entry.nil? && legacy.nil?
               next unless waiver.required?
-              if !@require_registration_answers && %w[box_office guest_list].include?(source.to_s)
+              if !@require_registration_answers && ["box_office", "guest_list", SPONSOR_COMP_SOURCE].include?(source.to_s)
                 next {
                   "event_waiver_id" => waiver.id,
                   "mode" => "sign_later",
@@ -1604,7 +1701,9 @@ module Commerce
                 }
               end
 
-              raise CheckoutError, "You must accept the current version of #{waiver.title}"
+              code = stale_waiver_submission?(applicable_ids_by_ticket_type, valid_slots,
+                current_required_ids: current_required_ids, expected_required_ids: expected_required_ids) ? "waiver_version_mismatch" : "waiver_validation_failed"
+              raise CheckoutError.new("You must accept the current version of #{waiver.title}", code: code)
             end
 
             if entry
@@ -1618,11 +1717,38 @@ module Commerce
         end
       end
 
-      if (@ticket_waiver_entries.keys - expected_keys).any?
+      extra_keys = @ticket_waiver_entries.keys - expected_keys
+      if extra_keys.any?
+        if extra_keys.all? { |ticket_type_id, index, waiver_id| valid_slots.include?([ticket_type_id, index]) && obsolete_event_waiver_id?(waiver_id) }
+          raise CheckoutError.new("Waiver details do not match the tickets in this order", code: "waiver_version_mismatch")
+        end
+
         raise CheckoutError, "Waiver details do not match the tickets in this order"
       end
 
       plans
+    end
+
+    def stale_waiver_submission?(applicable_ids_by_ticket_type, valid_slots, current_required_ids:, expected_required_ids:)
+      return true if !expected_required_ids.nil? && (current_required_ids - expected_required_ids).any?
+
+      @ticket_waiver_entries.each_key.any? do |ticket_type_id, index, waiver_id|
+        valid_slots.include?([ticket_type_id, index]) &&
+          !applicable_ids_by_ticket_type.fetch(ticket_type_id, []).include?(waiver_id) &&
+          obsolete_event_waiver_id?(waiver_id)
+      end || (@order_waiver_entries.keys - applicable_ids_by_ticket_type.values.flatten).any? do |waiver_id|
+        obsolete_event_waiver_id?(waiver_id)
+      end
+    end
+
+    def obsolete_event_waiver_id?(waiver_id)
+      return false unless waiver_id&.positive?
+
+      event_waiver_ids.include?(waiver_id)
+    end
+
+    def event_waiver_ids
+      @event_waiver_ids ||= event.event_waivers.pluck(:id)
     end
 
     def validate_per_ticket_waiver_entry!(waiver, entry, slot_name:, slot_email:, now:)
@@ -1631,8 +1757,14 @@ module Commerce
 
       if mode == "sign_later"
         supplied_version = param_value(entry, :version)
-        if supplied_version.present? && !ActiveSupport::SecurityUtils.secure_compare(waiver.version, supplied_version.to_s)
-          raise CheckoutError, "You must accept the current version of #{waiver.title}"
+        if supplied_version.present?
+          version = supplied_version.is_a?(String) || supplied_version.is_a?(Numeric) ? supplied_version.to_s : nil
+          unless version && ActiveSupport::SecurityUtils.secure_compare(waiver.version, version)
+            raise CheckoutError.new(
+              "You must accept the current version of #{waiver.title}",
+              code: version ? "waiver_version_mismatch" : "waiver_validation_failed"
+            )
+          end
         end
 
         raw_name = param_value(entry, :participant_name)
@@ -1669,7 +1801,7 @@ module Commerce
         )
       end
     rescue Waivers::SignatureValidator::ValidationError => e
-      raise CheckoutError, e.message
+      raise CheckoutError.new(e.message, code: e.code)
     end
 
     # An old-format order-level entry [{event_waiver_id, version}] counts only
@@ -1677,9 +1809,13 @@ module Commerce
     # signature or force is_minor=false: every waiver-required ticket gets a
     # sign-later link and stays pending until someone actually signs.
     def validate_legacy_waiver_entry!(waiver, entry, slot_name:, slot_email:)
-      version = param_value(entry, :version)
-      unless version && ActiveSupport::SecurityUtils.secure_compare(waiver.version, version.to_s)
-        raise CheckoutError, "You must accept the current version of #{waiver.title}"
+      raw_version = param_value(entry, :version)
+      version = raw_version.is_a?(String) || raw_version.is_a?(Numeric) ? raw_version.to_s : ""
+      if version.blank?
+        raise CheckoutError.new("You must accept the current version of #{waiver.title}", code: "waiver_validation_failed")
+      end
+      unless ActiveSupport::SecurityUtils.secure_compare(waiver.version, version)
+        raise CheckoutError.new("You must accept the current version of #{waiver.title}", code: "waiver_version_mismatch")
       end
 
       {
@@ -1827,7 +1963,7 @@ module Commerce
     end
 
     def record_acquisition!(order)
-      return if order.source == "box_office" || order.roster_order?
+      return if order.source == "box_office" || order.source == SPONSOR_COMP_SOURCE || order.roster_order?
 
       # A blank code matches nothing, so it is not looked up.
       referral_code = attribution_value(:event_referral_code).to_s.upcase

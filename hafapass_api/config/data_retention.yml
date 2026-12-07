@@ -2678,7 +2678,8 @@
       "tier_name": "pii",
       "unit_price_cents": "financial",
       "updated_at": "system",
-      "metadata": "pii"
+      "metadata": "pii",
+      "face_value_cents": "non-personal"
     },
     "orders": {
       "id": "non-personal",
@@ -3771,7 +3772,8 @@
       "last_exit_at": "system",
       "last_entry_device_id": "system",
       "re_entry_count": "non-personal",
-      "re_entry_conflict_flagged": "non-personal"
+      "re_entry_conflict_flagged": "non-personal",
+      "face_value_cents": "non-personal"
     },
     "tin_match_requests": {
       "id": "system",

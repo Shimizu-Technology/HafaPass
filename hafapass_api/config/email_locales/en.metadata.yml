@@ -11,6 +11,8 @@ emails:
       context: Before-noon marker shown before or after a 12-hour clock time.
     pm:
       context: Afternoon marker shown before or after a 12-hour clock time.
+    guam_time:
+      context: Time zone name filled into the event_datetime zone placeholder for events on Guam (Pacific/Guam, UTC+10, no daylight saving). Other venue zones show their own abbreviation, such as EDT.
   order_confirmation:
     service_fee:
       context: HåfaPass's service fee for the purchase. It is not a tax; never translate it as tax.
@@ -132,3 +134,56 @@ emails:
       context: "%{tickets_link} becomes a link to the buyer's My Tickets page."
     recover_note:
       context: "%{recover_link} becomes a link to the guest order recovery page."
+  age_disclosure:
+    photo_id_notice:
+      context: Door policy shown with an event's age requirement. Must say a government-issued photo ID is required; do not soften it.
+    no_refund_notice:
+      context: Refund policy shown with an event's age requirement. Keep the meaning exact. Tickets refused at the door for age or missing photo ID get no refund.
+    checkbox_label_18:
+      context: Required checkout confirmation checkbox for 18+ events. Keep legal meaning exact.
+    checkbox_label_21:
+      context: Required checkout confirmation checkbox for 21+ events. Keep legal meaning exact.
+    checkbox_label_mixed:
+      context: Required checkout confirmation checkbox for multi-night passes with different age rules per night. Keep legal meaning exact.
+    checkbox_label_18_no_refund:
+      context: Required checkout confirmation checkbox for 18+ events where age/ID denial is non-refundable. Keep legal meaning exact.
+    checkbox_label_21_no_refund:
+      context: Required checkout confirmation checkbox for 21+ events where age/ID denial is non-refundable. Keep legal meaning exact.
+    checkbox_label_mixed_no_refund:
+      context: Required checkout confirmation checkbox for multi-night passes where age/ID denial is non-refundable. Keep legal meaning exact.
+  alerts:
+    sender:
+      context: "%{name} is the organizer's name, kept as written. HåfaPass is the product name."
+    stop_event:
+      context: Link text that unsubscribes the reader from waitlist and ticket alerts for one event.
+  order_recovery:
+    subject:
+      context: "%{reference} is an order number such as HP-1234; keep it as written."
+    intro:
+      context: "%{reference} is an order number such as HP-1234; keep it as written."
+    list_order:
+      context: "%{reference} is an order number such as HP-1234; keep it as written."
+    list_truncated:
+      context: "%{recover_link} becomes a link whose text is the recover_link string."
+    list_event_fallback:
+      context: Shown in place of an event name when the event is no longer available.
+  event_reminder:
+    heading:
+      context: "%{event} is the event name. Means the event will happen soon."
+  guest_list:
+    intro:
+      context: "%{name} is the guest's name as the organizer entered it."
+    quantity:
+      context: "%{ticket_type} is the organizer's ticket name and %{quantity} a number of admissions, for example General Admission x 2."
+    entry:
+      context: Guests on a guest list give their name at the door instead of showing a ticket.
+  event_update:
+    from:
+      context: "%{organizer} is the organizer's name, kept as written. The organizer's own message below it is never translated."
+  privacy:
+    challenge_body:
+      context: "%{code} is a one-time verification code shown in bold; keep it exactly as given."
+    access_ready:
+      context: The reader asked for a copy of their personal data under a privacy request.
+    deletion_done:
+      context: The reader asked for their personal data to be deleted. Financial records kept for legal reasons are not deleted.

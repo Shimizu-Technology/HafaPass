@@ -65,10 +65,13 @@ class TicketPdfGenerator
     pdf.text "HåfaPass", color: BRAND_TEAL
     pdf.move_down 4
 
+    # The header box has a fixed height, so a long translated label shrinks to
+    # one line instead of overflowing into a new page from the repeater.
     pdf.fill_color MUTED_TEXT
     pdf.font "TicketSans", size: 8
-    pdf.text @labels.fetch(Rails.env.production? ? :production_title : :rehearsal_title)
-    pdf.move_down 16
+    pdf.text_box safe_text(@labels.fetch(Rails.env.production? ? :production_title : :rehearsal_title)),
+      at: [0, pdf.cursor], width: pdf.bounds.width, height: 12, overflow: :shrink_to_fit, min_font_size: 5
+    pdf.move_down 28
   end
 
   def render_event_details(pdf)
@@ -80,7 +83,7 @@ class TicketPdfGenerator
     if @event.cancelled? || @event.postponed?
       pdf.fill_color BRAND_CORAL
       pdf.font "TicketSans", style: :bold, size: 10
-      pdf.text @labels.fetch(@event.status.to_sym)
+      pdf.text safe_text(@labels.fetch(@event.status.to_sym))
       pdf.move_down 8
     end
 
@@ -89,10 +92,10 @@ class TicketPdfGenerator
 
     starts = event_time(@event.starts_at)
     if starts
-      pdf.text format_date(starts)
+      pdf.text safe_text(format_date(starts))
       time_str = format_time(starts)
       time_str += " – #{format_time(event_time(@event.ends_at))}" if @event.ends_at
-      pdf.text time_str
+      pdf.text safe_text(time_str)
     end
 
     pdf.text safe_text(@event.venue_name) if @event.venue_name.present?
@@ -104,7 +107,7 @@ class TicketPdfGenerator
         pdf.text safe_text(public_loc.getting_there_notes)
         pdf.font "TicketSans", size: 10
       end
-      if (directions_url = VenueDirections.google_maps_url(@event, locale: @ticket.order&.locale))
+      if (directions_url = VenueDirections.google_maps_url(@event, locale: @locale))
         pdf.move_down 4
         pdf.formatted_text([
           { text: safe_text(@labels.fetch(:get_directions)), link: directions_url, color: BRAND_TEAL, styles: [:underline] }
@@ -137,7 +140,7 @@ class TicketPdfGenerator
     pdf.move_down 4
     pdf.fill_color MUTED_TEXT
     pdf.font "TicketSans", size: 9
-    pdf.text @labels.fetch(:ticket_number)
+    pdf.text safe_text(@labels.fetch(:ticket_number))
     pdf.fill_color DARK_TEXT
     pdf.font "Courier", size: 8
     pdf.text "HP-T#{@ticket.id}"
@@ -178,7 +181,7 @@ class TicketPdfGenerator
   def render_footer(pdf, admissible:)
     pdf.fill_color MUTED_TEXT
     pdf.font "TicketSans", size: 9
-    pdf.text @labels.fetch(Rails.env.production? ? :door_hint : :rehearsal_hint), align: :center if admissible
+    pdf.text safe_text(@labels.fetch(Rails.env.production? ? :door_hint : :rehearsal_hint)), align: :center if admissible
     pdf.move_down 4
     pdf.font "TicketSans", size: 7
     pdf.text safe_text(@seller_line), align: :center, color: "6B7280"
@@ -207,21 +210,14 @@ class TicketPdfGenerator
     localized = I18n.t("ticket_documents.pdf", locale: @locale, default: {})
     return english unless localized.is_a?(Hash)
 
-    valid_localized = localized.select { |key, value| english.key?(key) && value.is_a?(String) && !value.strip.empty? }
+    # Blank (including Unicode whitespace) or placeholder-mismatched target
+    # labels keep the English source.
+    valid_localized = localized.select { |key, value| I18nTargetFallback.compatible_string?(english[key], value) }
     english.merge(valid_localized)
   end
 
   def resolved_seller_line
-    key = "ticket_documents.pdf.seller_line"
-    params = { seller: @seller.seller_name, service: @seller.ticketing_service }
-    english = I18n.t(key, locale: :en)
-    localized = I18n.t(key, locale: @locale, fallback: false, default: "")
-    if I18nTargetFallback.compatible_string?(english, localized)
-      return I18n.interpolate(localized, params)
-    end
-
-    I18n.interpolate(english, params)
-  rescue I18n::MissingInterpolationArgument, I18n::ReservedInterpolationKey
-    I18n.t(key, locale: :en, **params)
+    I18nTargetFallback.translate("ticket_documents.pdf.seller_line", locale: @locale,
+      seller: @seller.seller_name, service: @seller.ticketing_service)
   end
 end
