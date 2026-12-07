@@ -2,6 +2,7 @@
 
 class DataRetentionPurgeJob < ApplicationJob
   queue_as :low
+  limits_concurrency to: 1, key: ->(*_args) { "all" }, duration: 1.hour, group: name
 
   # Never log identifiers or record contents. Configuration is deliberately
   # conservative: only rules with safe, tested disposal paths run here.
@@ -12,6 +13,11 @@ class DataRetentionPurgeJob < ApplicationJob
     payments refunds disputes
     payment_events fee_components fee_changes fee_change_notices reconciliation_exceptions
     card_present_payment_attempts webhook_events].freeze
+  # Durable (Postgres-backed) resume point for the legacy finalization backfill.
+  # It holds only a delivery row ID; an expired cursor just restarts a pass.
+  FINALIZATION_BACKFILL_CURSOR = "message_deliveries/finalization_backfill/after_id"
+  FINALIZATION_BACKFILL_CURSOR_TTL = 30.days
+  FINALIZATION_BACKFILL_MAX_SCAN = MessageDeliveries::FinalizationBackfill::DEFAULT_MAX_SCAN
 
   def perform(at: Time.current)
     dry_run = DataRetention.dry_run?
@@ -106,38 +112,115 @@ class DataRetentionPurgeJob < ApplicationJob
           end
         end
       end
+    # Settlement evidence and its fallback use wall time. The caller's +at+ is
+    # only the purge cutoff, so a past +at+ never backdates a permanent stamp.
+    backfill_result = backfill_delivery_finalizations(now: Time.current, counts: counts)
+    purge_finalized_delivery_content(at: at, counts: counts, projected: backfill_result.fetch(:projected, {}))
     Rails.logger.info("[DataRetention] dry_run=#{DataRetention.dry_run?} counts=#{counts.sort.to_h.to_json}")
     counts
   end
 
   private
 
-  def unfinished_privacy_request?(record, at: Time.current)
-    return false unless record.is_a?(PrivacyRequest)
-    if record.executed_at.nil?
-      return !record.abandoned_guest_challenge?(at: at)
+  # Resumes from the persisted cursor so low-ID rows that are always skipped
+  # cannot use up every run's scan allowance. A pass that reaches the end
+  # clears the cursor, so the next run rescans rows skipped only temporarily.
+  # The clear applies only while the cursor still holds the value this run
+  # read, so an overlapping run's newer progress survives.
+  def backfill_delivery_finalizations(now:, counts:)
+    dry_run = DataRetention.dry_run?
+    cursor_store = Operations::PostgresThrottleStore.new
+    after_id = cursor_store.read(FINALIZATION_BACKFILL_CURSOR)
+    result = MessageDeliveries::FinalizationBackfill.call(
+      after_id: after_id.to_i, max_scan: FINALIZATION_BACKFILL_MAX_SCAN, now: now, dry_run: dry_run
+    )
+    unless dry_run
+      if result[:exhausted]
+        cursor_store.expire_if_unchanged(FINALIZATION_BACKFILL_CURSOR, after_id) unless after_id.nil?
+      else
+        cursor_store.write(FINALIZATION_BACKFILL_CURSOR, result[:last_id], expires_in: FINALIZATION_BACKFILL_CURSOR_TTL)
+      end
     end
-    return true if record.unresolved_external_cleanup? || record.external_cleanup_lease_active?
+    counts["message_delivery_finalizations"] += result[:finalized] if result[:finalized].positive?
+    counts["message_delivery_finalization_errors"] += result[:errors] if result[:errors].positive?
+    result
+  end
 
-    result = record.result
-    return false unless result.is_a?(Hash)
+  def purge_finalized_delivery_content(at:, counts:, projected: {})
+    cutoff = DataRetention.delivery_content_purge_cutoff(at: at)
+    return unless cutoff
 
-    %w[confirmation_handoff_pending confirmation_cleanup_pending execution_audit_pending]
-      .any? { |marker| result[marker] == true }
+    last_finalized_at = nil
+    last_id = nil
+    loop do
+      scope = MessageDelivery.content_purge_candidates(cutoff)
+      if last_finalized_at && last_id
+        scope = scope.where("(content_finalized_at, id) > (?, ?)", last_finalized_at, last_id)
+      end
+      batch = scope.order(content_finalized_at: :asc, id: :asc).limit(DataRetention::BATCH_SIZE).to_a
+      break if batch.empty?
+
+      dry_run = DataRetention.dry_run?
+      batch.each do |delivery|
+        begin
+          next unless DataRetention.delivery_content_purge_eligible?(delivery, at: at, cutoff: cutoff)
+
+          if dry_run
+            counts["message_delivery_content_purges"] += 1
+            next
+          end
+
+          if DataRetention.purge_delivery_content!(delivery, at: at, skip_locked: true)
+            counts["message_delivery_content_purges"] += 1
+          end
+        rescue DataRetention::DestructiveDisabled
+          raise
+        rescue StandardError => error
+          counts["message_delivery_content_purge_errors"] += 1
+          Rails.logger.warn("[DataRetention] message_delivery_content_purge_error error_class=#{error.class.name}")
+        end
+      end
+
+      last_finalized_at = batch.last.content_finalized_at
+      last_id = batch.last.id
+      break if batch.size < DataRetention::BATCH_SIZE
+    end
+    preview_projected_delivery_content_purges(projected, at: at, cutoff: cutoff, counts: counts) if DataRetention.dry_run?
+  end
+
+  # Dry run: a live run would stamp these backfill rows and could purge them
+  # in the same run. Apply each projected stamp in memory only (never saved)
+  # and run the same purge guards, including legal holds. A row due for the
+  # earlier seven-year anonymization pass is skipped: live, that pass stamps
+  # finalization at the current time, which keeps it out of this window.
+  def preview_projected_delivery_content_purges(projected, at:, cutoff:, counts:)
+    rule = DataRetention.schedule.fetch("message_deliveries")
+    anonymization_cutoff = DataRetention.cutoff(rule.fetch("period"), at: at)
+    projected.each_slice(DataRetention::BATCH_SIZE) do |slice|
+      stamps = slice.to_h
+      MessageDelivery.where(id: stamps.keys, content_finalized_at: nil).find_each do |delivery|
+        if anonymization_cutoff && delivery.retention_anonymized_at.nil? &&
+            delivery.public_send(rule.fetch("trigger")) < anonymization_cutoff
+          next
+        end
+
+        delivery.content_finalized_at = stamps.fetch(delivery.id)
+        if DataRetention.delivery_content_purge_eligible?(delivery, at: at, cutoff: cutoff)
+          counts["message_delivery_content_purges"] += 1
+        end
+      rescue StandardError => error
+        counts["message_delivery_content_purge_errors"] += 1
+        Rails.logger.warn("[DataRetention] message_delivery_content_purge_error error_class=#{error.class.name}")
+      end
+    end
+  end
+
+  def unfinished_privacy_request?(record, at: Time.current)
+    DataRetention.unfinished_privacy_request?(record, at: at)
   end
 
   def active_or_pending_delivery?(record, at: Time.current)
-    return false unless record.is_a?(MessageDelivery)
-    return true if record.delayed?
-    return record.queued? unless record.template == PrivacyRequest::GUEST_CHALLENGE_TEMPLATE
-
-    eligibility_time = [at, Time.current].min
-    return true if record.active_send_lease?(eligibility_time) || record.privacy_request&.live_guest_challenge?(at: at)
-    return false unless record.queued?
-    return true if record.provider_id.present?
-    return false if record.send_lease_expires_at.present? || record.attempts.positive?
-
-    record.created_at > eligibility_time - PrivacyRequest::GUEST_CHALLENGE_LIFETIME
+    DataRetention.active_or_pending_delivery?(record, at: at)
   end
 
   def event_active_at?(event, at)

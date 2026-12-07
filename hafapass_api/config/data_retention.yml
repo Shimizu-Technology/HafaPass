@@ -633,7 +633,12 @@
       ],
       "reviewed_non_pii_columns": [
         "payload_digest"
-      ]
+      ],
+      "content_purge_rule": {
+        "period": "30_days",
+        "trigger": "content_finalized_at",
+        "action": "purge_content"
+      }
     },
     "message_provider_events": {
       "category": "marketing consent",
@@ -2506,6 +2511,8 @@
       "encrypted_outbound_wire_body": "pii",
       "content_replay_blocked_at": "system",
       "content_replay_block_reason": "non-personal",
+      "content_finalized_at": "system",
+      "content_purged_at": "system",
       "delivery_lane": "non-personal",
       "roster_participant_ticket_id": "system",
       "supersedes_message_delivery_id": "system",

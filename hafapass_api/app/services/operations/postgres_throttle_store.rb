@@ -36,6 +36,13 @@ module Operations
       true
     end
 
+    # Expires a value only while it still equals +expected+, so a newer value
+    # written by an overlapping caller survives.
+    def expire_if_unchanged(name, expected)
+      RuntimeThrottleBucket.where(key_hash: Digest::SHA256.hexdigest(name.to_s), value: Integer(expected))
+        .where("expires_at > ?", Time.current).update_all(expires_at: Time.current)
+    end
+
     def delete(name)
       RuntimeThrottleBucket.where(key_hash: Digest::SHA256.hexdigest(name.to_s)).delete_all
     end

@@ -2011,7 +2011,7 @@ class PrivacyRequestProcessor
           MessageWirePayload.payload_digest_for(redacted_payload) : nil
       end
       delivery.with_content_redaction_bypass(reason: "privacy_redacted") do
-        delivery.update!(attrs)
+        delivery.update_with_finalization!(attrs, now: now)
       end
     elsif redacted_metadata != delivery.metadata
       delivery.update!(metadata: redacted_metadata)
