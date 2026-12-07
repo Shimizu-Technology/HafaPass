@@ -123,7 +123,9 @@ RSpec.describe "p1.14 v2 commission guard refusals", :non_transactional do
       dispute = Dispute.create!(order: order, payment: stranger_payment, provider: "stripe",
         provider_dispute_id: "dp_other", amount_cents: 1_000, currency: "usd",
         status: :lost, opened_at: 1.day.ago, closed_at: Time.current)
-      refuse(/does not own this sale/) do
+      # The new cross-order bind guard fires first (`payment is not on this
+      # order`). Both branches are correct refusals.
+      refuse(/is not on this order|does not own this sale/) do
         PromoterCommissionEntry.create!(promoter: promoter, order: order, kind: :dispute_reversal,
           amount_cents: -100, currency: "usd", idempotency_key: "d:nonown", occurred_at: Time.current,
           dispute_id: dispute.id)
@@ -323,6 +325,25 @@ RSpec.describe "p1.14 v2 commission guard refusals", :non_transactional do
       }.not_to raise_error
     end
 
+    it "caps cumulative credits across multiple rows on one adjustment" do
+      tag = SecureRandom.hex(3)
+      adj = adjustment_for(budget: 500)
+      PromoterCommissionEntry.create!(promoter: promoter, order: order, kind: :reversal_credit,
+        amount_cents: 400, currency: "usd", idempotency_key: "c:cum:1:#{tag}", occurred_at: Time.current,
+        commission_adjustment_id: adj.id, authorized_by_user_id: owner.id,
+        authorization_reason: "approved first")
+      # A second kind-4 row for 200¢ on the SAME adjustment must be refused:
+      # cumulative 400 + 200 > 500.
+      refuse(/exceeds authorized budget/) do
+        PromoterCommissionEntry.create!(promoter: promoter, order: order, kind: :reversal_credit,
+          amount_cents: 200, currency: "usd", idempotency_key: "c:cum:2:#{tag}", occurred_at: Time.current,
+          commission_adjustment_id: adj.id, authorized_by_user_id: owner.id,
+          authorization_reason: "approved second")
+      end
+      expect(PromoterCommissionEntry.where(commission_adjustment_id: adj.id,
+        kind: :reversal_credit).sum(:amount_cents)).to eq(400)
+    end
+
     it "accepts an approved late-win credit with NULL ledger FKs and dispute_id on the adjustment" do
       payment = owning_payment
       dispute = Dispute.create!(order: order, payment: payment, provider: "stripe",
@@ -345,8 +366,9 @@ RSpec.describe "p1.14 v2 commission guard refusals", :non_transactional do
 
   describe "append-only triggers" do
     let(:entry) do
+      tag = SecureRandom.hex(4)
       refund = Refund.create!(order: order, status: :succeeded, amount_cents: 100, currency: "usd",
-        provider: "cash", idempotency_key: "cash:ao", succeeded_at: Time.current, reason: "buyer_requested")
+        provider: "cash", idempotency_key: "cash:ao:#{tag}", succeeded_at: Time.current, reason: "buyer_requested")
       PromoterCommissionEntry.create!(promoter: promoter, order: order, kind: :refund_reversal,
         amount_cents: -10, currency: "usd",
         idempotency_key: "commission:refund:#{refund.id}", occurred_at: Time.current,
@@ -364,6 +386,47 @@ RSpec.describe "p1.14 v2 commission guard refusals", :non_transactional do
       row_id = entry.id
       refuse(/append-only/) do
         ActiveRecord::Base.connection.execute("DELETE FROM promoter_commission_entries WHERE id = #{row_id}")
+      end
+    end
+
+    it "refuses TRUNCATE without the audit opt-in on all three journals" do
+      entry
+      # TRUNCATE with CASCADE because the three journals reference one another
+      # via FKs; the BEFORE TRUNCATE guard still fires on each statement.
+      %w[promoter_commission_entries promoter_commission_sale_effects promoter_commission_adjustments].each do |table|
+        refuse(/cannot be truncated/) do
+          ActiveRecord::Base.connection.execute("TRUNCATE TABLE #{table} CASCADE")
+        end
+      end
+    end
+  end
+
+  describe "defense-in-depth: cross-order fulfilling payment" do
+    it "refuses a dispute whose owning payment belongs to a different order" do
+      # Dispute payment is attached to our order via the model, but the
+      # payment row's `order_id` points at a different order. The v2 guard's
+      # bind check rejects the write.
+      other_event = create(:event, :published, fee_policy: :buyer_pays, buyer_fee_percent: 100)
+      other_type = create(:ticket_type, event: other_event, price_cents: 10_000, quantity_available: 10)
+      other_order = Commerce::OrderCreator.call(event: other_event,
+        line_items: [{ ticket_type_id: other_type.id, quantity: 1 }],
+        buyer_email: "o@x", buyer_name: "O", payment_required: false).order.reload
+      other_payment = other_order.payments.create!(provider: "stripe", provider_environment: "live",
+        provider_platform_account_id: "acct", provider_payment_id: "pi_cross",
+        idempotency_key: "p:cross", amount_cents: 10_000, currency: "usd", status: :succeeded)
+      # Point the dispute at our order but hold `payment_id` of another order's.
+      # The DB guard is the backstop; AR's readonly attrs usually block this
+      # at the application layer.
+      dispute = Dispute.new(order: order, provider: "stripe",
+        provider_dispute_id: "dp_cross", amount_cents: 1_000, currency: "usd",
+        status: :lost, opened_at: 1.day.ago, closed_at: Time.current)
+      dispute.payment_id = other_payment.id
+      dispute.save!(validate: false)
+
+      refuse(/is not on this order/) do
+        PromoterCommissionEntry.create!(promoter: promoter, order: order, kind: :dispute_reversal,
+          amount_cents: -100, currency: "usd", idempotency_key: "d:cross", occurred_at: Time.current,
+          dispute_id: dispute.id)
       end
     end
   end

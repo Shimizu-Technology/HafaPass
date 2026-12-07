@@ -35,6 +35,13 @@ class SwapCommissionEntryKindCheck < ActiveRecord::Migration[8.1]
           ADD CONSTRAINT promoter_commission_entries_kind_valid
           CHECK (kind = ANY (ARRAY[0, 1, 2])) NOT VALID;
       SQL
+      # Validate the reinstated check right away so rollback leaves the
+      # constraint in validated state; this re-raises closed if a concurrent
+      # kind-3/kind-4 row slipped in between the row count above and here.
+      execute <<~SQL
+        ALTER TABLE promoter_commission_entries
+          VALIDATE CONSTRAINT promoter_commission_entries_kind_valid;
+      SQL
     end
   end
 end

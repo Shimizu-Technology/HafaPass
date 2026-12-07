@@ -85,19 +85,43 @@ RSpec.describe "commission expansion migrations", :non_transactional do
       expect(constraint).to include("= 1")
     end
 
-    it "creates promoter_commission_adjustments with a scoped unique (order_id, request_key)" do
-      index = connection.select_value(<<~SQL)
-        SELECT indexname FROM pg_indexes
+    it "creates promoter_commission_adjustments with a scoped unique (order_id, request_key) index" do
+      row = connection.select_one(<<~SQL)
+        SELECT indexname, indexdef FROM pg_indexes
           WHERE indexname = 'index_promoter_commission_adjustments_on_order_request_key'
       SQL
-      expect(index).to eq("index_promoter_commission_adjustments_on_order_request_key")
+      expect(row["indexname"]).to eq("index_promoter_commission_adjustments_on_order_request_key")
+      expect(row["indexdef"]).to include("UNIQUE INDEX")
+      expect(row["indexdef"]).to include("(order_id, request_key)")
     end
 
-    it "indexes a unique dispute_id for kind-3 rows" do
-      expect(connection.select_value(<<~SQL)).to eq("index_promoter_commission_entries_one_dispute_reversal")
-        SELECT indexname FROM pg_indexes
+    it "indexes a unique dispute_id for kind-3 rows with the WHERE predicate" do
+      row = connection.select_one(<<~SQL)
+        SELECT indexname, indexdef FROM pg_indexes
           WHERE indexname = 'index_promoter_commission_entries_one_dispute_reversal'
       SQL
+      expect(row["indexname"]).to eq("index_promoter_commission_entries_one_dispute_reversal")
+      expect(row["indexdef"]).to include("UNIQUE INDEX")
+      expect(row["indexdef"]).to include("(dispute_id)")
+      expect(row["indexdef"]).to match(/WHERE .*dispute_id IS NOT NULL.*kind = 3/)
+    end
+
+    it "binds triggers to the correct tables (schema-loaded and post-migrate parity)" do
+      expected = {
+        "promoter_commission_entries_v2_guard" => "promoter_commission_entries",
+        "promoter_commission_entries_append_only" => "promoter_commission_entries",
+        "promoter_commission_sale_effects_append_only" => "promoter_commission_sale_effects",
+        "promoter_commission_adjustments_append_only" => "promoter_commission_adjustments",
+        "promoter_commission_entries_no_truncate" => "promoter_commission_entries",
+        "promoter_commission_sale_effects_no_truncate" => "promoter_commission_sale_effects",
+        "promoter_commission_adjustments_no_truncate" => "promoter_commission_adjustments"
+      }
+      actual = connection.select_all(<<~SQL).rows.to_h
+        SELECT tgname, c.relname FROM pg_trigger t
+          INNER JOIN pg_class c ON c.oid = t.tgrelid
+          WHERE tgname LIKE 'promoter_commission_%'
+      SQL
+      expect(actual).to include(expected)
     end
   end
 

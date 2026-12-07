@@ -70,6 +70,20 @@ RSpec.describe Commerce::CommissionCreditAuthorization do
     expect(ReconciliationException.where(code: Commerce::CommissionReversalException::CODE).count).to eq(0)
   end
 
+  it "rejects a non-opaque request_key (email or spaces)" do
+    seed_over_reversal!
+    expect {
+      described_class.call(order: order, actor: finance, reason: "r",
+        request_key: "operator@example.com",
+        request_payload: { order_id: order.id, reason: "r" }, authorized_cents: 100)
+    }.to raise_error(described_class::Invalid, /opaque token/)
+    expect {
+      described_class.call(order: order, actor: finance, reason: "r",
+        request_key: "has spaces",
+        request_payload: { order_id: order.id, reason: "r" }, authorized_cents: 100)
+    }.to raise_error(described_class::Invalid, /opaque token/)
+  end
+
   it "parses authorized_cents as a strict nonnegative integer" do
     seed_over_reversal!
     expect {
@@ -187,6 +201,51 @@ RSpec.describe Commerce::CommissionCreditAuthorization do
           request_payload: { order_id: order.id, reason: "late-win-2" },
           dispute: dispute.reload)
       }.to raise_error(described_class::Invalid, /review not open|already resolved/)
+    end
+
+    it "approves a late-win credit even when the loss was absorbed by a later refund (pre-p1.14 shape)" do
+      # Scenario: pre-p1.14 refund writer booked the lost dispute as part of a
+      # commission:refund:<id> ledger row; no kind-3 row and no direct dispute
+      # journal row exist. The sale-effect journal records covered_dispute_ids
+      # so finance can still approve a late-win credit cleanly.
+      pre_refund = Refund.create!(order: order, status: :succeeded, amount_cents: 2_000, currency: "usd",
+        provider: "cash", idempotency_key: "cash:pre", succeeded_at: Time.current, reason: "buyer_requested")
+      order.order_items.first.refund_items.create!(refund: pre_refund, quantity: 0, amount_cents: 2_000,
+        organizer_proceeds_cents: 2_000, fee_cents: 0, organizer_fee_cents: 0, tax_cents: 0)
+      result = Commerce::CommissionReversal.call(order: order.reload, source: pre_refund)
+      expect(result.new_amount_cents).to be > 0
+      journal = PromoterCommissionSaleEffect.find_by!(refund_id: pre_refund.id)
+      expect(journal.covered_dispute_ids).to include(dispute.id)
+
+      # Late-win arrives. Finance can approve despite no kind-3 row.
+      mark_late_won_with_exception!
+      approve = described_class.call(order: order.reload, actor: finance, reason: "late-win-covered",
+        request_key: "lw-covered", request_payload: { order_id: order.id, reason: "late-win-covered" },
+        dispute: dispute.reload)
+      expect(approve[:replay]).to be(false)
+    end
+
+    it "flags remaining excess as commission_over_reversed after a partial late-win credit" do
+      # Pre-seed an over-reversal of 300 cents on top of the 500-cent late-win dispute reversal.
+      record_dispute_reversal!
+      PromoterCommissionEntry.create!(promoter: promoter, order: order, kind: :refund_reversal,
+        amount_cents: -300, currency: "usd",
+        idempotency_key: "commission:refund:extra_over", occurred_at: Time.current,
+        refund: Refund.create!(order: order, status: :succeeded, amount_cents: 1, currency: "usd",
+          provider: "cash", idempotency_key: "cash:extra_over", succeeded_at: Time.current,
+          reason: "buyer_requested"))
+      mark_late_won_with_exception!
+      described_class.call(order: order.reload, actor: finance, reason: "partial-late-win",
+        request_key: "lw-partial", request_payload: { order_id: order.id, reason: "partial-late-win" },
+        dispute: dispute.reload)
+      # After resolving the dispute the remaining 300¢ over-reversal is not
+      # covered by the late-win approval; `commission_over_reversed` opens or
+      # stays open to signal finance.
+      issue = ReconciliationException.where(order_id: order.id,
+        code: Commerce::CommissionReversalException::CODE,
+        status: :open).first
+      expect(issue).not_to be_nil
+      expect(issue.actual_amount_cents).to be > 0
     end
   end
 end

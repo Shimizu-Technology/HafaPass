@@ -186,6 +186,12 @@ module Commerce
         end
       end
 
+      # Record which eligible dispute IDs were in the pool at this evaluation
+      # on a refund-source row. If the dispute's loss is later reversed and
+      # finance approves a credit, the service maps back to the refund that
+      # covered it (so pre-p1.14 refunds that absorbed a dispute loss remain
+      # approvable on late win).
+      covered = identity.refund? ? sale_disputes_for_losses.pluck(:id) : nil
       journal = create_with_savepoint do
         PromoterCommissionSaleEffect.create!(
           order: order,
@@ -194,7 +200,8 @@ module Commerce
           refund_id: identity.refund? ? source.id : nil,
           dispute_id: identity.dispute? ? source.id : nil,
           reversed_cents: new_amount_cents,
-          applied_at: @applied_at
+          applied_at: @applied_at,
+          covered_dispute_ids: covered
         )
       end
       [ledger, journal]
@@ -326,7 +333,6 @@ module Commerce
 
       hash[column] = Arel.sql("COALESCE(SUM(refund_items.#{column}), 0) AS #{column}")
     end.freeze
-    COMPONENT_SUM_SELECT = (["order_item_id"] + COMPONENT_SUM_SQL.values).freeze
 
     def allocated_components_for(item)
       allocated_components_by_item.fetch(item.id, Array.new(LineLedger::COMPONENTS.length, 0))
@@ -397,19 +403,28 @@ module Commerce
     end
 
     # Late-won disputes (loss_reversed_at set) whose loss was never booked:
-    # no kind-3 ledger row AND no sale-effects journal row. These are
-    # excluded from the pool so a later refund can't collect them.
+    # no kind-3 ledger row AND no sale-effects journal row AND no refund
+    # journal recording the dispute in its `covered_dispute_ids`. These
+    # are excluded from the pool so a later refund can't collect them.
     def unapplied_late_win_dispute_ids
       late_won = order.disputes.where("disputes.loss_reversed_at IS NOT NULL")
         .where(status: Dispute.statuses[:lost]).pluck(:id)
       return [] if late_won.empty?
 
+      late_won - applied_late_win_dispute_ids(late_won)
+    end
+
+    def applied_late_win_dispute_ids(dispute_ids)
       booked = PromoterCommissionEntry.where(order_id: order.id,
-        dispute_id: late_won,
+        dispute_id: dispute_ids,
         kind: PromoterCommissionEntry.kinds[:dispute_reversal]).pluck(:dispute_id)
-      journal = PromoterCommissionSaleEffect.where(order_id: order.id,
-        dispute_id: late_won).pluck(:dispute_id)
-      late_won - (booked + journal).uniq
+      direct_journal = PromoterCommissionSaleEffect.where(order_id: order.id,
+        dispute_id: dispute_ids).pluck(:dispute_id)
+      covered = PromoterCommissionSaleEffect.where(order_id: order.id)
+        .where.not(refund_id: nil)
+        .where("covered_dispute_ids && ARRAY[?]::bigint[]", dispute_ids)
+        .pluck(Arel.sql("unnest(covered_dispute_ids)"))
+      (booked + direct_journal + covered).uniq & dispute_ids
     end
 
     def current_refund_id

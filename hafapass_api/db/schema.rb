@@ -2487,6 +2487,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.bigint "dispute_id"
     t.integer "reversed_cents", null: false
     t.datetime "applied_at", null: false
+    t.bigint "covered_dispute_ids", array: true
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["dispute_id"], name: "index_promoter_commission_sale_effects_on_dispute_id", unique: true, where: "(dispute_id IS NOT NULL)"
@@ -5623,6 +5624,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
           RAISE EXCEPTION 'Commission guard: a new dispute reversal needs a non-null owning payment'
             USING ERRCODE = '23514';
         END IF;
+        -- Bind the dispute's owning payment to THIS order so a fulfilling
+        -- payment of another order can never pass `hafapass_sale_owner_payment`
+        -- for a dispute recorded against our order (defense in depth:
+        -- `Dispute#payment_id` is also readonly through the Rails model).
+        IF NOT EXISTS (SELECT 1 FROM payments p WHERE p.id = dis.payment_id AND p.order_id = NEW.order_id) THEN
+          RAISE EXCEPTION 'Commission guard: dispute %''s payment is not on this order', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
         IF NOT hafapass_sale_owner_payment(dis.payment_id) THEN
           RAISE EXCEPTION 'Commission guard: dispute %''s payment does not own this sale', NEW.dispute_id
             USING ERRCODE = '23514';
@@ -5686,7 +5695,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
           RAISE EXCEPTION 'Commission guard: a reversal credit needs its adjustment, authorizer and reason'
             USING ERRCODE = '23514';
         END IF;
-        SELECT * INTO adj FROM promoter_commission_adjustments WHERE id = NEW.commission_adjustment_id;
+        -- Lock the adjustment row so a concurrent direct-SQL kind-4 insert
+        -- against the same adjustment serializes on this row and both
+        -- inserts see the same `total_credit` baseline. The service writer
+        -- (`CommissionCreditAuthorization`) already holds the order lock and
+        -- created the adjustment in the same transaction, so FOR UPDATE on
+        -- this row is deadlock-free for the normal path. A raw-SQL writer
+        -- reaches the same lock.
+        SELECT * INTO adj FROM promoter_commission_adjustments
+          WHERE id = NEW.commission_adjustment_id FOR UPDATE;
         IF NOT FOUND OR adj.order_id <> NEW.order_id THEN
           RAISE EXCEPTION 'Commission guard: adjustment % does not belong to order %', NEW.commission_adjustment_id,
             NEW.order_id USING ERRCODE = '23514';
@@ -5734,6 +5751,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     DROP TRIGGER IF EXISTS promoter_commission_adjustments_append_only ON promoter_commission_adjustments;
     CREATE TRIGGER promoter_commission_adjustments_append_only BEFORE UPDATE OR DELETE ON promoter_commission_adjustments
       FOR EACH ROW EXECUTE FUNCTION hafapass_append_only();
+    -- Only the confirmed synthetic-data purge may TRUNCATE these tables; it
+    -- sets the same transaction-scoped `hafapass.audit_truncate` opt-in used
+    -- by audit_logs/never_fulfilled_captures.
+    DROP TRIGGER IF EXISTS promoter_commission_entries_no_truncate ON promoter_commission_entries;
+    CREATE TRIGGER promoter_commission_entries_no_truncate BEFORE TRUNCATE ON promoter_commission_entries
+      FOR EACH STATEMENT EXECUTE FUNCTION hafapass_append_only_truncate();
+    DROP TRIGGER IF EXISTS promoter_commission_sale_effects_no_truncate ON promoter_commission_sale_effects;
+    CREATE TRIGGER promoter_commission_sale_effects_no_truncate BEFORE TRUNCATE ON promoter_commission_sale_effects
+      FOR EACH STATEMENT EXECUTE FUNCTION hafapass_append_only_truncate();
+    DROP TRIGGER IF EXISTS promoter_commission_adjustments_no_truncate ON promoter_commission_adjustments;
+    CREATE TRIGGER promoter_commission_adjustments_no_truncate BEFORE TRUNCATE ON promoter_commission_adjustments
+      FOR EACH STATEMENT EXECUTE FUNCTION hafapass_append_only_truncate();
   SQL
 
 end

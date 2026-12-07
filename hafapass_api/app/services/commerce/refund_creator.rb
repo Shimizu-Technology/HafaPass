@@ -1094,11 +1094,18 @@ module Commerce
       # and writes one `commission:refund:<id>` ledger row with the exact
       # cumulative target. Duplicate, out-of-order and zero-delta receipts
       # produce no new ledger row. A target below net booked flags the excess
-      # on the finance-held exception without touching the ledger.
+      # on the finance-held exception without touching the ledger. A newly
+      # evaluated refund that drops live excess to zero closes any open
+      # `commission_over_reversed` exception so it stops gating event
+      # closeout and payouts.
       return unless refund.order.referral_attribution
 
       result = CommissionReversal.call(order: refund.order, source: refund)
-      Commerce::CommissionReversalException.record_excess!(refund.order, result, source: refund) if result.excess?
+      if result.applied? && result.excess?
+        Commerce::CommissionReversalException.record_excess!(refund.order, result, source: refund)
+      elsif result.applied?
+        Commerce::CommissionReversalException.resolve_if_excess_cleared!(refund.order, source: refund)
+      end
       result
     end
   end

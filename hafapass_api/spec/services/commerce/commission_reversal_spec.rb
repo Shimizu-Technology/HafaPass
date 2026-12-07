@@ -148,15 +148,19 @@ RSpec.describe Commerce::CommissionReversal do
   end
 
   describe "half-cent rounding boundary (B4)" do
+    # Pinned terms: 5% + 100¢ platform fee split 40/60 with buyer paying 40%.
+    # On a 100¢ ticket, funded line = [organizer 37, buyer fee 42, absorbed 63 capped
+    # to 37 -> net -> organizer_fee_cents is clamped per LineLedger.funded. After
+    # clamping, the funded components come out close to [37, 42, 63, 0]; the sum
+    # that drives Rational prorating is 142. An 18¢ dispute prorates to
+    # `18 * 37 / 142 = 666/142 = 4.690...¢` on organizer_proceeds. Single
+    # final round yields `target = 10% * 666/142 ~= 0.469¢ -> half_up -> 0`.
+    # Double rounding would floor to 5¢ then 10% -> 0.5¢ half_up -> 1¢.
     let(:event) { create(:event, :published, fee_policy: :split_fees, buyer_fee_percent: 40) }
     let(:ticket_type) { create(:ticket_type, event: event, price_cents: 100, quantity_available: 10) }
     let(:promoter) { create(:promoter, event: event, code: "Q", commission_bps: 1_000) }
 
-    it "rounds only the final target: 10-cent dispute on 46+54 split line targets 0 not 1" do
-      # Ticket price 100 cents, split fees. Organizer_proceeds ~ 46, buyer fee
-      # ~ 54. A 10-cent dispute proportionally lands 4.6 cents on
-      # organizer_proceeds. Single final round: 10% * 4.6 = 0.46 -> 0.
-      # Double round would be 5 -> 1 (wrong by 1 cent).
+    it "rounds only the final target: 18-cent dispute on 37+42+63 line targets 0 not 1" do
       pending_order = Commerce::OrderCreator.call(event: event,
         line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
         referral_code: promoter.code, buyer_email: "b@x", buyer_name: "B",
@@ -167,12 +171,39 @@ RSpec.describe Commerce::CommissionReversal do
       payment = pending_order.payments.create!(provider: "stripe", provider_environment: "live",
         provider_platform_account_id: "acct", provider_payment_id: "pi_boundary",
         idempotency_key: "p:boundary", amount_cents: 100, currency: "usd", status: :succeeded)
+      Order.where(id: pending_order.id).update_all(fulfilled_by_payment_id: payment.id)
       dispute = Dispute.create!(order: pending_order, payment: payment, provider: "stripe",
-        provider_dispute_id: "dp_boundary", amount_cents: 10, currency: "usd",
+        provider_dispute_id: "dp_boundary", amount_cents: 18, currency: "usd",
         status: :lost, opened_at: 1.day.ago, closed_at: Time.current)
       result = described_class.call(order: pending_order.reload, source: dispute)
+      expect(result.earned_cents).to be_positive
+      # Exact Rational base for a one-line order with (organizer=37, fee=42,
+      # tax=0, absorbed=63 clamped to 37; see LineLedger.funded). The sum of
+      # the four funded components is 142, and the dispute 18 prorates to
+      # 18*37/142 on organizer proceeds.
+      expect(result.eligible_base_rational).to eq(Rational(18 * 37, 142))
       expect(result.target_cents).to eq(0)
       expect(result.new_amount_cents).to eq(0)
+    end
+  end
+
+  describe "snapshot immunity to pre-capture rate edit" do
+    let(:event) { create(:event, :published, fee_policy: :buyer_pays, buyer_fee_percent: 100) }
+    let(:ticket_type) { create(:ticket_type, event: event, price_cents: 10_000, quantity_available: 10) }
+    let(:promoter) { create(:promoter, event: event, code: "PRE", commission_bps: 1_000) }
+
+    it "earns at the sale-time snapshot even when the promoter rate changes before capture/fulfillment" do
+      # Capture the attribution snapshot at 1000 bps via OrderCreator.
+      result = Commerce::OrderCreator.call(event: event,
+        line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
+        referral_code: promoter.code, buyer_email: "pre@x", buyer_name: "Pre",
+        payment_required: false)
+      new_order = result.order.reload
+      expect(new_order.referral_attribution.commission_bps_snapshot).to eq(1_000)
+      # Rate edit BEFORE first earning writes would otherwise stick if we
+      # didn't snapshot. Earned at the snapshot is 1,000¢, not 5,000¢.
+      promoter.update!(commission_bps: 5_000)
+      expect(new_order.reload.promoter_commission_entries.earned.sum(:amount_cents)).to eq(1_000)
     end
   end
 

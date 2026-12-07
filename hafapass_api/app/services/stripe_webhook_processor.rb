@@ -738,12 +738,31 @@ class StripeWebhookProcessor
     return if UnfulfilledCapture.isolated_payment?(dispute.payment_id)
 
     if Commerce::SaleEffectHold.owner?(dispute.payment_id)
+      # A redelivered loss webhook can arrive while this dispute's own
+      # sale-effects hold is still open (ownership_unproven -> owner_proven
+      # transition races the second delivery). Resolve the matching hold
+      # under the sale lock BEFORE appending the kind-3 reversal, so the v2
+      # guard's dispute-scoped hold check doesn't roll back the webhook.
+      resolve_own_sale_effects_hold!(dispute)
       Commerce::SaleEffectHold.cancel_disputed_tickets!(dispute.order, dispute)
       record_dispute_commission_reversal!(dispute)
     else
       Commerce::SaleEffectHold.hold!(dispute,
         reason: dispute.order.fulfilled_by_payment_id ? "not_fulfilling_payment" : "ownership_unproven")
     end
+  end
+
+  # Close the exact `never_fulfilled_sale_effects_held` hold whose source is
+  # this dispute. Keeps unrelated holds on the order intact (`release!`
+  # would try to resolve each in turn).
+  def resolve_own_sale_effects_hold!(dispute)
+    hold = ReconciliationException.open.where(order_id: dispute.order_id,
+      code: FinancialIntegrity::SALE_EFFECTS_HELD_CODE)
+      .where("details ->> 'source_type' = ?", "Dispute")
+      .where("details ->> 'source_id' = ?", dispute.id.to_s).first
+    return unless hold
+
+    hold.resolve_with_evidence!
   end
 
   # p1.14. On a lost dispute whose payment owns the sale, record the

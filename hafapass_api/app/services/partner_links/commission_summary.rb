@@ -34,9 +34,27 @@ module PartnerLinks
     module_function
 
     def call(attributions)
-      totals = ledger_totals(attributions)
-      apply_review_totals!(totals, attributions)
-      totals
+      with_consistent_snapshot do
+        totals = ledger_totals(attributions)
+        apply_review_totals!(totals, attributions)
+        totals
+      end
+    end
+
+    # Share one snapshot across `ledger_totals` and `apply_review_totals!`
+    # so a concurrent credit commit cannot straddle the two reads (e.g., the
+    # partner list and the CSV returning inconsistent `booked_cents` vs
+    # `open_review_cents`). Inside a caller's transaction we inherit its
+    # isolation (same contract as `ReportService#with_consistent_snapshot`).
+    def with_consistent_snapshot
+      if ActiveRecord::Base.connection.open_transactions.zero?
+        ActiveRecord::Base.transaction(isolation: :repeatable_read) do
+          ActiveRecord::Base.connection.execute("SET TRANSACTION READ ONLY")
+          yield
+        end
+      else
+        yield
+      end
     end
 
     def ledger_totals(attributions)

@@ -57,6 +57,13 @@ class ExpandCommissionEntriesAndAdjustmentJournals < ActiveRecord::Migration[8.1
       t.bigint :dispute_id
       t.integer :reversed_cents, null: false
       t.datetime :applied_at, null: false
+      # p1.14. A refund-source journal row records which eligible lost
+      # dispute IDs contributed to its booked deduction. Populated by
+      # `CommissionReversal` when a refund's unitemized pool includes
+      # dispute-loss amounts; empty otherwise (NULL is treated as "none").
+      # Lets finance approve a late-win credit on a dispute whose loss was
+      # collected under a refund ledger key (no kind-3 row exists yet).
+      t.bigint :covered_dispute_ids, array: true
       t.timestamps
     end
     add_index :promoter_commission_sale_effects, :order_id,

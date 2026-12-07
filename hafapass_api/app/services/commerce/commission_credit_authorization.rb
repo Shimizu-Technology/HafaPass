@@ -53,10 +53,17 @@ module Commerce
       Integer(value.to_s.strip, 10)
     end
 
+    # Matches the `request_key` retention classification (non-PII / opaque)
+    # in `config/data_retention.yml`. Reject anything that looks like an
+    # email, free-text or whitespace so personal data cannot be persisted
+    # in `PromoterCommissionAdjustment#request_key` or its audit metadata.
+    REQUEST_KEY_FORMAT = /\A[A-Za-z0-9:._-]{1,128}\z/
+
     def preflight!
       raise Invalid, "reason is required" if reason.empty? || reason.length > 500
       raise Invalid, "request key is required" if request_key.empty?
       raise Invalid, "request key is too long" if request_key.length > 128
+      raise Invalid, "request key must be an opaque token" unless REQUEST_KEY_FORMAT.match?(request_key)
     end
 
     def apply_under_lock!
@@ -194,37 +201,54 @@ module Commerce
     end
 
     def dispute_loss_booked?
-      PromoterCommissionSaleEffect.exists?(order_id: order.id, dispute_id: dispute.id) ||
+      direct = PromoterCommissionSaleEffect.exists?(order_id: order.id, dispute_id: dispute.id) ||
         PromoterCommissionEntry.exists?(order_id: order.id, kind: PromoterCommissionEntry.kinds[:dispute_reversal],
           dispute_id: dispute.id)
+      # Pre-p1.14 refunds absorbed the dispute loss into their `commission:refund:<id>`
+      # ledger row; the shared evaluator now also records those disputes in
+      # `covered_dispute_ids` on the refund's sale-effect journal row.
+      covered = PromoterCommissionSaleEffect.where(order_id: order.id)
+        .where.not(refund_id: nil)
+        .where("covered_dispute_ids && ARRAY[?]::bigint[]", [dispute.id]).exists?
+      direct || covered
     end
 
 
-    # Resolve or update the `commission_over_reversed` finance exception so
-    # the organizer report's `open_review_cents` reflects the current state.
-    # A live excess greater than zero keeps the exception open with updated
-    # details; a fully-credited over-reversal closes it.
+    # Reconcile the `commission_over_reversed` finance exception so the
+    # organizer report's `open_review_cents` reflects the current state.
+    # A partial late-win credit that leaves residual excess OPENS/UPDATES
+    # the exception with the remaining amount; a fully-credited over-
+    # reversal closes it; a scenario with zero live excess closes any
+    # existing one and does NOT create a new one.
     def resolve_over_reversal_exception!(adjustment, credit_cents)
+      current = CommissionReversal.evaluate(order: order)
       issue = ReconciliationException.where(order_id: order.id,
         code: CommissionReversalException::CODE,
         status: ReconciliationException.statuses[:open]).first
-      return unless issue
 
-      current = CommissionReversal.evaluate(order: order)
       if current.excess_cents.positive?
-        issue.update!(details: issue.details.merge(
-          "excess_cents" => current.excess_cents,
-          "target_cents" => current.target_cents,
-          "net_booked_cents" => current.net_booked_cents,
-          "last_credit_adjustment_id" => adjustment.id,
-          "last_credit_cents" => credit_cents
-        ))
-      else
-        issue.update!(details: issue.details.merge(
-          "excess_cents" => 0,
-          "resolved_by_adjustment_id" => adjustment.id,
-          "credit_cents" => credit_cents
-        ))
+        issue ||= ReconciliationException.create!(order: order,
+          code: CommissionReversalException::CODE,
+          actual_amount_cents: current.excess_cents, actual_currency: order.currency,
+          details: { promoter_id: attribution.promoter_id,
+            referral_attribution_id: attribution.id,
+            source_type: dispute ? "Dispute" : "Adjustment",
+            source_id: dispute&.id || adjustment.id })
+        issue.update!(actual_amount_cents: current.excess_cents,
+          details: issue.details.merge(
+            "excess_cents" => current.excess_cents,
+            "target_cents" => current.target_cents,
+            "net_booked_cents" => current.net_booked_cents,
+            "last_credit_adjustment_id" => adjustment.id,
+            "last_credit_cents" => credit_cents
+          ))
+      elsif issue
+        issue.update!(actual_amount_cents: 0,
+          details: issue.details.merge(
+            "excess_cents" => 0,
+            "resolved_by_adjustment_id" => adjustment.id,
+            "credit_cents" => credit_cents
+          ))
         issue.resolve!
       end
     end
