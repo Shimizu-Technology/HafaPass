@@ -99,13 +99,14 @@ module RosterImports
               MailPacer.job_pending?(delivery.id)
             # A 429 cooldown can push the pending slot past the provider
             # deadline; the worker would then refuse the replay.
-            if expires_at && delivery.paced_slot_at >= expires_at
+            effective_slot = [delivery.paced_slot_at, EmailRateSlot.peek_backoff_until].compact.max
+            if expires_at && effective_slot >= expires_at
               raise Error.new(
                 "The pending replay slot falls outside the provider replay window; reconcile the attempt instead.",
                 code: "replay_window_expired"
               )
             end
-            pending_slot = delivery.paced_slot_at
+            pending_slot = effective_slot
             next
           end
 
@@ -366,7 +367,7 @@ module RosterImports
           if old_delivery.active_send_lease?(now)
             raise Error.new("Previous delivery is currently in flight.", code: "delivery_in_flight", status: :conflict)
           end
-          if sibling_deliveries.any? { |d| d.active_send_lease?(now) }
+          if sibling_deliveries.any? { |d| !CredentialExposure.holder_notice?(d) && d.active_send_lease?(now) }
             raise Error.new(
               "Another credential email for this order is in flight; wait for its send lease to settle.",
               code: "delivery_in_flight",

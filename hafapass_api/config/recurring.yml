@@ -29,6 +29,9 @@ default: &default
   waiver_reminders:
     class: SendWaiverRemindersJob
     schedule: every hour
+  ticket_reminders:
+    class: SendTicketRemindersJob
+    schedule: every hour
   marketplace_retention:
     class: PurgeMarketplaceAnalyticsJob
     schedule: every day at 00:00 UTC

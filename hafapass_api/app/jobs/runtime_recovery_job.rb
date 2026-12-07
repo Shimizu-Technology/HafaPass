@@ -32,9 +32,10 @@ class RuntimeRecoveryJob < ApplicationJob
         .where(superseded_at: nil)
         .where.not(template: "guest_privacy_challenge")
         .not_content_replay_blocked
+        .not_content_finalized
+        .where(content_purged_at: nil)
         .where("attempts < 5 AND (send_lease_expires_at IS NULL OR send_lease_expires_at <= ?)", now)
-        .where("NOT ((provider_outcome_unknown OR (provider = 'resend' AND provider_attempted_at IS NULL AND attempts > 0)) " \
-          "AND COALESCE(provider_attempted_at, created_at) <= ?)", now - MessageDelivery::PROVIDER_REPLAY_WINDOW)
+        .without_expired_provider_replay(now)
         .where(no_pending_job_sql("MessageDeliveryJob", "jsonb_build_array(message_deliveries.id)"))
     end
 
@@ -131,6 +132,7 @@ class RuntimeRecoveryJob < ApplicationJob
     # The release switch OFF halts bulk roster recovery, including executions a
     # dead worker interrupted; standard deliveries keep retrying.
     interrupted = interrupted.where.not(interrupted_bulk_roster_delivery_sql) unless RosterImports::Config.mail_release_enabled?
+    interrupted = interrupted.where.not(interrupted_ticket_reminder_delivery_sql) unless TicketReminders::Eligibility.enabled?
     interrupted.limit(BATCH_SIZE).each(&:retry)
     recover_event_notice_dispatches
     recover_cancellation_refund_runs
@@ -357,12 +359,7 @@ class RuntimeRecoveryJob < ApplicationJob
       .where("message_deliveries.provider_id IS NULL OR message_deliveries.provider_id = ''")
       .where(content_replay_blocked_at: nil, content_replay_block_reason: nil)
       .where("message_deliveries.attempts < 5")
-      .where(
-        "NOT ((message_deliveries.provider_outcome_unknown OR " \
-        "(message_deliveries.provider = 'resend' AND message_deliveries.provider_attempted_at IS NULL AND message_deliveries.attempts > 0)) " \
-        "AND COALESCE(message_deliveries.provider_attempted_at, message_deliveries.created_at) <= ?)",
-        now - MessageDelivery::PROVIDER_REPLAY_WINDOW
-      )
+      .without_expired_provider_replay(now)
 
     scope = active_lease.or(eligible_base.where(status: :queued))
     failed_deliveries = pending_failed_confirmation_deliveries_scope(eligible_base, now: now)
@@ -547,10 +544,16 @@ class RuntimeRecoveryJob < ApplicationJob
   def recover_message_deliveries
     # Recover priority (standard lane) deliveries first so bulk roster backlogs
     # or expired bulk rows can never starve paid checkout receipts or refunds.
-    recover_delivery_lane(
-      self.class.recoverable_deliveries.where.not(delivery_lane: "bulk_transactional"),
-      paced: false
-    )
+    standard_scope = self.class.recoverable_deliveries.where.not(delivery_lane: "bulk_transactional")
+    standard_scope = standard_scope.where.not(template: TicketReminders::Eligibility::TEMPLATE) unless TicketReminders::Eligibility.enabled?
+    unless RosterImports::Config.mail_release_enabled?
+      roster_order_ids = Order.where(source: Order::ROSTER_SOURCES).select(:id)
+      standard_scope = standard_scope.where.not(
+        template: TicketReminders::Eligibility::TEMPLATE,
+        order_id: roster_order_ids
+      )
+    end
+    recover_delivery_lane(standard_scope, paced: false)
     return unless RosterImports::Config.mail_release_enabled?
 
     recover_delivery_lane(
@@ -571,7 +574,8 @@ class RuntimeRecoveryJob < ApplicationJob
       batches += 1
       batch.each do |delivery|
         cursor = delivery.id
-        next if delivery.content_replay_blocked? || delivery.provider_replay_expired? || delivery.superseded?
+        next if delivery.content_replay_blocked? || delivery.content_finalized? || delivery.content_purged? ||
+          delivery.provider_replay_expired? || delivery.superseded?
 
         if RosterImports::MailReleaser.delivery_ineligibility_reason(delivery).present?
           cancel_ineligible_roster_delivery!(delivery)
@@ -597,20 +601,39 @@ class RuntimeRecoveryJob < ApplicationJob
       current_reason = RosterImports::MailReleaser.delivery_ineligibility_reason(delivery)
       next unless current_reason.present?
 
-      delivery.update!(
-        status: :cancelled,
-        last_error: current_reason,
-        send_lease_token: nil,
-        send_lease_expires_at: nil
+      now = Time.current
+      delivery.update_with_finalization!(
+        {
+          status: :cancelled,
+          last_error: current_reason,
+          send_lease_token: nil,
+          send_lease_expires_at: nil
+        },
+        now: now
       )
     end
   end
 
   def interrupted_bulk_roster_delivery_sql
+    roster_sources = Order::ROSTER_SOURCES.map { |src| ActiveRecord::Base.connection.quote(src) }.join(", ")
     <<~SQL.squish
       solid_queue_jobs.class_name = 'MessageDeliveryJob' AND EXISTS (
         SELECT 1 FROM message_deliveries
-        WHERE message_deliveries.delivery_lane = 'bulk_transactional'
+        LEFT JOIN orders ON orders.id = message_deliveries.order_id
+        WHERE (
+          message_deliveries.delivery_lane = 'bulk_transactional'
+          OR (message_deliveries.template = '#{TicketReminders::Eligibility::TEMPLATE}' AND orders.source IN (#{roster_sources}))
+        )
+          AND message_deliveries.id::text = solid_queue_jobs.arguments::jsonb -> 'arguments' ->> 0
+      )
+    SQL
+  end
+
+  def interrupted_ticket_reminder_delivery_sql
+    <<~SQL.squish
+      solid_queue_jobs.class_name = 'MessageDeliveryJob' AND EXISTS (
+        SELECT 1 FROM message_deliveries
+        WHERE message_deliveries.template = '#{TicketReminders::Eligibility::TEMPLATE}'
           AND message_deliveries.id::text = solid_queue_jobs.arguments::jsonb -> 'arguments' ->> 0
       )
     SQL
