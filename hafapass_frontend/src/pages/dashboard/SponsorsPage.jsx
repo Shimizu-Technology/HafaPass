@@ -355,6 +355,41 @@ function StockLine({ line, packageData, busy, mutate, unresolvedComps, onUnresol
   </section>
 }
 
+function ClaimLinkPanel({ item, busy, mutate }) {
+  const [url, setUrl] = useState(null)
+
+  if (!item.public_claims_enabled) return null
+
+  const path = `${PACKAGES}/${item.id}`
+
+  const createLink = () => mutate('post', `${path}/claim_link`, undefined, response => setUrl(response.data.claim_url))
+  const rotateLink = () => mutate('post', `${path}/claim_link/rotate`, undefined, response => setUrl(response.data.claim_url))
+  const revokeLink = () => { setUrl(null); mutate('delete', `${path}/claim_link`) }
+  const revealLink = () => mutate('get', `${path}/claim_link`, undefined, response => setUrl(response.data.claim_url))
+  const copyUrl = () => { if (url) navigator.clipboard?.writeText(url) }
+
+  return <section className="card space-y-3 p-4 sm:p-5" aria-label="Public claim link">
+    <h3 className="text-sm font-semibold">Public claim link</h3>
+    {item.claim_link_active ? <>
+      <p className="text-sm text-neutral-600">An active claim link exists. Share it so recipients can claim their tickets.</p>
+      {url && <div className="flex items-center gap-2">
+        <input readOnly value={url} className="input min-w-0 flex-1 text-xs" />
+        <button type="button" className="btn-secondary" disabled={busy} onClick={copyUrl}>Copy</button>
+      </div>}
+      <div className="flex flex-wrap gap-2">
+        {!url && <button type="button" className="btn-secondary" disabled={busy} onClick={revealLink}>Reveal link</button>}
+        <button type="button" className="btn-secondary" disabled={busy} onClick={rotateLink}>Rotate link</button>
+        <button type="button" className="btn-secondary text-red-700" disabled={busy} onClick={revokeLink}>Revoke link</button>
+      </div>
+    </> : <>
+      <p className="text-sm text-neutral-600">No active claim link. Create one so recipients can claim tickets from this package.</p>
+      {item.state === 'open' && !item.cutoff && <button type="button" className="btn-primary" disabled={busy}
+        onClick={createLink}>Create claim link</button>}
+      {(item.state !== 'open' || item.cutoff) && <p className="text-xs text-neutral-500">Open the package with a future deadline to create a claim link.</p>}
+    </>}
+  </section>
+}
+
 function PackageDetails({ item, dashboard, busy, mutate, unresolvedComps, onUnresolvedComps }) {
   const path = `${PACKAGES}/${item.id}`
   const sponsor = dashboard.sponsors.find(sponsor => sponsor.id === item.sponsor_id)
@@ -401,6 +436,7 @@ function PackageDetails({ item, dashboard, busy, mutate, unresolvedComps, onUnre
         <p className="text-sm text-neutral-600">Create a sponsor hold under the selling event’s ticket types, then link it here.</p>}
       {!item.cutoff && !item.linking_enabled && <p className="text-sm text-neutral-600">New sponsor hold linking is currently unavailable.</p>}
     </section>
+    <ClaimLinkPanel item={item} busy={busy} mutate={mutate} />
     {item.lines.map(line => <StockLine key={line.id} line={line} packageData={item} busy={busy} mutate={mutate}
       unresolvedComps={unresolvedComps} onUnresolvedComps={onUnresolvedComps} />)}
   </div>

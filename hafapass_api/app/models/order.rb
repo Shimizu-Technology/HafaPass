@@ -4,7 +4,7 @@ class Order < ApplicationRecord
   AGE_ACKNOWLEDGEMENT_STATUSES = %w[acknowledged not_collected exempt].freeze
   ROSTER_SOURCES = %w[roster_import roster_manual].freeze
   # Reports show both in the one "Comp / guest list" channel, keyed guest_list.
-  COMP_SOURCES = %w[guest_list sponsor_comp].freeze
+  COMP_SOURCES = %w[guest_list sponsor_comp sponsor_claim].freeze
 
   def online_door_card?
     ONLINE_DOOR_CARD_METHODS.include?(payment_method)
@@ -91,6 +91,7 @@ class Order < ApplicationRecord
   has_one :seat_hold_session, dependent: :restrict_with_error
   has_many :unfulfilled_captures, dependent: :restrict_with_error
   has_one :roster_participant_ticket, dependent: :restrict_with_error
+  belongs_to :sponsor_claim, optional: true
   # Set once by the completion transaction; the database rejects another
   # order's payment, a classified payment and any later change.
   belongs_to :fulfilled_by_payment, class_name: "Payment", optional: true

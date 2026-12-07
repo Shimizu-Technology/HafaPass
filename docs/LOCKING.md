@@ -172,6 +172,23 @@ increment or free-cancellation release occurs. Sold/capacity and hold
 returns the stored replacement; a different payload conflicts. The correction
 is allowed even after cutoff.
 
+Public claim issuance (`Sponsors::ClaimService`, `POST /api/v1/sponsor_claims`)
+finds or inserts the `SponsorClaim` attempt by its unique package/key digest in
+a short committed transaction. It then locks the claim row first, before the
+package prefix: claim → organization (`FOR KEY SHARE`) → selling and pass events
+in ascending ID order (`FOR NO KEY UPDATE`) → ticket types → package allocations
+(`FOR NO KEY UPDATE`) → sponsor package (`FOR NO KEY UPDATE`) → claim link →
+every pricing tier of the issued types in ID order (`FOR SHARE`). It rechecks
+the link credential, generation, expiry, package state, deadline and policy
+under those locks. A same-key/same-payload replay returns the prior blind
+receipt without re-evaluating stock. `Commerce::OrderCreator` runs inside this
+prefix through the trusted `Sponsors::CompContext` with `source: "sponsor_claim"`
+and acquires none of these rows again. Delivery jobs enqueue after the atomic
+commit. A failure on any recipient rolls back every order, ticket, allocation
+draw and outbox from that attempt. The claim lease expires and allows retry by
+another worker after `LEASE_DURATION` (2 minutes). Claims are not exempt from
+age acknowledgement when enforcement is active.
+
 New linking requires `HAFAPASS_SPONSOR_PACKAGE_LINKING_ENABLED=true`. Enable
 it only after every serving API and scheduled worker, including the rollback
 build, supports the linked guards and package-aware release and redemption.
@@ -208,6 +225,7 @@ reminder for an older deadline.
 | Offline box office cash pack issue, sync and shift close | Actor and organization (`FOR NO KEY UPDATE`) → event (`FOR UPDATE`) → ticket types → named allocations, each sorted by ID. The event serializes pack journal state. Sync completes a newly created order using fresh holds, then admits its new tickets under the same prefix. Two-connection coverage in `offline_cash_concurrency_spec.rb`. |
 | Sponsor named comp issuance (`Sponsors::CompIssuer`) | Checkout attempt (claimed before any domain lock, then locked first) → organization (`FOR KEY SHARE`) → selling and included pass events in ascending ID order (`FOR NO KEY UPDATE`) → ticket types → package allocations (`FOR NO KEY UPDATE`) → sponsor package (`FOR NO KEY UPDATE`) → all pricing tiers of the issued types in ID order (`FOR SHARE`), then the active tier is read from those rows. `Commerce::OrderCreator` runs inside this prefix through the trusted `Sponsors::CompContext` and acquires none of these rows again; completion stays under the same locks. |
 | Sponsor comp correction (`Sponsors::CorrectComp`) | Checkout attempt → organization (`FOR NO KEY UPDATE`) → selling and all pass-night events by ID (`FOR NO KEY UPDATE`, from both `ticket.pass_night_event_ids` and `ticket_type.included_events`) → original order → root ticket and all admission children by ID → ticket type → allocation (`FOR NO KEY UPDATE`) → sponsor package (`FOR NO KEY UPDATE`) → pricing tiers (`FOR SHARE`). Cancels original tree, creates replacement through `CompContext`, bumps `corrected_quantity`. No allocation availability or stock-counter changes. Guest access is revoked only when no unaffected tickets remain on the original order. |
+| Sponsor public claim issuance (`Sponsors::ClaimService`) | Sponsor claim row (found or inserted, then locked first) → organization (`FOR KEY SHARE`) → selling and included pass events in ascending ID order (`FOR NO KEY UPDATE`) → ticket types → package allocations (`FOR NO KEY UPDATE`) → sponsor package (`FOR NO KEY UPDATE`) → sponsor claim link → all pricing tiers of the issued types in ID order (`FOR SHARE`). `Commerce::OrderCreator` runs inside this prefix through the trusted `Sponsors::CompContext` with `source: "sponsor_claim"` and acquires none of these rows again. Orders are stamped with `sponsor_claim_id` and `sponsor_claim_recipient_ordinal` after creation. |
 | Box office Clover | Checkout attempt → organization → sorted events → inventory. The attempt attaches to the order in the reservation transaction. The terminal processor takes order → payment → card-present attempt to claim the submission, and calls Clover outside locks. It takes the lifecycle event context before those rows when recording the outcome. An unknown outcome can extend a current reservation while holding the event lock. |
 | Box office Stripe Checkout | Checkout attempt → organization (`FOR NO KEY UPDATE`, rechecks staff permission) → event and pass nights in ascending ID order → ticket types and tiers. Claiming the setup lease takes order → payment and rechecks that the order is still pending within its hold. Stripe create, lookup and expiry calls run outside locks. Recording a discovered Session takes order → payment. The setup response also verifies its lease and respects closure evidence already recorded on the payment. A signed completion takes event context → order → payment and reuses the normal lifecycle for the remaining locks. Staff cancellation with a known Session confirms its closure before taking the lifecycle locks, then verifies its ID again. Local release enqueues Session expiry for attempted setup even if the Session ID is missing. A late setup response can also enqueue expiry after commit. Local release without verified Stripe closure leaves payment recovery unresolved. A signed late capture takes the same completion locks and rechecks door, tier, event and pass-night capacity before reusing naturally expired general-admission holds. |
 | Completion, cancellation, failure, or expiry without a claimed offer | Event → order → payment and holds → ticket types, tiers, seat session, and catalog items (ascending ID) when needed → code row when completion finalizes a redemption (release only updates the redemption under the order lock). |

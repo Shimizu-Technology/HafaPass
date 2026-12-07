@@ -461,7 +461,11 @@ entries are described above and defined in the registry's audience variants.
 | `sponsor.created` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | `event_title` | Created a sponsor. |
 | `sponsor.deleted` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | `event_title` | Deleted a sponsor. |
 | `sponsor.updated` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | `event_title` | Updated a sponsor. |
+| `sponsor_package.claim_issued` | yes | tickets | system | yes | no | — | `issued_order_count`, `recipient_count`, `claim_id`, `allocation_ids` | Issued tickets via a public sponsor claim link. |
 | `sponsor_package.comp_corrected` | yes | tickets | O/M | yes | no | — | `old_ticket_id`, `old_order_id`, `replacement_order_id`, `replacement_ticket_id`, `allocation_id` | Corrected a named sponsor comp. |
+| `sponsor_claim_link.created` | yes | tickets | O/M | yes | no | — | — | Created a sponsor claim link. |
+| `sponsor_claim_link.rotated` | yes | tickets | O/M | yes | no | — | `previous_link_id` | Rotated a sponsor claim link. |
+| `sponsor_claim_link.revoked` | yes | tickets | O/M | yes | no | — | — | Revoked a sponsor claim link. |
 | `sponsor_package.comps_issued` | yes | tickets | O/M | yes | no | — | `event_title`, `issued_order_count`, `issued_ticket_count`, `order_ids`, `allocation_ids` | Issued named sponsor comps. |
 | `sponsor_package.created` | yes | tickets | O/M | yes | no | `sponsor_id`, `organization_id`, `event_id`, `event_series_id`, `state`, `claim_deadline_at`, `per_claim_cap`, `closed_at` | `event_title` | Created a sponsor package. |
 | `sponsor_package.deadline_reminder_queued` | yes | tickets | O/M | yes | no | `claim_deadline_at` | `message_delivery_id`, `event_id`, `event_title` | Queued a sponsor deadline reminder. |

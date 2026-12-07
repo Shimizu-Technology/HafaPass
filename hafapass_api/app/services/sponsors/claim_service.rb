@@ -1,0 +1,463 @@
+# frozen_string_literal: true
+
+module Sponsors
+  class ClaimService
+    MAX_RECIPIENTS = 25
+    MAX_LINES_PER_RECIPIENT = 20
+    MAX_TICKETS_PER_LINE = 10
+    MAX_KEY_BYTES = 255
+    CONTROL_CHARACTERS = /[[:cntrl:]]/
+    SPONSOR_CLAIM_SOURCE = "sponsor_claim"
+
+    LookupResult = Data.define(:package, :lines, :deadline, :caps, :age_requirements, :waiver_requirements)
+    ClaimResult = Data.define(:blind_receipt, :replayed)
+
+    class ClaimConflict < StandardError; end
+    class ClaimInProgress < StandardError; end
+
+    class << self
+      def lookup(raw_token)
+        link = SponsorClaimLink.find_by_token(raw_token)
+        raise PackageManager::Invalid, "This claim link is not valid." unless link
+        raise PackageManager::Invalid, "This claim link has expired." if link.expired?
+        raise PackageManager::Invalid, "This claim link has been revoked." unless link.active?
+
+        package = link.sponsor_package
+        raise PackageManager::Invalid, "This package is not accepting claims." unless package.open?
+        raise PackageManager::Invalid, "The claim deadline has passed." if package.cutoff?
+
+        unless policy_enabled?(package.organization_id)
+          raise PackageManager::Invalid, "Public claims are not available for this organization."
+        end
+
+        build_lookup_result(package)
+      end
+
+      def claim(raw_token:, idempotency_key:, recipients:, lines:, age_acknowledgement: nil)
+        new(raw_token: raw_token, idempotency_key: idempotency_key,
+          recipients: recipients, lines: lines, age_acknowledgement: age_acknowledgement).call
+      end
+
+      def policy_enabled?(organization_id)
+        return false unless LaunchCapabilities.enabled?(:sponsor_public_claims, organization_id: organization_id)
+        return false if (Rails.env.production? || Rails.env.staging?) && !EncryptionConfiguration.encrypted_delivery_writes_enabled?
+
+        true
+      end
+
+      def delivery_eligible?(order)
+        return false unless order.source == SPONSOR_CLAIM_SOURCE
+        return false unless order.sponsor_claim_id
+
+        claim = SponsorClaim.find_by(id: order.sponsor_claim_id)
+        return false unless claim
+
+        link = claim.sponsor_claim_link
+        return false unless link&.active?
+
+        package = claim.sponsor_package
+        return false unless policy_enabled?(package.organization_id)
+
+        true
+      end
+
+      private
+
+      def build_lookup_result(package)
+        lines_data = package.lines.includes(inventory_allocation: :ticket_type).map do |line|
+          allocation = line.inventory_allocation
+          tt = allocation.ticket_type
+          at = Time.current
+          available = allocation.remaining_quantity(at: at)
+          next nil if available <= 0
+
+          { allocation_id: allocation.id, ticket_type_id: tt.id, ticket_type_name: tt.name,
+            event_id: tt.event_id, quantity_available: available, per_type_cap: line.per_type_cap }
+        end.compact
+
+        age_reqs = resolve_age_requirements(package)
+        waiver_reqs = resolve_waiver_requirements(package)
+
+        LookupResult.new(
+          package: { id: package.id, name: package.name, sponsor_name: package.sponsor.name },
+          lines: lines_data,
+          deadline: package.claim_deadline_at.iso8601,
+          caps: { per_claim: package.per_claim_cap },
+          age_requirements: age_reqs,
+          waiver_requirements: waiver_reqs
+        )
+      end
+
+      def resolve_age_requirements(package)
+        type_ids = package.lines.pluck(:ticket_type_id)
+        types = TicketType.where(id: type_ids).includes(:event, :included_events).to_a
+        types.flat_map do |ticket_type|
+          event = ticket_type.event
+          AgeRestrictions::Resolver.resolve_scope(event: event, ticket_types: [ticket_type])
+        end.uniq { |entry| [entry["selling_ticket_type_id"], entry["admission_event_id"]] }
+      end
+
+      def resolve_waiver_requirements(package)
+        event_ids = package.selling_events.pluck(:id)
+        EventWaiver.where(event_id: event_ids, required: true).map do |waiver|
+          { event_id: waiver.event_id, waiver_id: waiver.id, title: waiver.title }
+        end
+      end
+    end
+
+    def initialize(raw_token:, idempotency_key:, recipients:, lines:, age_acknowledgement: nil)
+      @raw_token = raw_token
+      @idempotency_key = idempotency_key.to_s
+      @recipients_input = recipients
+      @lines_input = lines
+      @age_acknowledgement = normalize_age_acknowledgement(age_acknowledgement)
+    end
+
+    def call
+      validate_inputs!
+
+      link = SponsorClaimLink.find_by_token(@raw_token)
+      raise PackageManager::Invalid, "This claim link is not valid." unless link
+
+      package = link.sponsor_package
+      entries = normalized_recipients
+      line_requests = normalized_lines
+
+      key_digest = claim_key_digest(package)
+      request_digest = compute_request_digest(package, entries, line_requests)
+
+      claim = find_or_create_claim!(package, link, key_digest, request_digest)
+
+      if claim.status_completed?
+        replay_under_lock!(claim, package, link)
+        return ClaimResult.new(blind_receipt: claim.blind_receipt, replayed: true)
+      end
+
+      SiteSetting.instance
+      issue!(claim, package, link, entries, line_requests, key_digest, request_digest)
+    rescue PackageManager::Invalid, PackageManager::Forbidden, Commerce::OrderCreator::CheckoutError
+      release_or_reject_lease(claim, reject: false)
+      raise
+    rescue ClaimConflict, ClaimInProgress
+      raise
+    rescue StandardError
+      release_or_reject_lease(claim, reject: false)
+      raise
+    end
+
+    private
+
+    def normalize_age_acknowledgement(input)
+      return nil unless input.is_a?(Hash)
+
+      confirmed = input["confirmed"] || input[:confirmed]
+      scope = input["scope"] || input[:scope]
+      return nil unless confirmed && scope.is_a?(Array)
+
+      { "confirmed" => confirmed, "scope" => scope.map { |s| s.is_a?(Hash) ? s.transform_keys(&:to_s) : s } }
+    end
+
+    def validate_inputs!
+      raise PackageManager::Invalid, "A claim key is required." if @idempotency_key.blank?
+      raise PackageManager::Invalid, "The claim key is too long." if @idempotency_key.bytesize > MAX_KEY_BYTES
+    end
+
+    def claim_key_digest(package)
+      OpenSSL::HMAC.hexdigest("SHA256", claim_secret,
+        "sponsor-claim-attempt/#{package.id}/#{@idempotency_key}")
+    end
+
+    def order_key_digest(key_digest, ordinal, event_id)
+      OpenSSL::HMAC.hexdigest("SHA256", claim_secret,
+        "sponsor-claim-order/#{key_digest}/#{ordinal}/#{event_id}")
+    end
+
+    def claim_secret
+      @claim_secret ||= Rails.application.key_generator.generate_key("sponsor-claim-issuance", 32)
+    end
+
+    def compute_request_digest(package, entries, line_requests)
+      Digest::SHA256.hexdigest(
+        JSON.generate(CheckoutAttempt.send(:canonical,
+          { package_id: package.id, recipients: entries, lines: line_requests,
+            age: @age_acknowledgement&.slice("confirmed", "scope") }))
+      )
+    end
+
+    def find_or_create_claim!(package, link, key_digest, request_digest)
+      owner_digest = Digest::SHA256.hexdigest(SecureRandom.hex(32))
+
+      claim = begin
+        SponsorClaim.find_or_create_by!(sponsor_package_id: package.id, claim_key_digest: key_digest) do |record|
+          record.assign_attributes(
+            sponsor_claim_link: link, request_digest: request_digest,
+            lease_owner_digest: owner_digest, lease_expires_at: SponsorClaim::LEASE_DURATION.from_now
+          )
+        end
+      rescue ActiveRecord::RecordNotUnique
+        SponsorClaim.find_by!(sponsor_package_id: package.id, claim_key_digest: key_digest)
+      end
+
+      unless claim.request_digest == request_digest
+        raise ClaimConflict, "This claim key was used with different details. Use a new key."
+      end
+
+      return claim if claim.status_completed?
+
+      claim.with_lock do
+        return claim if claim.status_completed?
+
+        if claim.status_rejected?
+          raise PackageManager::Invalid, "This claim was rejected; review the details and try again."
+        end
+
+        unless claim.acquire_lease!(owner_digest)
+          raise ClaimInProgress, "This claim is being processed. Please wait and retry."
+        end
+      end
+
+      @lease_owner_digest = owner_digest
+      claim
+    end
+
+    def replay_under_lock!(claim, package, link)
+      Passes::Locking.with_lock_retry do
+        SponsorPackage.transaction do
+          claim.lock!
+          package.organization.lock!("FOR KEY SHARE")
+          package.lock!("FOR KEY SHARE")
+          link.reload.lock!
+
+          unless claim.sponsor_claim_link_id == link.id
+            raise PackageManager::Invalid, "This claim link has been rotated. Use the new link."
+          end
+
+          recheck_credential!(link, package)
+        end
+      end
+    end
+
+    def recheck_credential!(link, package)
+      raise PackageManager::Invalid, "This claim link has expired." if link.expired?
+      raise PackageManager::Invalid, "This claim link has been revoked." unless link.active?
+      raise PackageManager::Invalid, "This package is not accepting claims." unless package.open?
+      raise PackageManager::Invalid, "The claim deadline has passed." if package.cutoff?
+
+      unless self.class.policy_enabled?(package.organization_id)
+        raise PackageManager::Invalid, "Public claims are not available for this organization."
+      end
+    end
+
+    def issue!(claim, package, link, entries, line_requests, key_digest, request_digest)
+      requested = Hash.new(0)
+      entries.each do |entry|
+        entry[:lines].each { |allocation_id, quantity| requested[allocation_id] += quantity }
+      end
+
+      orders = []
+      manager = PackageManager.new(package)
+
+      lock_claim_issuance!(manager, claim, package, link, requested.keys.sort) do |events, types, holds|
+        at = Time.current
+
+        holds.each_value do |hold|
+          if requested.fetch(hold.id) > hold.remaining_quantity(at: at)
+            raise PackageManager::Invalid, "There are not enough tickets available in #{hold.name}."
+          end
+        end
+
+        check_package_caps!(package, entries, holds, types)
+        allocations_by_type_id = holds.values.index_by(&:ticket_type_id)
+        tiers_by_type_id = lock_active_tiers!(allocations_by_type_id.keys.map { |id| types.fetch(id) }, at: at)
+
+        entries.each_with_index do |entry, _idx|
+          entry[:lines]
+            .group_by { |allocation_id, _qty| types.fetch(holds.fetch(allocation_id).ticket_type_id).event_id }
+            .sort.each do |event_id, event_lines|
+              context = CompContext.build(
+                package: package, events_by_id: events, ticket_types_by_id: types,
+                allocations_by_type_id: allocations_by_type_id, tiers_by_type_id: tiers_by_type_id,
+                order_key_digest: order_key_digest(key_digest, entry[:ordinal], event_id),
+                request_digest: request_digest
+              )
+
+              order = Commerce::OrderCreator.call(
+                event: events.fetch(event_id),
+                line_items: event_lines.map { |alloc_id, qty|
+                  { ticket_type_id: holds.fetch(alloc_id).ticket_type_id, quantity: qty }
+                },
+                buyer_email: entry[:email], buyer_name: entry[:name], buyer_phone: entry[:phone],
+                payment_required: false, service_fee: false, complimentary: true,
+                source: SPONSOR_CLAIM_SOURCE, sponsor_comp_context: context,
+                age_acknowledgement: @age_acknowledgement
+              ).order
+
+              order.update_columns(sponsor_claim_id: claim.id,
+                sponsor_claim_recipient_ordinal: entry[:ordinal] + 1)
+              orders << order
+            end
+        end
+
+        receipt = build_blind_receipt(entries, orders)
+        claim.complete!(receipt: receipt, count: entries.size)
+
+        AuditLogger.record!(action: "sponsor_package.claim_issued", auditable: package,
+          organization: package.organization, deduplication_key: "sponsor-claim/#{claim.id}",
+          metadata: { issued_order_count: orders.size, recipient_count: entries.size,
+            claim_id: claim.id, allocation_ids: requested.keys.sort })
+      end
+
+      ClaimResult.new(blind_receipt: claim.blind_receipt, replayed: false)
+    end
+
+    def lock_claim_issuance!(manager, claim, package, link, allocation_ids)
+      Passes::Locking.with_lock_retry do
+        SponsorPackage.transaction do
+          claim.lock!
+          raise PackageManager::Invalid, "Claim lease expired." unless claim.owns_lease?(@lease_owner_digest)
+
+          package.organization.lock!("FOR KEY SHARE")
+          events, types, holds = manager.lock_context_for_claim!(allocation_ids)
+
+          link.reload.lock!
+          package.reload
+          recheck_credential!(link, package)
+
+          yield events, types, holds
+        end
+      end
+    end
+
+    def check_package_caps!(package, entries, holds, types)
+      if package.per_claim_cap
+        total_tickets = entries.sum { |e| e[:lines].sum(&:last) }
+        if total_tickets > package.per_claim_cap
+          raise PackageManager::Invalid, "This claim exceeds the per-claim cap of #{package.per_claim_cap} tickets."
+        end
+      end
+
+      entries.each do |entry|
+        entry[:lines].each do |allocation_id, quantity|
+          line = package.lines.find_by(inventory_allocation_id: allocation_id)
+          next unless line&.per_type_cap
+
+          if quantity > line.per_type_cap
+            raise PackageManager::Invalid,
+              "Recipient #{entry[:ordinal] + 1} exceeds the per-type cap of #{line.per_type_cap} for #{types.fetch(holds.fetch(allocation_id).ticket_type_id).name}."
+          end
+        end
+      end
+    end
+
+    def lock_active_tiers!(ticket_types, at:)
+      locked = PricingTier.where(ticket_type_id: ticket_types.map(&:id)).order(:id).lock("FOR SHARE").to_a
+      by_type = locked.group_by(&:ticket_type_id)
+      ticket_types.to_h do |type|
+        tiers = by_type.fetch(type.id, []).sort_by { |tier| [tier.position, tier.id] }
+        [type.id, tiers.find { |tier| tier.active?(at: at) }]
+      end
+    end
+
+    def build_blind_receipt(entries, orders)
+      entries.map do |entry|
+        entry_orders = orders.select { |o| o.sponsor_claim_recipient_ordinal == entry[:ordinal] + 1 }
+        {
+          "ordinal" => entry[:ordinal] + 1,
+          "order_count" => entry_orders.size,
+          "ticket_count" => entry_orders.sum { |o| o.order_items.sum(&:quantity) }
+        }
+      end
+    end
+
+    def release_or_reject_lease(claim, reject:)
+      return unless @lease_owner_digest && claim&.status_processing?
+      return unless claim.owns_lease?(@lease_owner_digest)
+
+      if reject
+        claim.reject!
+      else
+        claim.release_lease!(@lease_owner_digest)
+      end
+    rescue StandardError
+      nil
+    end
+
+    def normalized_recipients
+      unless @recipients_input.is_a?(Array) && @recipients_input.size.between?(1, MAX_RECIPIENTS)
+        raise PackageManager::Invalid, "Add between 1 and #{MAX_RECIPIENTS} recipients."
+      end
+
+      @recipients_input.each_with_index.map do |raw, ordinal|
+        raise PackageManager::Invalid, "Each recipient must be an object." unless raw.respond_to?(:key?)
+
+        label = "Recipient #{ordinal + 1}"
+        name = text(raw, :name, 160, label, required: true)
+        email = text(raw, :email, 255, label, required: true).downcase
+        unless URI::MailTo::EMAIL_REGEXP.match?(email) && !MessageDelivery.placeholder_email?(email)
+          raise PackageManager::Invalid, "#{label} needs a valid email address."
+        end
+
+        recipient_lines = match_lines_to_recipient(raw, ordinal, label)
+        { ordinal: ordinal, name: name, email: email, phone: text(raw, :phone, 40, label, required: false),
+          lines: recipient_lines }
+      end
+    end
+
+    def match_lines_to_recipient(raw, _ordinal, label)
+      lines = param(raw, :lines)
+      unless lines.is_a?(Array) && lines.size.between?(1, MAX_LINES_PER_RECIPIENT)
+        raise PackageManager::Invalid, "#{label} needs between 1 and #{MAX_LINES_PER_RECIPIENT} ticket lines."
+      end
+
+      normalized = lines.map do |line|
+        raise PackageManager::Invalid, "#{label} has an invalid ticket line." unless line.respond_to?(:key?)
+
+        allocation_id = Integer(param(line, :allocation_id).to_s, 10, exception: false)
+        quantity = Integer(param(line, :quantity).to_s, 10, exception: false)
+        raise PackageManager::Invalid, "#{label} has an invalid hold." unless allocation_id&.positive?
+        unless quantity&.between?(1, MAX_TICKETS_PER_LINE)
+          raise PackageManager::Invalid, "Enter a whole number of tickets between 1 and #{MAX_TICKETS_PER_LINE}."
+        end
+
+        [allocation_id, quantity]
+      end
+
+      if normalized.map(&:first).uniq.size != normalized.size
+        raise PackageManager::Invalid, "#{label} lists the same hold more than once."
+      end
+
+      normalized.sort
+    end
+
+    def normalized_lines
+      return [] unless @lines_input.is_a?(Array)
+
+      @lines_input.map do |line|
+        next nil unless line.respond_to?(:key?)
+
+        allocation_id = Integer(param(line, :allocation_id).to_s, 10, exception: false)
+        quantity = Integer(param(line, :quantity).to_s, 10, exception: false)
+        next nil unless allocation_id&.positive? && quantity&.positive?
+
+        [allocation_id, quantity]
+      end.compact
+    end
+
+    def text(raw, key, limit, label, required:)
+      value = param(raw, key)
+      raise PackageManager::Invalid, "#{label} has an invalid #{key}." unless value.nil? || value.is_a?(String)
+
+      value = value.to_s.strip
+      raise PackageManager::Invalid, "#{label} needs a #{key}." if required && value.empty?
+      if value.length > limit || CONTROL_CHARACTERS.match?(value)
+        raise PackageManager::Invalid, "#{label} has an invalid #{key}."
+      end
+
+      value.presence
+    end
+
+    def param(hash, key)
+      hash[key] || hash[key.to_s]
+    end
+  end
+end

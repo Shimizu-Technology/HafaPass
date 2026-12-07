@@ -52,6 +52,8 @@ Rails.application.routes.draw do
       post "scanner_invites/join", to: "scanner_invites#join", format: false
       post "waiver_signing_links/lookup", to: "waiver_signing_links#lookup", format: false
       post "waiver_signing_links/sign", to: "waiver_signing_links#sign", format: false
+      post "sponsor_claims/lookup", to: "sponsor_claims#lookup", format: false
+      post "sponsor_claims", to: "sponsor_claims#create", format: false
 
       # Presigned upload URL (authenticated) - works in simulate mode too
       post "uploads/presign", to: "uploads#presign"
@@ -192,6 +194,10 @@ Rails.application.routes.draw do
             delete "lines/:allocation_id/assignments/:entry_id", action: :cancel_assignment
             post :comps, action: :issue_comps
             post "comps/:ticket_id/correct", action: :correct_comp
+            post :claim_link, action: :create_claim_link
+            post "claim_link/rotate", action: :rotate_claim_link
+            delete :claim_link, action: :revoke_claim_link
+            get :claim_link, action: :reveal_claim_link
           end
         end
         resources :event_series, only: [:index, :show, :create, :update, :destroy] do

@@ -1,0 +1,83 @@
+# frozen_string_literal: true
+
+module Api
+  module V1
+    class SponsorClaimsController < ApplicationController
+      skip_before_action :authenticate_user!, only: %i[lookup create]
+
+      def lookup
+        result = Sponsors::ClaimService.lookup(token_param)
+        set_claim_response_headers
+        render json: {
+          package: result.package,
+          lines: result.lines,
+          deadline: result.deadline,
+          caps: result.caps,
+          age_requirements: result.age_requirements,
+          waiver_requirements: result.waiver_requirements
+        }
+      rescue Sponsors::PackageManager::Invalid => e
+        render json: { error: e.message }, status: :unprocessable_entity
+      end
+
+      def create
+        validate_raw_claim_input!
+        result = Sponsors::ClaimService.claim(
+          raw_token: token_param,
+          idempotency_key: claim_params[:idempotency_key],
+          recipients: claim_params[:recipients],
+          lines: claim_params[:lines],
+          age_acknowledgement: claim_params[:age_acknowledgement]&.to_unsafe_h
+        )
+        set_claim_response_headers
+        render json: { receipt: result.blind_receipt, replayed: result.replayed },
+          status: result.replayed ? :ok : :created
+      rescue Sponsors::ClaimService::ClaimConflict => e
+        render json: { error: e.message, code: "claim_conflict" }, status: :conflict
+      rescue Sponsors::ClaimService::ClaimInProgress => e
+        render json: { error: e.message, code: "claim_in_progress" }, status: :conflict
+      rescue Sponsors::PackageManager::Invalid => e
+        render json: { error: e.message }, status: :unprocessable_entity
+      rescue Commerce::OrderCreator::AgeConfirmationRefreshRequired
+        render json: { error: "Please refresh to confirm age", code: "age_confirmation_refresh_required" },
+          status: :unprocessable_entity
+      end
+
+      private
+
+      def set_claim_response_headers
+        response.cache_control = "no-store"
+        response.set_header("Referrer-Policy", "no-referrer")
+      end
+
+      def token_param
+        params.require(:token)
+      end
+
+      def validate_raw_claim_input!
+        raw_recipients = params[:recipients]
+        return unless raw_recipients.is_a?(Array)
+
+        raw_recipients.each do |entry|
+          unless entry.is_a?(ActionController::Parameters)
+            raise Sponsors::PackageManager::Invalid, "Each recipient must be an object."
+          end
+          next unless entry[:lines].is_a?(Array)
+
+          entry[:lines].each do |line|
+            unless line.is_a?(ActionController::Parameters)
+              raise Sponsors::PackageManager::Invalid, "Each ticket line must be an object."
+            end
+          end
+        end
+      end
+
+      def claim_params
+        params.permit(:token, :idempotency_key,
+          age_acknowledgement: [:confirmed, { scope: [:admission_event_id, :selling_ticket_type_id, :min_age, :rule_version, :disclosure_version] }],
+          lines: [:allocation_id, :quantity],
+          recipients: [:name, :email, :phone, { lines: [:allocation_id, :quantity] }])
+      end
+    end
+  end
+end

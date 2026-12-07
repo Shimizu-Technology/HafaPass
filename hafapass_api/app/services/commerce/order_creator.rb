@@ -42,6 +42,8 @@ module Commerce
     class AgeConfirmationRefreshRequired < CheckoutError; end
     EXEMPT_AGE_SOURCES = %w[box_office guest_list comp organizer_comp roster_import roster_manual sponsor_comp].freeze
     SPONSOR_COMP_SOURCE = "sponsor_comp"
+    SPONSOR_CLAIM_SOURCE = "sponsor_claim"
+    SPONSOR_PACKAGE_SOURCES = [SPONSOR_COMP_SOURCE, SPONSOR_CLAIM_SOURCE].freeze
 
     class PricingConflict < CheckoutError
       attr_reader :details
@@ -523,11 +525,11 @@ module Commerce
     # context only through its source. No request flag selects either.
     def validate_sponsor_comp_arguments!
       if @sponsor_comp_context.nil?
-        raise ArgumentError, "Sponsor comp orders require the trusted package context" if source.to_s == SPONSOR_COMP_SOURCE
+        raise ArgumentError, "Sponsor comp orders require the trusted package context" if SPONSOR_PACKAGE_SOURCES.include?(source.to_s)
 
         return
       end
-      unless @sponsor_comp_context.is_a?(Sponsors::CompContext) && source.to_s == SPONSOR_COMP_SOURCE && complimentary &&
+      unless @sponsor_comp_context.is_a?(Sponsors::CompContext) && SPONSOR_PACKAGE_SOURCES.include?(source.to_s) && complimentary &&
           !service_fee && payment_required == false && referral_code.blank? && attribution.blank? &&
           !@enforce_buyer_limits && @sponsor_comp_context.locked_event?(event) && @inventory_allocation_id.nil? &&
           @guest_list_entry.nil? && @checkout_key_digest.nil? && @checkout_attempt.nil? && !@cash_sale_context_locked &&
@@ -1700,7 +1702,7 @@ module Commerce
 
             if entry.nil? && legacy.nil?
               next unless waiver.required?
-              if !@require_registration_answers && ["box_office", "guest_list", SPONSOR_COMP_SOURCE].include?(source.to_s)
+              if !@require_registration_answers && (["box_office", "guest_list"] + SPONSOR_PACKAGE_SOURCES).include?(source.to_s)
                 next {
                   "event_waiver_id" => waiver.id,
                   "mode" => "sign_later",
@@ -1971,7 +1973,7 @@ module Commerce
     end
 
     def record_acquisition!(order)
-      return if order.source == "box_office" || order.source == SPONSOR_COMP_SOURCE || order.roster_order?
+      return if order.source == "box_office" || SPONSOR_PACKAGE_SOURCES.include?(order.source) || order.roster_order?
 
       # A blank code matches nothing, so it is not looked up.
       referral_code = attribution_value(:event_referral_code).to_s.upcase
