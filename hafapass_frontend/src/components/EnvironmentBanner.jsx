@@ -8,6 +8,7 @@ const PAYMENT_MODE_KEY = 'hafapass_runtime_payment_mode'
 // Browsers can deny storage outright (blocked site data, some private modes),
 // which throws on the window.localStorage getter as well as on each call.
 const recall = key => {
+  if (typeof window === 'undefined') return null
   try {
     return window.localStorage.getItem(key)
   } catch {
@@ -16,6 +17,7 @@ const recall = key => {
 }
 
 const remember = (key, value) => {
+  if (typeof window === 'undefined') return
   try {
     if (value) window.localStorage.setItem(key, value)
     else window.localStorage.removeItem(key)
