@@ -10,17 +10,17 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
     owner: %i[view create edit publish content cancel clone recurrence inventory prices seating attendees search crm finance_export
       guests waitlist resend door scan undo refunds reports settlements payouts payout_settings tax_settings
       invite remove role transfer staff promo promoters campaigns organization profile verification activity
-      partner_report partner_commission_credits],
+      partner_report partner_commission_credits partner_stats_link],
     manager: %i[view create edit publish content clone recurrence inventory prices seating attendees search crm finance_export
-      guests waitlist resend door scan undo reports staff promo promoters campaigns activity partner_report],
-    finance: %i[view attendees finance_export refunds reports settlements payouts activity partner_report partner_commission_credits],
+      guests waitlist resend door scan undo reports staff promo promoters campaigns activity partner_report partner_stats_link],
+    finance: %i[view attendees finance_export refunds reports settlements payouts activity partner_report partner_commission_credits partner_stats_link],
     marketer: %i[view content promo promoters campaigns],
     box_office_assigned: %i[view attendees search crm guests waitlist resend door scan undo],
     box_office_unassigned: [],
     scanner_assigned: %i[view search scan],
     scanner_unassigned: [],
     event_manager: %i[view edit publish content inventory prices seating attendees search crm finance_export
-      guests waitlist resend door scan undo reports staff promo promoters campaigns activity partner_report]
+      guests waitlist resend door scan undo reports staff promo promoters campaigns activity partner_report partner_stats_link]
   }.freeze
 
   let(:profile) { create(:organizer_profile) }
@@ -85,6 +85,9 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
     when :promo then get "#{path}/promo_codes", headers: headers
     when :promoters then get "#{path}/promoters", headers: headers
     when :partner_report then get "#{path}/partner_sales_report/export", headers: headers
+    when :partner_stats_link
+      promoter = create(:promoter, event: selected_event)
+      post "#{path}/partner_stats_links", params: { promoter_id: promoter.id }, headers: headers
     when :partner_commission_credits
       post "#{path}/partner_commission_credits", params: { order_id: order.id,
         reason: "role-contract", request_key: "role-#{SecureRandom.hex(3)}" }, headers: headers
@@ -144,7 +147,7 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
           elsif allowed.include?(capability)
             status = { create: 201, clone: 201, invite: 201, remove: 204, resend: 202,
               refunds: 422, payouts: 422, publish: 422, recurrence: 422, settlements: 422, verification: 422,
-              partner_commission_credits: 422 }.fetch(capability, 200)
+              partner_commission_credits: 422, partner_stats_link: 201 }.fetch(capability, 200)
             expect(response.status).to eq(status), "#{capability}: #{response.body}"
             expect(event.reload.max_capacity).to eq(600) if capability == :edit
           else
@@ -153,7 +156,7 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
         end
       end
 
-      %i[view content inventory prices seating attendees search crm finance_export guests waitlist door scan refunds reports staff promo promoters campaigns partner_report clone].each do |capability|
+      %i[view content inventory prices seating attendees search crm finance_export guests waitlist door scan refunds reports staff promo promoters campaigns partner_report partner_stats_link clone].each do |capability|
         it "rejects #{capability} IDs from another organization even when also a member there" do
           foreign_event = create(:event, :published)
           create(:organization_membership, organization: foreign_event.organization, user: actor, role: :owner)

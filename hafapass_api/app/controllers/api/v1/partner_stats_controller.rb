@@ -1,0 +1,77 @@
+# frozen_string_literal: true
+
+class Api::V1::PartnerStatsController < ApplicationController
+  skip_before_action :authenticate_user!, raise: false
+  skip_before_action :enforce_launch_capability
+  before_action :set_security_headers
+
+  def lookup
+    credential = params.dig(:credential).to_s.strip
+    if credential.blank?
+      render json: { error: "invalid_credential" }, status: :unauthorized
+      return
+    end
+
+    link = PartnerStatsLink.find_by_raw_token(credential)
+
+    unless link&.active?
+      render json: { error: "invalid_credential" }, status: :unauthorized
+      return
+    end
+
+    report = PartnerLinks::ReportService.new(event: link.event)
+    partner_data = report.report[:partners]&.find { |p| p[:partner_id] == link.promoter_id }
+
+    unless partner_data
+      render json: { error: "invalid_credential" }, status: :unauthorized
+      return
+    end
+
+    render json: aggregate_response(link, partner_data, report)
+  end
+
+  private
+
+  def set_security_headers
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+  end
+
+  def aggregate_response(link, partner_data, report)
+    {
+      partner: {
+        name: partner_data[:name],
+        code: partner_data[:code],
+        category: partner_data[:category]
+      },
+      event: report.report[:event],
+      calculated_at: report.report[:calculated_at],
+      commission_base: report.report[:commission_base],
+      totals: {
+        visits: partner_data[:visits],
+        sales: partner_data[:sales],
+        gross_charged_cents: partner_data[:gross_charged_cents],
+        refunds: partner_data[:refunds],
+        refunded_cents: partner_data[:refunded_cents],
+        net_charged_cents: partner_data[:net_charged_cents],
+        units_sold: partner_data[:units_sold],
+        units_returned: partner_data[:units_returned],
+        net_units: partner_data[:net_units],
+        admission_credentials: partner_data[:admission_credentials],
+        admitted: partner_data[:admitted],
+        commission: partner_data[:commission]
+      },
+      visits_by_date: filter_partner(report.report[:visits_by_date], link.promoter_id),
+      sales_by_completion_date: filter_partner(report.report[:sales_by_completion_date], link.promoter_id),
+      refunds_by_refund_date: filter_partner(report.report[:refunds_by_refund_date], link.promoter_id),
+      expires_at: link.expires_at.iso8601
+    }
+  end
+
+  def filter_partner(dated_rows, promoter_id)
+    return [] unless dated_rows
+
+    dated_rows.select { |row| row[:partner_id] == promoter_id }
+      .map { |row| row.except(:partner_id) }
+  end
+end

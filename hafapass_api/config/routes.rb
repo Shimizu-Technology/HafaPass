@@ -149,6 +149,7 @@ Rails.application.routes.draw do
       get "distribution_links/:code", to: "distribution_links#show"
       get "event_referrals/:code", to: "event_referrals#show"
       post "partner_landings", to: "partner_landings#create"
+      post "partner_stats/lookup", to: "partner_stats#lookup"
       resources :marketplace_funnel_events, only: [:create]
       post "map_locations/parse", to: "map_locations#parse"
 
@@ -369,6 +370,12 @@ Rails.application.routes.draw do
           get "reports/export", to: "reports#export", defaults: { format: :csv }
           get "partner_sales_report", to: "partner_sales_reports#show"
           get "partner_sales_report/export", to: "partner_sales_reports#export", defaults: { format: :csv }
+          # p1.15. Shareable aggregate partner stats link (scoped :view_finance).
+          post "partner_stats_links", to: "partner_stats_links#create"
+          get "partner_stats_links", to: "partner_stats_links#show"
+          post "partner_stats_links/reveal", to: "partner_stats_links#reveal"
+          post "partner_stats_links/rotate", to: "partner_stats_links#rotate"
+          post "partner_stats_links/revoke", to: "partner_stats_links#revoke"
           # p1.14. Finance-authorized reversal credits (scoped :manage_finance).
           post "partner_commission_credits", to: "partner_commission_credits#create"
           post "sales_exports", to: "sales_exports#create"
