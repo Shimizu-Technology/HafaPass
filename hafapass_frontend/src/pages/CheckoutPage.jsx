@@ -14,7 +14,7 @@ import { ArrowLeft, Check, Tag, X, Loader2, Calendar, MapPin, Timer } from 'luci
 import apiClient from '../api/client'
 import usePricingScheduleRefresh from '../hooks/usePricingScheduleRefresh'
 import { formatScheduleTime } from '../utils/serverClock'
-import { apiErrorMessage, buyerApiErrorMessage, isNetworkError, isOfflineError, isTimeoutError, networkConnectionMessage, offlineConnectionMessage, slowConnectionMessage } from '../api/errors'
+import { buyerApiErrorMessage, isNetworkError, isOfflineError, isTimeoutError, networkConnectionMessage, offlineConnectionMessage, slowConnectionMessage } from '../api/errors'
 import PolicyLanguageNotice from '../components/PolicyLanguageNotice'
 import StripeProvider from '../components/StripeProvider'
 import PaymentForm from '../components/PaymentForm'
@@ -1517,7 +1517,7 @@ function CheckoutContent({ buyerId }) {
           } catch (refreshErr) {
             recordEventRequestFailure(requestToken)
             if (submitCurrent()) {
-              setSubmitError(apiErrorMessage(refreshErr, t('ageDisclosure.refreshCheckFailed')))
+              setSubmitError(buyerApiErrorMessage(refreshErr, t('ageDisclosure.refreshCheckFailed'), t, { language }))
             }
             return
           }
@@ -1834,7 +1834,12 @@ function CheckoutContent({ buyerId }) {
           return
         }
         if (err.response?.data?.code === 'age_confirmation_refresh_required') {
-          const message = err.response.data.error || 'Please refresh to confirm age'
+          const message = buyerApiErrorMessage(
+            err,
+            t('buyerErrors.codes.age_confirmation_refresh_required'),
+            t,
+            { language },
+          )
           invalidateEventSync({ clearVerified: true })
           setAcknowledgedAgeScopeKey(null)
           setAgeRefreshNotice(message)

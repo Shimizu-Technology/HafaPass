@@ -700,7 +700,7 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
     await user.click(screen.getByLabelText(/I agree to the/i))
     await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
 
-    await waitFor(() => expect(screen.getByText('Attendee details updated')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(en.buyerErrors.codes.attendee_grouping_changed)).toBeInTheDocument())
     expect(screen.getByLabelText(/18\+ age rule/i)).toBeChecked()
   })
 
@@ -2139,5 +2139,124 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
     await act(async () => {
       resolveFirstPost({ data: { id: 996, status: 'completed' } })
     })
+  })
+
+  it('localizes 422 age_confirmation_refresh_required and pre-submit refresh errors through buyerApiErrorMessage on non-English checkout', async () => {
+    const user = userEvent.setup()
+    configureEnabledLanguages(['en', 'ja'])
+    const jaResources = {
+      ...en,
+      ageDisclosure: {
+        ...en.ageDisclosure,
+        refreshCheckFailed: 'JA_AGE_REFRESH_FAILED',
+      },
+      buyerErrors: {
+        ...en.buyerErrors,
+        codes: {
+          ...en.buyerErrors.codes,
+          age_confirmation_refresh_required: 'JA_AGE_CONFIRMATION_REFRESH_REQUIRED',
+        },
+      },
+    }
+    const localI18n = i18next.createInstance()
+    await localI18n.init({
+      lng: 'ja',
+      fallbackLng: 'en',
+      resources: { en: { translation: en }, ja: { translation: jaResources } },
+      interpolation: { escapeValue: false },
+    })
+
+    const initialEvent = {
+      ...buildMixedPassEvent({ minAge: 21, ruleVersion: 1, disclosureVersion: 'age-photo-id-v1', noRefund: false }),
+      ticket_types: [
+        {
+          id: 77,
+          name: 'VIP Pass',
+          price_cents: 0,
+          quantity_available: 10,
+          admissions_per_night: 1,
+          age_restriction: {
+            minimum_age: 21,
+            id_required: true,
+            no_refund_policy: false,
+            label: '21+ · photo ID required',
+            confirmation_prompt: 'I confirm all attendees meet the 21+ age rule.',
+            rule_version: 1,
+            disclosure_version: 'age-photo-id-v1',
+          },
+        },
+      ],
+    }
+
+    let eventGetCalls = 0
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/config') return Promise.resolve({ data: configResponse })
+      if (url === `/events/${initialEvent.slug}`) {
+        eventGetCalls += 1
+        if (eventGetCalls === 1) return Promise.resolve({ data: initialEvent })
+        return Promise.reject({
+          response: {
+            status: 500,
+            data: { error: 'Raw English refresh failure should not leak' },
+          },
+        })
+      }
+      return new Promise(() => {})
+    })
+    apiClient.post.mockImplementation((url) => {
+      if (url === '/orders') {
+        return Promise.reject({
+          response: {
+            status: 422,
+            data: {
+              code: 'age_confirmation_refresh_required',
+              error: 'Raw English server message should not leak',
+              checkout_recovery_required: false,
+            },
+          },
+        })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    render(
+      <HelmetProvider>
+        <I18nextProvider i18n={localI18n}>
+          <MemoryRouter
+            initialEntries={[
+              {
+                pathname: `/checkout/${initialEvent.slug}`,
+                state: { event: initialEvent, lineItems: [{ ticket_type_id: 77, quantity: 1 }] },
+              },
+            ]}
+          >
+            <Routes>
+              <Route path="/checkout/:slug" element={<CheckoutPage />} />
+            </Routes>
+          </MemoryRouter>
+        </I18nextProvider>
+      </HelmetProvider>
+    )
+
+    await screen.findByTestId('checkout-age-disclosure')
+    await user.type(screen.getByLabelText(/Full Name/i), 'Kenji Sato')
+    await user.type(screen.getByLabelText(/Email Address/i), 'kenji@example.invalid')
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(screen.getByLabelText(/I agree to the/i))
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+
+    await waitFor(() => {
+      expect(screen.getAllByText('JA_AGE_CONFIRMATION_REFRESH_REQUIRED').length).toBeGreaterThanOrEqual(1)
+    })
+    expect(screen.queryByText('Raw English server message should not leak')).not.toBeInTheDocument()
+
+    // Re-check age confirmation and submit again while event sync is stale; the pre-submit refresh fails with raw English.
+    await user.click(screen.getByLabelText(/21\+ age rule/i))
+    await user.click(screen.getByRole('button', { name: /Place Order|Get Free Tickets/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText('JA_AGE_REFRESH_FAILED')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Raw English refresh failure should not leak')).not.toBeInTheDocument()
   })
 })
