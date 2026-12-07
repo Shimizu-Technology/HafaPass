@@ -389,16 +389,64 @@ RSpec.describe EventNightSummary, type: :request, post_rollout_scan_access: true
     # The first typed attempt without an ID outcome is refused for verification.
     scan_response = preview(device, wire, id_check_capable: true)
     expect(scan_response).to include("status" => "verification_required")
-    # Lead override admits with ID evidence captured server-side.
-    AdmissionAction.create!(organization: organization, event: event, ticket: ticket,
-      scanner_device: device, actor_user: owner, action_uuid: SecureRandom.uuid, kind: :override,
-      source: :manual, result: :accepted, reason_code: "lead_override_admitted",
-      occurred_at: Time.current, received_at: Time.current, sequence: 10,
-      occupancy_day: event.occupancy_day_for(Time.current),
-      credential_hash: scope.fetch("credential_hash"), id_check_outcome: "ok",
-      id_check_min_age: scope.fetch("min_age"), id_check_rule_version: scope.fetch("rule_version"),
-      id_check_service_day: scope.fetch("service_day"))
+
+    endpoint = "/api/v1/organizer/events/#{event.id}/admissions/override"
+    request_params = { ticket_id: ticket.id, scanner_device_id: device.id, reason: "Door lead checked the guest",
+      override_action: "admit", action_uuid: SecureRandom.uuid }
+    post endpoint, headers: owner_headers, params: request_params, as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("reason_code" => "verification_required")
+    expect(summary[:id_checks]).to eq(passed_count: 0, denied_count: 0, not_recorded_count: 0, legacy_count: 0)
+
+    post endpoint, headers: owner_headers, params: request_params.merge(typed(scope)), as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("action", "reason_code")).to eq("lead_override_admitted")
+    expect(AdmissionAction.kind_override.sole).to have_attributes(id_check_outcome: "ok", source: "manual")
+
+    # An identical retry replays the same action and adds nothing.
+    post endpoint, headers: owner_headers, params: request_params.merge(typed(scope)), as: :json
+    expect(response).to have_http_status(:ok)
 
     expect(summary[:id_checks]).to eq(passed_count: 1, denied_count: 0, not_recorded_count: 0, legacy_count: 0)
+  end
+
+  it "adds zero for an offline covered re-entry that re-stamps ok" do
+    ticket = new_ticket
+    device = enroll("Offline covered")
+    envelope = download(device)
+    wire = wire_for(envelope, scanned_ticket: ticket)
+    scope = scope_for(envelope, ticket)
+    travel 1.second
+    expect(sync(device, command(wire, 1, source: "online", **typed(scope))).sole).to include("id_check_outcome" => "ok")
+    travel 2.seconds
+    expect(sync(device, command(wire, 2, kind: "exit", source: "online")).sole).to include("reason_code" => "exited")
+
+    cached = download(device)
+    cached_wire = wire_for(cached, scanned_ticket: ticket)
+    travel 2.seconds
+    re_entry = command(cached_wire, 3, source: "offline", manifest_digest: cached.fetch("digest"),
+      **typed(scope_for(cached, ticket)))
+    receipt = sync(device, re_entry).sole
+    expect(receipt).to include("result" => "accepted", "reason_code" => "re_entered", "id_check_outcome" => "ok")
+    expect(AdmissionAction.kind_admit.result_accepted.where(ticket: ticket).count).to eq(2)
+
+    expect(summary[:id_checks]).to eq(passed_count: 1, denied_count: 0, not_recorded_count: 0, legacy_count: 0)
+  end
+
+  it "keeps unrecorded checks on separate service days apart while same-day repeats collapse" do
+    ticket = new_ticket
+    first_day = event.occupancy_day_for(Time.current)
+    record_unrecorded = lambda do |day|
+      AdmissionAction.create!(organization: organization, event: event, ticket: ticket,
+        actor_user: owner, action_uuid: SecureRandom.uuid, kind: :admit, source: :manual, result: :accepted,
+        reason_code: "admitted", occurred_at: Time.current, received_at: Time.current,
+        occupancy_day: day, id_check_outcome: "id_check_not_recorded")
+    end
+
+    2.times { record_unrecorded.call(first_day) }
+    expect(summary[:id_checks][:not_recorded_count]).to eq(1)
+
+    record_unrecorded.call(first_day + 1)
+    expect(summary[:id_checks][:not_recorded_count]).to eq(2)
   end
 end

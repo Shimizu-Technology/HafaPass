@@ -287,8 +287,11 @@ class EventNightSummary
   # nights roll up to the pass-selling event's summary too. A redundant
   # re-stamp on a quiet wristband re-entry — offline or online — collapses
   # into its earlier first check; a mid-day tightening to a stricter min age
-  # stays visible because its evidence tuple differs.
-  ID_CHECK_KEY_COLUMNS = [:ticket_id, :credential_hash, :id_check_service_day,
+  # stays visible because its evidence tuple differs. An unrecorded check has
+  # no service day by constraint, so its occupancy day keeps separate days of
+  # a multi-day event apart.
+  ID_CHECK_KEY_COLUMNS = [:ticket_id, :credential_hash,
+    Arel.sql("COALESCE(admission_actions.id_check_service_day, admission_actions.occupancy_day)"),
     :id_check_min_age, :id_check_outcome].freeze
 
   def id_checks
