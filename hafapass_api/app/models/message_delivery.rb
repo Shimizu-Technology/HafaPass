@@ -87,7 +87,7 @@ class MessageDelivery < ApplicationRecord
     "audience_mailing" => :commercial, "audience_test" => :commercial,
     "platform_confirmation" => :transactional, "waitlist_offer" => :commercial, "communication_campaign" => :commercial
   }.freeze
-  EVENT_NOTICE_TEMPLATES = %w[event_change pass_event_change event_update].freeze
+  EVENT_NOTICE_TEMPLATES = %w[event_change pass_event_change event_update age_restriction_notice pass_age_restriction_notice].freeze
   PROMOTIONAL_TEMPLATES = EMAIL_TEMPLATE_CLASSIFICATION.select { |_, kind| kind == :commercial }.keys.freeze
 
   def self.encrypted_writes_enabled?(env: ENV)
