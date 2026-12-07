@@ -1001,6 +1001,12 @@ class AuditActions
         "dispute.loss_reversed" => "Recorded that a lost payment dispute was later won."
       }
 
+    define registry, area: "disputes", audience: %w[admin_only],
+      tenant: true, event_required: true,
+      snapshots: %w[], metadata: %w[], actions: {
+        "dispute.evidence_packet_exported" => "Exported a dispute evidence packet."
+      }
+
     define registry, area: "orders", audience: %w[org_owner org_finance],
       tenant: true, event_required: true,
       snapshots: %w[status], metadata: %w[refund_id amount_cents currency], actions: {
