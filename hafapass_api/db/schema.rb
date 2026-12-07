@@ -135,7 +135,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.datetime "updated_at", null: false
     t.index ["admission_event_id", "selling_ticket_type_id", "effective_at"], name: "index_age_rule_cutoffs_on_pair_ordered_history"
     t.index ["admission_event_id", "selling_ticket_type_id", "revision"], name: "index_age_rule_cutoffs_on_pair_revision", unique: true
-    t.check_constraint "revision > 0 AND (previous_min_age = ANY (ARRAY[0, 18, 21])) AND (current_min_age = ANY (ARRAY[0, 18, 21])) AND (provenance::text = ANY (ARRAY['locked_edit'::character varying::text, 'historical_evidence'::character varying::text, 'preexisting_unknown'::character varying::text])) AND (provenance::text = 'preexisting_unknown'::text AND effective_at IS NULL AND current_min_age > 0 OR provenance::text <> 'preexisting_unknown'::text AND effective_at IS NOT NULL AND previous_min_age <> current_min_age)", name: "age_rule_cutoffs_shape_valid"
+    t.check_constraint "revision > 0 AND (previous_min_age = ANY (ARRAY[0, 18, 21])) AND (current_min_age = ANY (ARRAY[0, 18, 21])) AND (provenance::text = ANY (ARRAY['locked_edit'::character varying, 'historical_evidence'::character varying, 'preexisting_unknown'::character varying]::text[])) AND (provenance::text = 'preexisting_unknown'::text AND effective_at IS NULL AND current_min_age > 0 OR provenance::text <> 'preexisting_unknown'::text AND effective_at IS NOT NULL AND previous_min_age <> current_min_age)", name: "age_rule_cutoffs_shape_valid"
   end
 
   create_table "annual_tax_report_settings", force: :cascade do |t|

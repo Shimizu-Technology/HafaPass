@@ -28,6 +28,11 @@ class TicketType < ApplicationRecord
   has_many :seat_holds, through: :event_seats
   has_many :ticket_type_included_events, -> { order(:position, :id) }, dependent: :destroy
   has_many :included_events, through: :ticket_type_included_events
+  # The 7-year append-only cutoff history must survive unsold ticket-type
+  # delete (`TicketTypesController#destroy`) so a classifier read still has
+  # the right timeline for already-issued tickets on the admission event.
+  has_many :age_rule_cutoffs, foreign_key: :selling_ticket_type_id,
+    dependent: :restrict_with_error, inverse_of: :selling_ticket_type
   # Deleting a type a code names would widen a scoped code to every type, so
   # the organizer removes it from those codes first (kept_by_codes).
   has_many :promo_code_ticket_types

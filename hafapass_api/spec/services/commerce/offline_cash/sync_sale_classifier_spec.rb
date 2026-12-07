@@ -62,8 +62,8 @@ RSpec.describe Commerce::OfflineCash::SyncSale, "classifier integration" do
     expect(details["per_line_decisions"].first["reason"]).to eq("age_rule_cutoff_post")
   end
 
-  it "routes a mixed cart with one post-cutoff line to manager review with zero automatic admissions" do
-    hold # ensure the primary hold exists
+  it "routes a mixed cart (1 eligible all-ages line + 1 post-cutoff restricted line) to manager review with zero automatic admissions" do
+    hold # primary hold exists
     second_type = create(:ticket_type, event: event, quantity_available: 10, price_cents: 2000)
     second_hold = second_type.inventory_allocations.build
     InventoryAllocationManager.new(second_hold).save!(name: "Door", purpose: "box_office",
@@ -72,9 +72,9 @@ RSpec.describe Commerce::OfflineCash::SyncSale, "classifier integration" do
       device_id: SecureRandom.uuid, location: "Door",
       line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 },
                    { ticket_type_id: second_type.id, quantity: 1 }])
-    # The first line sits in a proven all-ages window; the second line has a
-    # tightening before the pack opened, so it is :post_cutoff.
-    tighten!(previous: 0, current: 18, effective_at: mixed_pack.opens_at - 10.minutes)
+    # Line 1 (`ticket_type`): NO cutoff row → read-time fallback with the
+    # current all-ages effective rule returns :eligible.
+    # Line 2 (`second_type`): a known pre-pack tightening → :post_cutoff.
     AgeRuleCutoff.create!(admission_event_id: event.id, selling_ticket_type_id: second_type.id,
       revision: 2, previous_min_age: 0, current_min_age: 18,
       provenance: "locked_edit", effective_at: mixed_pack.opens_at - 5.minutes, observed_at: 1.minute.ago)
@@ -89,6 +89,10 @@ RSpec.describe Commerce::OfflineCash::SyncSale, "classifier integration" do
     expect(admitted_count(result.order)).to eq(0)
     expect(details["cart_decision"]).to eq("post_cutoff")
     expect(details["manager_review"]).to be(true)
+
+    per_line = details["per_line_decisions"].to_h { |decision| [decision["ticket_type_id"], decision["result"]] }
+    expect(per_line.fetch(ticket_type.id)).to eq("eligible")
+    expect(per_line.fetch(second_type.id)).to eq("post_cutoff")
   end
 
   it "flags a signed v1 upload against a preexisting_unknown baseline as ambiguous" do
@@ -139,23 +143,26 @@ RSpec.describe Commerce::OfflineCash::SyncSale, "classifier integration" do
     }.to raise_error(Commerce::OfflineCash::Invalid)
   end
 
-  it "classifies a backward clock jump INSIDE the valid pack window by server lower bound, not the client clock" do
-    # Backdate the pack to 30 minutes ago so inside-the-window occurred_at
-    # values precede the tightening but after opens_at.
+  it "cannot bypass a cutoff by sending a pre-tightening client occurred_at inside the pack window" do
+    # Backdate the pack to 30 minutes ago; the tightening lands 10 minutes
+    # ago (inside the pack window). A trusting classifier that used the
+    # browser-reported occurred_at as the LOWER bound would see
+    # occurred_at < cutoff and return :eligible. The real classifier uses
+    # the server-side upper bound `Time.current` for unsealed uploads, so
+    # the possible interval straddles the cutoff -> :ambiguous.
     pack.update_columns(opens_at: 30.minutes.ago, created_at: 30.minutes.ago)
-    # Tightening is BEFORE the pack opened, so the pack's server lower bound
-    # (pack.opens_at) sits at/after the cutoff: every sale inside the window
-    # is provably :post_cutoff.
-    tighten!(previous: 0, current: 18, effective_at: 1.hour.ago)
+    tighten!(previous: 0, current: 18, effective_at: 10.minutes.ago)
 
-    # Client sends an occurred_at 5 minutes before now (inside the window),
-    # which is a backward jump relative to the server clock but still valid.
-    inside_window = (Time.current - 5.minutes).iso8601(6)
-    result = described_class.call(pack: pack.reload, key: key, parameters: sale_params.merge(occurred_at: inside_window))
+    # Client reports a timestamp 25 minutes ago — before the tightening
+    # yet inside the pack window. The upload arrives at `Time.current`,
+    # which is well AFTER the tightening.
+    backdated = (Time.current - 25.minutes).iso8601(6)
+    result = described_class.call(pack: pack.reload, key: key, parameters: sale_params.merge(occurred_at: backdated))
 
     details = result.order.offline_cash_details
-    expect(details["cart_decision"]).to eq("post_cutoff")
+    expect(details["cart_decision"]).to eq("ambiguous")
     expect(details["manager_review"]).to be(true)
+    expect(admitted_count(result.order)).to eq(0)
   end
 
   it "classifies a sealed pre-cutoff upload (uploaded after tightening) as :eligible and stamps id_check_not_recorded" do
@@ -164,13 +171,22 @@ RSpec.describe Commerce::OfflineCash::SyncSale, "classifier integration" do
     sale_uuid = SecureRandom.uuid
     pack_opened_at = 30.minutes.ago
     sealed_at = 10.minutes.ago
-    entry = { "uuid" => sale_uuid, "digest" => "f" * 64 }
-    # Backdate the pack's open instant so the sealed sale can sit inside it.
+    sealed_occurred_at = (sealed_at - 1.minute).iso8601(6)
+    # Backdate the pack so the sealed sale sits inside the window.
     v2_pack.update_columns(opens_at: pack_opened_at, created_at: pack_opened_at)
+    # Canonical per-record digest — the exact shape SyncSale recomputes from
+    # the upload. Content binding: a sealed entry proves the UUID + the
+    # exact sale content, not just the UUID.
+    canonical_digest = Commerce::OfflineCash::Handoff.record_digest(
+      pack_id: v2_pack.id, uuid: sale_uuid, occurred_at: sealed_occurred_at,
+      tendered_cents: 2000, change_cents: 0,
+      line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }]
+    )
+    entry = { "uuid" => sale_uuid, "digest" => canonical_digest }
     v2_pack.update!(
       closed_at: sealed_at,
       handoff_confirmed_at: sealed_at,
-      handoff_journal_digest: Digest::SHA256.hexdigest("#{sale_uuid}|#{'f' * 64}"),
+      handoff_journal_digest: Digest::SHA256.hexdigest("#{sale_uuid}|#{canonical_digest}"),
       handoff_journal_entries: [entry]
     )
     # Tightening is AFTER the seal — the sealed entry proves a pre-cutoff
@@ -181,19 +197,54 @@ RSpec.describe Commerce::OfflineCash::SyncSale, "classifier integration" do
     event.update_columns(age_restriction: 1, age_rule_version: event.age_rule_version + 1)
 
     sealed_key = "box-office-#{sale_uuid}"
-    # The sale happened between the pack's opens_at and the seal — well
-    # before the tightening.
     result = described_class.call(pack: v2_pack.reload, key: sealed_key,
-      parameters: sale_params.merge(occurred_at: (sealed_at - 1.minute).iso8601(6)))
+      parameters: sale_params.merge(occurred_at: sealed_occurred_at))
 
     details = result.order.offline_cash_details
     expect(details["cart_decision"]).to eq("eligible")
     expect(details["manager_review"]).to be(false)
     expect(admitted_count(result.order)).to eq(1)
-    # The admission must record id_check_not_recorded on a post-tightening
-    # admission of a pre-cutoff eligible sale (design-p1.md:126).
     admission = AdmissionAction.where(ticket_id: result.order.tickets.select(:id)).first
     expect(admission.id_check_outcome).to eq("id_check_not_recorded")
+  end
+
+  it "rejects a sealed UUID uploaded with tampered content (digest mismatch) after tightening" do
+    # A seller seals a phantom UUID at handoff and then tries to upload a
+    # completely different sale under that UUID after the cutoff. The
+    # content digest must not match, so sealed_upload? returns false and
+    # the upload is classified by the normal post-tightening path.
+    v2_pack = pack
+    sale_uuid = SecureRandom.uuid
+    pack_opened_at = 30.minutes.ago
+    sealed_at = 10.minutes.ago
+    v2_pack.update_columns(opens_at: pack_opened_at, created_at: pack_opened_at)
+    # Seal entry claims the sale was 1 ticket for `ticket_type` at 2000c.
+    canonical = Commerce::OfflineCash::Handoff.record_digest(
+      pack_id: v2_pack.id, uuid: sale_uuid, occurred_at: (sealed_at - 1.minute).iso8601(6),
+      tendered_cents: 2000, change_cents: 0,
+      line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }]
+    )
+    entry = { "uuid" => sale_uuid, "digest" => canonical }
+    v2_pack.update!(
+      closed_at: sealed_at,
+      handoff_confirmed_at: sealed_at,
+      handoff_journal_digest: Digest::SHA256.hexdigest("#{sale_uuid}|#{canonical}"),
+      handoff_journal_entries: [entry]
+    )
+    tighten!(previous: 0, current: 18, effective_at: 1.minute.ago)
+    event.update_columns(age_restriction: 1, age_rule_version: event.age_rule_version + 1)
+
+    # Upload says 2 tickets — different content under the same UUID.
+    tampered_params = sale_params.merge(
+      occurred_at: (sealed_at - 1.minute).iso8601(6),
+      line_items: [{ ticket_type_id: ticket_type.id, quantity: 2 }],
+      tendered_cents: 4000
+    )
+    # Tampered uploads after a legacy close/seal are refused outright because
+    # the pack has been closed and sealed_upload? is false.
+    expect {
+      described_class.call(pack: v2_pack.reload, key: "box-office-#{sale_uuid}", parameters: tampered_params)
+    }.to raise_error(Commerce::OfflineCash::Invalid)
   end
 
   it "classifies an exact online-sale recovery on a restricted event as its original disposition (no re-route)" do

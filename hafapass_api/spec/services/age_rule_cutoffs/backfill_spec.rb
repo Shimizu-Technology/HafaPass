@@ -96,6 +96,31 @@ RSpec.describe AgeRuleCutoffs::Backfill do
     expect(row.provenance).to eq("locked_edit")
   end
 
+  it "advances the cursor past drafts (never-published) so later published events are reached across batches" do
+    # Two drafts followed by a published restricted event. With batch_size: 2
+    # the first batch only has drafts (never-published → skipped). The scan
+    # count still advances the cursor so the second batch reaches the
+    # published event. If the job stopped when `processed_event_ids.size <
+    # batch_size`, batch 1 would terminate the run and the published event
+    # would never get a baseline.
+    draft_a = create(:event, organizer_profile: organizer, age_restriction: :eighteen_plus, status: :draft)
+    create(:ticket_type, event: draft_a)
+    draft_b = create(:event, organizer_profile: organizer, age_restriction: :eighteen_plus, status: :draft)
+    create(:ticket_type, event: draft_b)
+    published = restricted_event
+    published_type = create(:ticket_type, event: published)
+
+    first = described_class.run!(organization: organization, starting_after: 0, batch_size: 2)
+    expect(first.scanned_count).to eq(2)
+    expect(first.processed_event_ids).to be_empty
+    expect(first.last_event_id).to eq(draft_b.id)
+
+    second = described_class.run!(organization: organization, starting_after: first.last_event_id, batch_size: 2)
+    expect(second.scanned_count).to eq(1)
+    expect(second.processed_event_ids).to include(published.id)
+    expect(AgeRuleCutoff.find_by(admission_event_id: published.id, selling_ticket_type_id: published_type.id)).to be_present
+  end
+
   it "stamps rows for every pass ticket type that includes the admission event" do
     admission_event = restricted_event
     selling_event = all_ages_event

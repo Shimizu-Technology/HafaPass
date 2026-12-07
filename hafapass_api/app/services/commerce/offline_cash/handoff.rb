@@ -73,9 +73,10 @@ module Commerce
 
       # Each entry is a `{ "uuid" => <uuid>, "digest" => <64hex> }` record.
       # The controller receives them as nested-permit hashes; this normalizes
-      # to string keys and shape-checks every entry.
+      # to string keys, shape-checks every entry, rejects duplicate UUIDs, and
+      # sorts canonically so a reordered replay still matches the stored seal.
       def self.normalize_entries(entries)
-        Array(entries).map do |entry|
+        normalized = Array(entries).map do |entry|
           hash = if entry.is_a?(ActionController::Parameters)
             entry.permit(:uuid, :digest).to_h
           elsif entry.is_a?(Hash)
@@ -89,11 +90,23 @@ module Commerce
 
           { "uuid" => uuid.downcase, "digest" => digest }
         end
+        raise Invalid unless normalized.map { |entry| entry.fetch("uuid") }.uniq.size == normalized.size
+
+        normalized.sort_by { |entry| [entry.fetch("uuid"), entry.fetch("digest")] }
       end
 
       def self.canonical_digest(entries)
         lines = entries.map { |entry| "#{entry.fetch('uuid')}|#{entry.fetch('digest')}" }.sort
         Digest::SHA256.hexdigest(lines.join("\n"))
+      end
+
+      # Per-record canonical SHA-256 shared with the device. Lines:
+      #   pack_id|uuid|occurred_at|tendered_cents|change_cents|<sorted type:qty>
+      # The device computes the identical digest when it seals its journal.
+      def self.record_digest(pack_id:, uuid:, occurred_at:, tendered_cents:, change_cents:, line_items:)
+        lines = Array(line_items).map { |item| "#{item.fetch(:ticket_type_id)}:#{item.fetch(:quantity)}" }.sort
+        canonical = [pack_id, uuid, occurred_at, tendered_cents, change_cents, lines.join(",")].join("|")
+        Digest::SHA256.hexdigest(canonical)
       end
 
       # The handoff releases reservations once. A manager void has already

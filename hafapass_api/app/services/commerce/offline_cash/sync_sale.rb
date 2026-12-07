@@ -113,16 +113,30 @@ module Commerce
         end
       end
 
-      # The upload's idempotency key carries the device-generated UUID. We
-      # match it against the sealed journal entries written at handoff time.
+      # The upload counts as "sealed" only when the request's UUID AND the
+      # per-record digest match a seal entry, AND the sale's `occurred_at` is
+      # at or before the handoff confirmation time. Matching UUID alone would
+      # let a seller pre-seal a phantom UUID and then upload arbitrary content
+      # under that UUID after tightening with the handoff instant as the upper
+      # bound (B1 / Sonnet S-A).
       def sealed_upload?
         return false unless @pack.handoff_confirmed?
+        return false if @pack.handoff_confirmed_at.present? && @occurred_at > @pack.handoff_confirmed_at
 
         entries = Array(@pack.handoff_journal_entries)
         return false if entries.empty?
 
         key_uuid = @key.to_s.delete_prefix("box-office-").downcase
-        entries.any? { |entry| entry["uuid"].to_s.downcase == key_uuid }
+        entry = entries.find { |item| item["uuid"].to_s.downcase == key_uuid }
+        return false unless entry
+
+        expected = Commerce::OfflineCash::Handoff.record_digest(
+          pack_id: @pack.id, uuid: key_uuid,
+          occurred_at: @occurred_at.iso8601(6),
+          tendered_cents: @tendered, change_cents: @change,
+          line_items: @quantities.map { |ticket_type_id, quantity| { ticket_type_id: ticket_type_id, quantity: quantity } }
+        )
+        ActiveSupport::SecurityUtils.secure_compare(entry["digest"].to_s, expected)
       end
 
       def locked_ticket_types

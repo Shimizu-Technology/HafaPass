@@ -130,21 +130,31 @@ module AgeRuleCutoffs
     def classify(admission_event_id:, selling_ticket_type_id:, upper_bound_at: nil, lower_bound_at: nil)
       # If both bounds are missing the sale time is entirely unprovable and
       # the whole tender routes to review. A single missing bound degrades
-      # gracefully: we treat it as a sentinel (far past / far future) and let
-      # the segment walk decide whether a full-coverage segment exists.
+      # gracefully: a missing lower is treated as the epoch (unknown past),
+      # a missing upper is treated as unbounded (no finite upper).
       return :ambiguous if upper_bound_at.nil? && lower_bound_at.nil?
 
-      lower = (lower_bound_at || Time.at(0).utc).to_time.utc
-      upper = (upper_bound_at || FAR_FUTURE).to_time.utc
-      return :ambiguous if lower > upper
+      lower = lower_bound_at ? lower_bound_at.to_time.utc : Time.at(0).utc
+      upper = upper_bound_at&.to_time&.utc
+      return :ambiguous if upper && lower > upper
 
       segments = build_segments(admission_event_id: admission_event_id, selling_ticket_type_id: selling_ticket_type_id)
       return read_time_fallback(admission_event_id: admission_event_id, selling_ticket_type_id: selling_ticket_type_id) if segments.nil?
 
       # Walk the timeline and see whether the whole bounds interval sits
-      # inside a single proven all-ages or restricted segment.
+      # inside a single proven all-ages or restricted segment. Segments are
+      # modelled as half-open `[starts_at, ends_at)` so the first instant of
+      # a tightening belongs to the new rule and nothing falls into a
+      # 1-second dead zone. A missing upper (unbounded future) is only
+      # covered by the tail segment whose `ends_at` is FAR_FUTURE.
       covering = segments.select do |segment|
-        segment[:starts_at] <= lower && segment[:ends_at] >= upper
+        next false unless segment[:starts_at] <= lower
+
+        if upper.nil?
+          segment[:ends_at] == FAR_FUTURE
+        else
+          upper < segment[:ends_at]
+        end
       end
       return :ambiguous if covering.empty?
 
@@ -187,7 +197,9 @@ module AgeRuleCutoffs
       current_min_age = initial_min_age
 
       changes.each do |row|
-        segments << { starts_at: current_start || far_past, ends_at: row.effective_at - 1.second,
+        # Half-open intervals `[starts_at, ends_at)` — the effective instant
+        # belongs to the new rule and the prior segment ends exactly there.
+        segments << { starts_at: current_start || far_past, ends_at: row.effective_at,
           min_age: current_min_age, provable: !(baseline_row && current_start.nil?) }
         current_start = row.effective_at
         current_min_age = row.current_min_age

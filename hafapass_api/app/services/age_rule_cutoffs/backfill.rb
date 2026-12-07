@@ -26,7 +26,7 @@ module AgeRuleCutoffs
     PROVENANCE_UNKNOWN = "preexisting_unknown"
     PROVENANCE_HISTORICAL = "historical_evidence"
 
-    Progress = Struct.new(:processed_event_ids, :written_rows, :last_event_id, keyword_init: true)
+    Progress = Struct.new(:processed_event_ids, :written_rows, :last_event_id, :scanned_count, keyword_init: true)
 
     def self.run!(organization:, starting_after: 0, batch_size: DEFAULT_BATCH, historical_evidence: {})
       new(organization: organization, starting_after: starting_after,
@@ -44,8 +44,13 @@ module AgeRuleCutoffs
       processed_ids = []
       total_written = 0
       last_id = @starting_after
-
-      admission_event_ids_batch.each do |event_id|
+      # Pagination advances the cursor across every scanned event in the
+      # batch, including drafts and deleted events we deliberately skip, so
+      # a batch containing a draft never halts the job before higher-ID
+      # published events (Neon B3 / Sonnet S-D).
+      batch_ids = admission_event_ids_batch
+      batch_ids.each do |event_id|
+        last_id = [last_id, event_id].max
         Passes::Locking.with_lock_retry do
           ActiveRecord::Base.transaction do
             @organization.lock!("FOR KEY SHARE")
@@ -74,12 +79,12 @@ module AgeRuleCutoffs
 
             total_written += seed_pair_rows!(admission_event, affected_ticket_type_ids)
             processed_ids << admission_event.id
-            last_id = [last_id, admission_event.id].max
           end
         end
       end
 
-      Progress.new(processed_event_ids: processed_ids, written_rows: total_written, last_event_id: last_id)
+      Progress.new(processed_event_ids: processed_ids, written_rows: total_written,
+        last_event_id: last_id, scanned_count: batch_ids.size)
     end
 
     private

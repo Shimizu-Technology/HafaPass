@@ -121,13 +121,23 @@ module Api
           }
         end
 
+        MANAGER_REVIEW_PAGE_SIZE = 50
+        MANAGER_REVIEW_MAX_PAGE = 20
+
         # Organizer-visible list of offline cash journals routed to manager
         # reconciliation (no automatic admission): any mixed cart with a
-        # post-cutoff or ambiguous line is kept here until finance resolves it.
+        # post-cutoff or ambiguous line is kept here until finance resolves
+        # it. Bounded by a page cursor so an operator cannot wedge the
+        # endpoint by stacking hundreds of unresolved reviews.
         def manager_review_offline_cash
           response.headers["Cache-Control"] = "private, no-store"
-          orders = @event.orders.where("offline_cash_details -> 'manager_review' = 'true'::jsonb")
-            .where(status: [:completed, :pending]).order(:created_at)
+          page = (params[:page].presence || 1).to_i.clamp(1, MANAGER_REVIEW_MAX_PAGE)
+          orders = @event.orders
+            .where("offline_cash_details -> 'manager_review' = 'true'::jsonb")
+            .where(status: [:completed, :pending])
+            .order(:created_at)
+            .limit(MANAGER_REVIEW_PAGE_SIZE)
+            .offset((page - 1) * MANAGER_REVIEW_PAGE_SIZE)
           render json: {
             orders: orders.map do |order|
               {
@@ -137,7 +147,8 @@ module Api
                 pack_id: order.offline_cash_details&.dig("pack_id"),
                 total_cents: order.total_cents
               }
-            end
+            end,
+            page: page, page_size: MANAGER_REVIEW_PAGE_SIZE
           }
         end
 

@@ -66,14 +66,25 @@ describe('offline cash sync', () => {
       current: isCurrent, requestApi, onChange }))
     await waitFor(() => expect(onChange).toHaveBeenCalledWith(42))
     expect(result.current.journal.queue).toEqual([])
-    expect(result.current.journal.pack.terminal).toBe('voided')
+    // With the p1.07 fence, a `pack_voided: true` sync response on an
+    // unconfirmed pack marks the pack voided locally but keeps the token so
+    // the cashier can still confirm stop-and-handoff. Only a server-confirmed
+    // handoff archives the pack with `terminal: 'voided'`.
+    expect(result.current.journal.pack.voided).toBe(true)
+    expect(result.current.journal.pack.token).toBe('signed-pack')
+    expect(result.current.journal.pack.terminal).toBeUndefined()
     expect(result.current.journal.attention.map(({ key, refusal }) => [key, refusal.status])).toEqual([
       ['first', 403], ['second', 422],
     ])
     expect(requestApi.mock.calls[0][2].device_id).toBe('current-device')
     await act(() => result.current.close())
     expect(result.current.error).toBe('closeError')
-    expect(requestApi).toHaveBeenCalledTimes(3)
+    // Three sync calls plus zero or more `offline_pack_status` polls (the
+    // pack is now preserved on `pack_voided`, so the poll may fire). The
+    // important invariant is that no extra sync was attempted after the queue
+    // drained.
+    const syncCalls = requestApi.mock.calls.filter(call => call[1].endsWith('/sync_offline_cash'))
+    expect(syncCalls).toHaveLength(3)
   })
 
   it('checks a pack with an empty queue on reconnect and archives both journals after manual resolution', async () => {
@@ -181,7 +192,7 @@ describe('offline cash sync', () => {
     expect(result.current.error).toBe('saveError')
   })
 
-  it('handoff: older API that 404s on the new route surfaces a translated error, keeps the pack usable', async () => {
+  it('handoff: older API that 404s on the new route surfaces a translated error and clears the local seal', async () => {
     vi.stubGlobal('indexedDB', {})
     let journal = { pack: { id: 15, token: 'signed-pack', items: [], handoff_confirmed_at: null },
       deviceId: 'dev', queue: [], attention: [], resolved: [] }
@@ -202,8 +213,87 @@ describe('offline cash sync', () => {
     // Pack stays usable (no server ack), token preserved so a retry works.
     expect(result.current.journal.pack).toBeDefined()
     expect(result.current.journal.pack.handoff_confirmed_at).toBeNull()
-    // The local seal is cleared so the cashier can retry.
+    // Only a definitive 404 clears the local seal (the route itself is gone).
     expect(result.current.journal.handoffPending).toBeFalsy()
+  })
+
+  it('handoff: network error keeps the seal persisted so retry reuses the exact digest', async () => {
+    vi.stubGlobal('indexedDB', {})
+    const resolved = { key: 'box-office-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', pack_id: 15,
+      occurred_at: '2026-12-02T01:30:00.000Z',
+      total_cents: 1700, tendered_cents: 2000, change_cents: 300,
+      line_items: [{ ticket_type_id: 31, quantity: 1, unit_price_cents: 1700 }] }
+    let journal = { pack: { id: 15, token: 'signed-pack', device_id: 'dev', items: [{ ticket_type_id: 31, remaining: 5 }],
+      handoff_confirmed_at: null },
+      deviceId: 'dev', queue: [], attention: [], resolved: [resolved] }
+    vi.mocked(offlineCashJournal).mockImplementation(async (_scope, update) => {
+      journal = structuredClone(journal); update?.(journal); return journal
+    })
+    let requestCount = 0
+    const requestApi = vi.fn().mockImplementation(async (_, path) => {
+      if (path.endsWith('/offline_pack_status')) return { data: { status: 'open' } }
+      if (path.endsWith('/handoff_offline_pack')) {
+        requestCount += 1
+        if (requestCount === 1) {
+          // Network/timeout: no `response` property.
+          throw Object.assign(new Error('timeout'), { code: 'ECONNABORTED' })
+        }
+        return { data: { id: 15, handoff_confirmed_at: '2026-12-05T01:00:00Z',
+          handoff_journal_digest: 'srv_digest', replayed: true, after_void: false } }
+      }
+      return { data: {} }
+    })
+    const { result } = renderHook(() => useOfflineCash({ scope: 'op', eventId: 8, current: isCurrent, requestApi, onChange: vi.fn() }))
+    await waitFor(() => expect(result.current.journal?.pack).toBeDefined())
+
+    await act(async () => { await result.current.handoff() })
+    // Seal persists — queueCash stays refused and the next handoff posts
+    // exactly the same entries and digest.
+    expect(result.current.journal.handoffPending).toBeTruthy()
+    expect(result.current.journal.handoffPending.packId).toBe(15)
+    const firstEntries = result.current.journal.handoffPending.entries
+    const firstDigest = result.current.journal.handoffPending.digest
+    expect(firstDigest).toMatch(/^[0-9a-f]{64}$/)
+
+    let refused
+    await act(async () => { refused = await result.current.queueCash({ 31: 1 }, 2000, null) })
+    expect(refused).toBeUndefined()
+
+    await act(async () => { await result.current.handoff() })
+    const retryCall = requestApi.mock.calls.filter(c => c[1].endsWith('/handoff_offline_pack'))[1]
+    expect(retryCall[2].journal_digest).toBe(firstDigest)
+    expect(retryCall[2].journal_entries).toEqual(firstEntries)
+    expect(result.current.journal.pack.handoff_confirmed_at).toBe('2026-12-05T01:00:00Z')
+    expect(result.current.journal.handoffPending).toBeNull()
+  })
+
+  it('sync: a pack_voided response on an unconfirmed pack preserves the token for the handoff', async () => {
+    vi.stubGlobal('indexedDB', {})
+    const sale = { key: 'box-office-queued', pack_id: 15, occurred_at: '2026-12-02T01:30:00.000Z',
+      total_cents: 1700, tendered_cents: 2000, change_cents: 300,
+      line_items: [{ ticket_type_id: 31, quantity: 1, unit_price_cents: 1700 }] }
+    let journal = { pack: { id: 15, token: 'signed-pack', device_id: 'dev', items: [{ ticket_type_id: 31, remaining: 5 }],
+      handoff_confirmed_at: null },
+      deviceId: 'dev', queue: [sale], attention: [], resolved: [] }
+    vi.mocked(offlineCashJournal).mockImplementation(async (_scope, update) => {
+      journal = structuredClone(journal); update?.(journal); return journal
+    })
+    const requestApi = vi.fn().mockImplementation(async (_, path) => {
+      if (path.endsWith('/sync_offline_cash')) return { data: { id: 99, pack_voided: true, offline_cash_details: {} } }
+      if (path.endsWith('/offline_pack_status')) return { data: { status: 'voided' } }
+      return { data: {} }
+    })
+    const { result } = renderHook(() => useOfflineCash({ scope: 'op', eventId: 8, current: isCurrent, requestApi, onChange: vi.fn() }))
+    await waitFor(() => expect(result.current.journal?.pack).toBeDefined())
+
+    await act(() => result.current.sync())
+
+    // Queue drained but the pack and its signed token are preserved so the
+    // cashier can still confirm the handoff.
+    expect(result.current.journal.pack).toBeDefined()
+    expect(result.current.journal.pack.token).toBe('signed-pack')
+    expect(result.current.journal.pack.voided).toBe(true)
+    expect(result.current.journal.pack.handoff_confirmed_at).toBeNull()
   })
 
   it('does not release tickets for a partly refunded sale sent to manual review', async () => {

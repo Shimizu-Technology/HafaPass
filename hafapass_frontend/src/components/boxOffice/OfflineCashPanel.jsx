@@ -194,7 +194,9 @@ export default function OfflineCashPanel({
           <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm font-semibold text-amber-950">{t('offlineCash.mode')}</p>
           {!pack && <p className="text-sm text-neutral-700">{t('offlineCash.noPack')}</p>}
           {pack && unavailable && <p role="status" className="text-sm text-neutral-700">
-            {t(pack.voided || pack.terminal === 'voided' ? 'offlineCash.voided' : pack.terminal || journal.closing ? 'offlineCash.closing' : packTime >= closeTime ? 'offlineCash.expired' : 'offlineCash.early')}
+            {sealed
+              ? t('offlineCash.sealed', { defaultValue: 'Offline sales are stopped while the handoff lands.' })
+              : t(pack.voided || pack.terminal === 'voided' ? 'offlineCash.voided' : pack.terminal || journal.closing ? 'offlineCash.closing' : packTime >= closeTime ? 'offlineCash.expired' : 'offlineCash.early')}
           </p>}
           {pack && !unavailable && pack.items.every(type => type.remaining === 0) &&
             <p role="status" className="text-sm font-medium text-amber-950">{t('offlineCash.exhausted')}</p>}

@@ -99,5 +99,20 @@ RSpec.describe "p1.07 offline cash handoff and cutoffs migrations", :non_transac
     expect(shape&.validated?).to be(true)
     handoff = connection.check_constraints("offline_cash_packs").find { |c| c.name == "offline_cash_packs_handoff_shape_valid" }
     expect(handoff&.validated?).to be(true)
+  ensure
+    # Safety net: a mid-test failure must NOT leave later specs on this
+    # database staring at an incomplete schema. Re-run any missing versions
+    # so the round-trip never strands the DB in a partial state (Sonnet S-H).
+    connection = ApplicationRecord.connection
+    applied = connection.select_values("SELECT version FROM schema_migrations").to_set
+    missing = p107_versions.reject { |version| applied.include?(version) }
+    missing.each do |version|
+      migration = context.migrations.find { |m| m.version.to_s == version }
+      next unless migration
+
+      ActiveRecord::Migration.suppress_messages do
+        ActiveRecord::Migrator.new(:up, [migration], ActiveRecord::SchemaMigration.new(connection.pool), ActiveRecord::InternalMetadata.new(connection.pool)).migrate
+      end
+    end
   end
 end

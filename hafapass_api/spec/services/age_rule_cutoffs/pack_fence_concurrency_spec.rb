@@ -79,42 +79,54 @@ RSpec.describe "p1.07 pack fence concurrency", :non_transactional do
     worker&.join(10)
   end
 
-  it "night age edit vs pass-inclusion update — committed cutoffs follow the locked pass links" do
+  it "night age edit vs pass-inclusion update — a concurrent pass-link insert raises LockSetChanged, the editor retries, and commits cutoffs for direct + pass pairs" do
     admission_event = restricted_event(min_age: :all_ages)
     selling_event = restricted_event(min_age: :all_ages)
     direct_type = create(:ticket_type, event: admission_event, quantity_available: 3)
     pass_type = create(:ticket_type, event: selling_event, is_pass: true)
 
-    # Hold the admission event first. The pass-inclusion writer takes the
-    # same event lock and will wait behind us.
-    while_blocked(
-      lambda { admission_event.lock!("FOR NO KEY UPDATE") },
-      lambda do
-        # Writer B: add pass_type as a child of admission_event.
-        Passes::Locking.with_lock_retry do
-          ActiveRecord::Base.transaction do
-            organization.lock!("FOR KEY SHARE")
-            events_to_lock = organization.events.where(id: [admission_event.id, selling_event.id]).to_a
-            Passes::Locking.lock_events!(events_to_lock)
-            TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: admission_event)
-          end
+    # Writer thread: a true second connection that inserts the pass link
+    # between the editor's initial pluck and its recheck. It waits on
+    # `editor_paused` so the committed row lands after the editor took its
+    # (empty) pass_event_ids snapshot but before the under-lock recheck.
+    editor_paused = Queue.new
+    writer_done = Queue.new
+    writer_thread = Thread.new do
+      ApplicationRecord.connection_pool.with_connection do |conn|
+        editor_paused.pop
+        conn.transaction do
+          TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: admission_event)
         end
+        writer_done << :done
       end
-    )
+    end
 
-    # After both commit, the editor runs its tightening. The lock_set must
-    # now include selling_event because the pass link exists, and cutoff
-    # rows must land for both direct and pass types.
+    # Stub pass_selling_event_ids_for for the editor's FIRST call only; the
+    # recheck uses the original method against the (now committed) row.
+    calls = Concurrent::AtomicFixnum.new(0)
+    allow(AgeRuleCutoffs::PackFence).to receive(:pass_selling_event_ids_for).and_wrap_original do |orig, event_id|
+      next orig.call(event_id) unless event_id == admission_event.id
+
+      if calls.increment == 1
+        editor_paused << :signal
+        writer_done.pop
+        []
+      else
+        orig.call(event_id)
+      end
+    end
+
+    editor_attempts = Concurrent::AtomicFixnum.new(0)
     Passes::Locking.with_lock_retry do
+      editor_attempts.increment
       ActiveRecord::Base.transaction do
         organization.lock!("FOR KEY SHARE")
         pass_event_ids = AgeRuleCutoffs::PackFence.pass_selling_event_ids_for(admission_event.id)
         events_to_lock = organization.events.where(id: [admission_event.id, *pass_event_ids]).to_a
-        locked_events = Passes::Locking.lock_events!(events_to_lock)
+        locked = Passes::Locking.lock_events!(events_to_lock)
         rechecked = AgeRuleCutoffs::PackFence.pass_selling_event_ids_for(admission_event.id)
-        if (rechecked - locked_events.map(&:id)).any?
-          raise Passes::Locking::LockSetChanged, "grew"
-        end
+        raise Passes::Locking::LockSetChanged, "grew" if (rechecked - locked.map(&:id)).any?
+
         affected = AgeRuleCutoffs::PackFence.affected_ticket_type_ids_for(admission_event.id).sort
         TicketType.where(id: affected).order(:id).lock.load
         admission_event.reload.update!(age_restriction: :eighteen_plus)
@@ -125,36 +137,58 @@ RSpec.describe "p1.07 pack fence concurrency", :non_transactional do
         )
       end
     end
+    writer_thread.join(10)
 
+    # LockSetChanged retry path was exercised with a real second-connection
+    # commit, and cutoffs land for the final (direct + pass) link set.
+    expect(editor_attempts.value).to be >= 2
     rows = AgeRuleCutoff.where(admission_event_id: admission_event.id).order(:selling_ticket_type_id).to_a
     expect(rows.map(&:selling_ticket_type_id)).to contain_exactly(direct_type.id, pass_type.id)
     expect(rows).to all(have_attributes(provenance: "locked_edit", current_min_age: 18, previous_min_age: 0))
   end
 
-  it "event age edit vs pack issue — issuing a pack blocks on the event lock held by the editor" do
-    event = restricted_event
+  it "event age edit vs pack issue — the editor commits a tightening and the waiting pack issue is refused" do
+    event = restricted_event(min_age: :all_ages)
     type = create(:ticket_type, event: event, quantity_available: 3)
     door_hold(event, type, 3)
 
+    issue_exception = nil
     while_blocked(
-      lambda { event.lock!("FOR NO KEY UPDATE") },
       lambda do
-        Commerce::OfflineCash::PackManager.issue!(event: event, seller: seller,
-          device_id: SecureRandom.uuid, location: "Door",
-          line_items: [{ ticket_type_id: type.id, quantity: 1 }])
+        # Writer A: take the event lock and actually commit a tightening
+        # (age edit from all_ages to eighteen_plus) plus its cutoff row.
+        event.lock!("FOR NO KEY UPDATE")
+        event.update!(age_restriction: :eighteen_plus)
+        AgeRuleCutoffs::Recorder.record_locked_edit!(
+          event: event.reload,
+          previous_min_age: 0, current_min_age: 1,
+          selling_ticket_type_ids: [type.id]
+        )
+      end,
+      lambda do
+        # Writer B: pack issue takes the same event lock and waits. After
+        # Writer A commits the tightening, the effective rule is 18+, so
+        # pack issue raises Invalid (`PackManager.reserve!` refuses a
+        # non-zero effective age via AgeRestrictions::Resolver).
+        begin
+          Commerce::OfflineCash::PackManager.issue!(event: event, seller: seller,
+            device_id: SecureRandom.uuid, location: "Door",
+            line_items: [{ ticket_type_id: type.id, quantity: 1 }])
+        rescue Commerce::OfflineCash::Invalid => err
+          issue_exception = err
+        end
       end
     )
 
-    # After both transactions commit, the pack exists and a subsequent fence
-    # check sees it.
-    pack = OfflineCashPack.find_by(event: event)
-    expect(pack).to be_present
-    affected = AgeRuleCutoffs::PackFence.affected_ticket_type_ids_for(event.id)
-    expect(AgeRuleCutoffs::PackFence.blocking_packs(event: event, affected_ticket_type_ids: affected)).to include(pack.id)
+    expect(issue_exception).to be_a(Commerce::OfflineCash::Invalid)
+    expect(OfflineCashPack.where(event_id: event.id)).to be_empty
+    cutoff = AgeRuleCutoff.find_by(admission_event_id: event.id, selling_ticket_type_id: type.id)
+    expect(cutoff).to be_present
+    expect(cutoff.provenance).to eq("locked_edit")
   end
 
-  it "event age edit vs SyncSale upload — the upload blocks on the editor's event lock and lands post-commit" do
-    event = restricted_event
+  it "event age edit vs SyncSale upload — the upload classifies post_cutoff after the editor commits the tightening" do
+    event = restricted_event(min_age: :all_ages)
     type = create(:ticket_type, event: event, quantity_available: 3, price_cents: 1700)
     door_hold(event, type, 3)
     pack = Commerce::OfflineCash::PackManager.issue!(event: event, seller: seller,
@@ -163,22 +197,41 @@ RSpec.describe "p1.07 pack fence concurrency", :non_transactional do
 
     upload_key = "box-office-#{SecureRandom.uuid}"
     at = Time.current.iso8601(6)
+    result = nil
 
     while_blocked(
-      lambda { event.lock!("FOR NO KEY UPDATE") },
       lambda do
-        Commerce::OfflineCash::SyncSale.call(pack: OfflineCashPack.find(pack.id), key: upload_key,
+        # Writer A: tighten the event. The cutoff lands with effective_at ~=
+        # Time.current, which is AFTER the pack's opens_at (set 30 minutes
+        # from now). The upload's lower bound is `max(opens_at, created_at)`,
+        # so when Writer A commits before B, B's classifier sees the whole
+        # possible interval sitting after the tightening -> :post_cutoff.
+        event.lock!("FOR NO KEY UPDATE")
+        event.update!(age_restriction: :eighteen_plus)
+        AgeRuleCutoffs::Recorder.record_locked_edit!(
+          event: event.reload,
+          previous_min_age: 0, current_min_age: 1,
+          selling_ticket_type_ids: [type.id],
+          effective_at: pack.opens_at - 1.minute
+        )
+      end,
+      lambda do
+        result = Commerce::OfflineCash::SyncSale.call(pack: OfflineCashPack.find(pack.id), key: upload_key,
           parameters: { device_id: pack.device_id,
             line_items: [{ ticket_type_id: type.id, quantity: 1 }],
             occurred_at: at, tendered_cents: 2000, change_cents: 300 })
       end
     )
 
-    # The upload committed after the editor released its lock.
-    expect(Order.find_by(cash_sale_key: upload_key)).to be_present
+    expect(result).to be_present
+    details = result.order.offline_cash_details
+    expect(details["manager_review"]).to be(true)
+    expect(details["cart_decision"]).to eq("post_cutoff")
+    admitted = AdmissionAction.kind_admit.result_accepted.where(ticket_id: result.order.tickets.select(:id)).count
+    expect(admitted).to eq(0)
   end
 
-  it "event age edit vs Handoff — a handoff blocks on the editor's event lock" do
+  it "event age edit vs Handoff — a handoff blocks on the editor's event lock and commits after the edit" do
     event = restricted_event
     type = create(:ticket_type, event: event, quantity_available: 3)
     door_hold(event, type, 3)

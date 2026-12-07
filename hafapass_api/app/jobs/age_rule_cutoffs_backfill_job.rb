@@ -19,10 +19,11 @@ class AgeRuleCutoffsBackfillJob < ApplicationJob
       batch_size: effective_batch_size,
       historical_evidence: decode_evidence(historical_evidence)
     )
-    return if progress.processed_event_ids.empty?
-    # The final partial batch returns fewer ids than the size cap; no need to
-    # re-enqueue a tail that would process zero events.
-    return if progress.processed_event_ids.size < effective_batch_size
+    # Scan-count decides pagination: a batch full of drafts still advances
+    # the cursor so later published events above the cursor are reachable
+    # (Neon B3 / Sonnet S-D). Stop only when the scanned batch is smaller
+    # than the size cap.
+    return if progress.scanned_count.to_i < effective_batch_size
 
     self.class.perform_later(
       organization_id: organization.id,

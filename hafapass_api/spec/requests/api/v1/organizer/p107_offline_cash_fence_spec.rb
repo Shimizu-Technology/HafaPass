@@ -231,6 +231,27 @@ RSpec.describe "p1.07 offline cash pack handoff and age-rule fence", type: :requ
     end
   end
 
+  describe "DELETE a draft event after an age edit" do
+    # Confirms the `restrict_with_error` on `Event#has_many :age_rule_cutoffs`
+    # and `TicketType#has_many :age_rule_cutoffs` does NOT block destroy of a
+    # never-published draft: `Recorder.record_locked_edit!` is only called on
+    # events that `ever_published?`, so a draft edit writes no cutoff rows.
+    it "deletes a draft event cleanly after an age_restriction edit (no cutoff rows written)" do
+      draft = create(:event, organizer_profile: organizer, age_restriction: :all_ages, status: :draft)
+      create(:ticket_type, event: draft)
+
+      put "/api/v1/organizer/events/#{draft.id}",
+        params: { age_restriction: "eighteen_plus" }, headers: headers, as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(AgeRuleCutoff.where(admission_event_id: draft.id)).to be_empty
+
+      delete "/api/v1/organizer/events/#{draft.id}", headers: headers
+      expect(response).to have_http_status(:no_content)
+      expect(Event.find_by(id: draft.id)).to be_nil
+    end
+  end
+
   describe "GET /box_office/offline_cash/manager_review" do
     it "allows a :view_finance user (finance role) to list review-flagged orders" do
       event = restricted_event
@@ -242,6 +263,37 @@ RSpec.describe "p1.07 offline cash pack handoff and age-rule fence", type: :requ
 
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body["orders"]).to eq([])
+      expect(response.parsed_body["page"]).to eq(1)
+      expect(response.parsed_body["page_size"]).to be > 0
+    end
+
+    it "returns the review payload (id, reference, decisions, pack_id, total_cents) for a flagged order" do
+      event = restricted_event
+      type = create(:ticket_type, event: event, quantity_available: 3)
+      door_hold(event, type, 3)
+      pack = Commerce::OfflineCash::PackManager.issue!(event: event, seller: actor,
+        device_id: SecureRandom.uuid, location: "Door",
+        line_items: [{ ticket_type_id: type.id, quantity: 1 }])
+      flagged = create(:order, event: event, status: :completed,
+        offline_cash_details: {
+          "manager_review" => true, "cart_decision" => "post_cutoff",
+          "pack_id" => pack.id, "occurred_at" => "2026-12-07T01:00:00Z",
+          "per_line_decisions" => [{ "ticket_type_id" => type.id, "result" => "post_cutoff", "reason" => "age_rule_cutoff_post" }]
+        })
+
+      get "/api/v1/organizer/events/#{event.id}/box_office/offline_cash/manager_review",
+        headers: headers
+
+      expect(response).to have_http_status(:ok)
+      body = response.parsed_body
+      expect(body["orders"].size).to eq(1)
+      row = body["orders"].first
+      expect(row["id"]).to eq(flagged.id)
+      expect(row["pack_id"]).to eq(pack.id)
+      expect(row["occurred_at"]).to eq("2026-12-07T01:00:00Z")
+      expect(row["decisions"]).to be_an(Array)
+      expect(row["decisions"].first["result"]).to eq("post_cutoff")
+      expect(row["total_cents"]).to eq(flagged.total_cents)
     end
 
     it "denies access to a user without :view_finance in the org" do
