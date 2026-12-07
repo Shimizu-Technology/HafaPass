@@ -45,6 +45,9 @@ RSpec.describe "p1.07 offline cash handoff and cutoffs migrations", :non_transac
     expect(event_fk).not_to be_nil
     expect(type_fk).not_to be_nil
     expect(event_fk.options[:validate]).not_to eq(false)
+    # Append-only 7-year history: parents must not cascade-delete it.
+    expect(event_fk.on_delete).to eq(:restrict)
+    expect(type_fk.on_delete).to eq(:restrict)
     expect(type_fk.options[:validate]).not_to eq(false)
   end
 

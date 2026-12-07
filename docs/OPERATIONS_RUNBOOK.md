@@ -453,7 +453,7 @@ A manager void alone does **not** satisfy the handshake. After a void the cashie
 
 Uploads received after cutoff are classified per line:
 
-- **Eligible** — the pack's trusted bounds place the sale before every known tightening.
+- **Eligible** — the trusted bounds (server issue/open time as the lower bound, the receipt or sealed handoff instant as the upper bound) sit wholly inside a proven all-ages segment of the pair's rule timeline. That covers a sale before a known tightening, a sale after a relaxation (`0→18→0`), and an event with no cutoff history that is all-ages today. An event that is restricted today and has no history is never eligible: it reads as ambiguous until the backfill or evidence exists.
 - **Post-cutoff** — a server lower bound at or after the tightening instant proves the sale was taken under the new rule; the journal routes to manager reconciliation with no automatic admission.
 - **Ambiguous** — neither bound proves a side (including any sale under a `preexisting_unknown` baseline without historical evidence); route to manager reconciliation.
 

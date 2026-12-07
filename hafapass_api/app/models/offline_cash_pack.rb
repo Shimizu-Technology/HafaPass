@@ -2,7 +2,7 @@
 
 class OfflineCashPack < ApplicationRecord
   CURRENT_PACK_VERSION = 2
-  MAX_HANDOFF_ENTRIES = 1_000
+  MAX_HANDOFF_ENTRIES = 10_000
   HANDOFF_DIGEST_SHAPE = /\A[0-9a-f]{64}\z/
 
   belongs_to :event

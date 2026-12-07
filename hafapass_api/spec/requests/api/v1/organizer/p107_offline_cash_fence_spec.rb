@@ -115,6 +115,56 @@ RSpec.describe "p1.07 offline cash pack handoff and age-rule fence", type: :requ
     end
   end
 
+  describe "age_restriction value normalization at the fence" do
+    def open_pack_on_all_ages_event
+      event = restricted_event(min_age: :all_ages)
+      type = create(:ticket_type, event: event, quantity_available: 5)
+      door_hold(event, type, 5)
+      pack = Commerce::OfflineCash::PackManager.issue!(event: event, seller: actor,
+        device_id: SecureRandom.uuid, location: "Door",
+        line_items: [{ ticket_type_id: type.id, quantity: 1 }])
+      [event, pack]
+    end
+
+    [["1.0", 1.0], ["2.0", 2.0], ["integer 1", 1], ["digit string \"1\"", "1"], ["enum key", "eighteen_plus"],
+      ["integer 2", 2], ["enum key 21+", "twenty_one_plus"]].each do |label, value|
+      it "refuses a tightening sent as #{label} while a pack is open (no float bypass)" do
+        event, pack = open_pack_on_all_ages_event
+
+        put "/api/v1/organizer/events/#{event.id}", params: { age_restriction: value }, headers: headers, as: :json
+
+        expect(response).to have_http_status(:unprocessable_entity), response.body
+        expect(response.parsed_body["code"]).to eq("offline_cash_pack_blocking")
+        expect(response.parsed_body["blocking_pack_ids"]).to include(pack.id)
+        expect(event.reload.age_restriction).to eq("all_ages")
+      end
+    end
+
+    it "applies a float 1.0 tightening once the pack is handed off, with a cutoff row" do
+      event, pack = open_pack_on_all_ages_event
+      Commerce::OfflineCash::Handoff.call(pack: pack, actor: actor, device_id: pack.device_id,
+        journal_digest: Digest::SHA256.hexdigest(""), journal_entries: [])
+
+      put "/api/v1/organizer/events/#{event.id}", params: { age_restriction: 1.0 }, headers: headers, as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(event.reload.age_restriction).to eq("eighteen_plus")
+      expect(AgeRuleCutoff.where(admission_event_id: event.id).pluck(:current_min_age)).to all(eq(18))
+    end
+
+    [1.5, "abc", 7, true].each do |value|
+      it "rejects the uncastable value #{value.inspect} with 422 and changes nothing" do
+        event, = open_pack_on_all_ages_event
+
+        put "/api/v1/organizer/events/#{event.id}", params: { age_restriction: value }, headers: headers, as: :json
+
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["code"]).to eq("age_restriction_invalid")
+        expect(event.reload.age_restriction).to eq("all_ages")
+      end
+    end
+  end
+
   describe "POST /box_office/handoff_offline_pack" do
     let(:empty_digest) { Digest::SHA256.hexdigest("") }
 
@@ -228,6 +278,37 @@ RSpec.describe "p1.07 offline cash pack handoff and age-rule fence", type: :requ
         headers: auth_headers(intruder).merge("X-Organization-Id" => other_org.id.to_s)
 
       expect(response).to have_http_status(:not_found)
+    end
+  end
+
+  describe "GET /box_office/offline_cash/manager_review keyset pagination" do
+    it "walks past the first page with next_cursor and has no page ceiling" do
+      event = restricted_event
+      total = Api::V1::Organizer::BoxOfficeController::MANAGER_REVIEW_PAGE_SIZE + 3
+      created = Array.new(total) do |index|
+        create(:order, event: event, status: :completed, created_at: Time.utc(2026, 12, 1, 0, 0, index),
+          offline_cash_details: { "manager_review" => true, "pack_id" => 1, "per_line_decisions" => [] })
+      end
+      path = "/api/v1/organizer/events/#{event.id}/box_office/offline_cash/manager_review"
+
+      get path, headers: headers
+      first = response.parsed_body
+      expect(first["orders"].size).to eq(Api::V1::Organizer::BoxOfficeController::MANAGER_REVIEW_PAGE_SIZE)
+      expect(first["next_cursor"]).to be_present
+      expect(first["page"]).to eq(1)
+
+      get path, params: { cursor: first["next_cursor"] }, headers: headers
+      second = response.parsed_body
+      expect(second["orders"].map { |row| row["id"] }).to eq(created.last(3).map(&:id))
+      expect(second["next_cursor"]).to be_nil
+      expect((first["orders"] + second["orders"]).map { |row| row["id"] }).to eq(created.map(&:id))
+    end
+
+    it "rejects a malformed cursor" do
+      event = restricted_event
+      get "/api/v1/organizer/events/#{event.id}/box_office/offline_cash/manager_review",
+        params: { cursor: "not-a-cursor" }, headers: headers
+      expect(response).to have_http_status(:unprocessable_entity)
     end
   end
 

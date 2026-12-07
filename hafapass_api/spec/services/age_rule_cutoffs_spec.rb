@@ -83,8 +83,8 @@ RSpec.describe AgeRuleCutoffs do
         described_class.classify(
           admission_event_id: event.id,
           selling_ticket_type_id: ticket_type.id,
-          upper_bound_at: 10.minutes.ago,
-          lower_bound_at: 1.minute.ago
+          lower_bound_at: 10.minutes.ago,
+          upper_bound_at: 1.minute.ago
         )
       ).to eq(:ambiguous)
     end

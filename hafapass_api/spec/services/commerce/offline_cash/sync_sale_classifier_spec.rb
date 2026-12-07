@@ -147,6 +147,34 @@ RSpec.describe Commerce::OfflineCash::SyncSale, "classifier integration" do
     expect(admitted_count(result.order)).to eq(1)
   end
 
+  it "treats an uppercase spelling of the same device UUID as the same idempotent order (no duplicate)" do
+    pack
+    first = described_class.call(pack: pack.reload, key: key, parameters: sale_params)
+    expect(first.order.cash_sale_key).to eq(key)
+
+    upper_key = "box-office-#{device_id.upcase}"
+    expect(upper_key).not_to eq(key)
+    replay = nil
+    expect do
+      replay = described_class.call(pack: pack.reload, key: upper_key, parameters: sale_params)
+    end.not_to change(Order, :count)
+
+    expect(replay.replayed).to be(true)
+    expect(replay.order.id).to eq(first.order.id)
+  end
+
+  it "stores an uppercase-spelled new key in lowercase so later lowercase replays match" do
+    pack
+    upper_key = "box-office-#{device_id.upcase}"
+
+    first = described_class.call(pack: pack.reload, key: upper_key, parameters: sale_params)
+    expect(first.order.cash_sale_key).to eq(key)
+
+    again = described_class.call(pack: pack.reload, key: key, parameters: sale_params)
+    expect(again.replayed).to be(true)
+    expect(again.order.id).to eq(first.order.id)
+  end
+
   it "replays an identical digest and returns the original disposition (no second admission)" do
     pack
     tighten!(previous: 0, current: 18, effective_at: 1.minute.ago)

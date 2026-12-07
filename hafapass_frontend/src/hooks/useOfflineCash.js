@@ -147,7 +147,7 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
             // panel can tell the cashier the sale needs manual review and
             // was NOT auto-admitted.
             const managerReview = Boolean(data?.offline_cash_details?.manager_review)
-            latest.synced[sale.key] = { ...sale, order_id: data.id, manager_review: managerReview }
+            latest.synced[sale.key] = { ...sale, order_id: data.id, order_reference: data.reference ?? null, manager_review: managerReview }
             // A manager void alone does NOT satisfy the stop handshake, so
             // we keep the pack (and its signed token) until the cashier
             // confirms the handoff. Mark it voided locally so the UI can
@@ -286,12 +286,16 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
   // lost response never conflicts with itself.
   const handoff = () => run('handoffError', async () => {
     let row = await store(latest => { if (!latest.pack) throw new Error('pending') })
+    // The pack this stop was requested for. The digest awaits below can span a
+    // pack change (shift closed or voided elsewhere), so every write and the
+    // POST re-check it rather than trusting whatever pack is current later.
+    const expectedPackId = row.pack.id
 
     // A seal from a different (or missing) pack is stale: overwrite it. The
     // seal is computed from the journal as persisted, then written only if
     // the set of records is still the one we hashed; a sale queued while we
     // were hashing forces another pass so it is never left out of the seal.
-    for (let attempt = 0; attempt < 5 && row.handoffPending?.packId !== row.pack?.id; attempt += 1) {
+    for (let attempt = 0; attempt < 5 && row.handoffPending?.packId !== expectedPackId; attempt += 1) {
       let entries
       let digest
       try {
@@ -303,13 +307,15 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
       }
       const sealedKeys = entries.map(entry => entry.uuid).sort().join(',')
       row = await store(latest => {
-        if (!latest.pack) return
-        if (latest.handoffPending?.packId === latest.pack.id) return
+        if (latest.pack?.id !== expectedPackId) return
+        if (latest.handoffPending?.packId === expectedPackId) return
         if (journalUuids(latest) !== sealedKeys) return
-        latest.handoffPending = { packId: latest.pack.id, digest, entries, sealed_at: new Date().toISOString() }
+        latest.handoffPending = { packId: expectedPackId, digest, entries, sealed_at: new Date().toISOString() }
       })
+      if (row.pack?.id !== expectedPackId) throw new Error('pack_changed')
     }
-    if (row.handoffPending?.packId !== row.pack?.id) throw new Error('journal_changed')
+    if (row.pack?.id !== expectedPackId) throw new Error('pack_changed')
+    if (row.handoffPending?.packId !== expectedPackId) throw new Error('journal_changed')
 
     const pending = row.handoffPending
 
@@ -332,12 +338,15 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
       })
       return { confirmedAt, digest: pending.digest, replayed: Boolean(data?.replayed) }
     } catch (err) {
-      // Only a definitive "not processed" 404 lets us clear the seal (older
-      // API without the route). Network errors (`!status`), timeouts and 5xx
-      // might have committed the handoff on the server; keep the seal and
-      // the exact digest/entries so a retry is byte-identical.
+      // Only a definitive "not processed" answer lets us clear the seal.
+      // Network errors (`!status`), timeouts and 5xx might have committed the
+      // handoff on the server; keep the seal and the exact digest/entries so
+      // a retry is byte-identical.
+      // A 422 is the server definitively refusing this exact seal (invalid or
+      // oversized journal), so an identical retry can never succeed: clear it
+      // rather than wedge the device. 404 is an older API without the route.
       const status = err?.response?.status
-      if (status === 404) {
+      if (status === 404 || status === 422) {
         await store(latest => {
           if (latest.handoffPending?.packId === pending.packId &&
               latest.handoffPending?.digest === pending.digest) {

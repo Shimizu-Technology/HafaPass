@@ -145,21 +145,37 @@ module AgeRuleCutoffs
       written
     end
 
-    # Historical evidence is only usable when it supplies both an effective
-    # instant AND a previous_min_age that differs from the current rule (the
-    # row records a real change). Invalid shapes fall back to the
-    # preexisting_unknown baseline so the job never wedges on a bad hint.
+    # Historical evidence is only usable when it supplies a valid past
+    # effective instant AND an exact previous_min_age (0, 18 or 21) that
+    # differs from the current rule. Anything malformed, lossy or
+    # future-dated falls back to the preexisting_unknown baseline so a bad
+    # hint neither crashes the batch nor falsely proves an all-ages window.
     def valid_evidence_for(admission_event_id, ticket_type_id, current_min_age)
       row = evidence_for(admission_event_id, ticket_type_id)
       return nil unless row && row[:effective_at]
 
-      previous_min_age = row[:previous_min_age]
-      return nil if previous_min_age.nil?
-
-      previous_min_age = previous_min_age.to_i
-      return nil unless [0, 18, 21].include?(previous_min_age) && previous_min_age != current_min_age
+      previous_min_age = exact_min_age(row[:previous_min_age])
+      return nil if previous_min_age.nil? || previous_min_age == current_min_age
 
       { effective_at: row[:effective_at], previous_min_age: previous_min_age }
+    end
+
+    def exact_min_age(value)
+      number = case value
+      when Integer then value
+      when String then Integer(value, 10, exception: false) if value.match?(/\A\d+\z/)
+      end
+      [0, 18, 21].include?(number) ? number : nil
+    end
+
+    def parse_effective_at(value)
+      time = case value
+      when String then Time.iso8601(value)
+      when Time, ActiveSupport::TimeWithZone then value
+      end
+      time if time && time <= Time.current
+    rescue ArgumentError, TypeError
+      nil
     end
 
     def evidence_for(admission_event_id, ticket_type_id)
@@ -171,8 +187,8 @@ module AgeRuleCutoffs
       return nil unless effective_at
 
       {
-        previous_min_age: row[:previous_min_age] || row["previous_min_age"],
-        effective_at: effective_at.is_a?(String) ? Time.iso8601(effective_at) : effective_at
+        previous_min_age: row.key?(:previous_min_age) ? row[:previous_min_age] : row["previous_min_age"],
+        effective_at: parse_effective_at(effective_at)
       }
     end
   end

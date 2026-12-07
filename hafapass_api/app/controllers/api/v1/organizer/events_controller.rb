@@ -157,6 +157,19 @@ module Api
               current_organization.lock!("FOR KEY SHARE")
               attributes = base_attributes.deep_dup
 
+              # Cast age_restriction exactly once, before the pack fence and
+              # before @event.update, so both see the same enum value (a JSON
+              # 1.0 casts to eighteen_plus in the model). Anything the enum
+              # cannot cast is rejected rather than guessed at.
+              if attributes.key?("age_restriction")
+                normalized_age = normalize_age_restriction(attributes["age_restriction"])
+                if normalized_age.nil?
+                  return render json: { error: "age_restriction is invalid", code: "age_restriction_invalid" },
+                    status: :unprocessable_entity
+                end
+                attributes["age_restriction"] = normalized_age
+              end
+
               schedule_edit = attributes.key?("starts_at") || attributes.key?("ends_at")
               # Any request carrying `age_restriction` locks every pass selling
               # event that includes this night. We defer the real tightening
@@ -229,12 +242,7 @@ module Api
               @event.reload if age_present
               previous_enum = @event.age_restriction_before_type_cast.to_i
               requested_enum = if attributes.key?("age_restriction")
-                raw = attributes["age_restriction"]
-                if raw.is_a?(Integer) || raw.to_s =~ /\A\d+\z/
-                  raw.to_i
-                else
-                  Event.age_restrictions.fetch(raw.to_s, previous_enum)
-                end
+                Event.age_restrictions.fetch(attributes["age_restriction"])
               else
                 previous_enum
               end
@@ -935,6 +943,15 @@ module Api
 
         def urgent_notice?
           ActiveModel::Type::Boolean.new.cast(params[:urgent_notice]) == true
+        end
+
+        AGE_RESTRICTION_DIGITS = /\A\d+\z/
+
+        # Returns the enum key ("all_ages", ...) the model would store, or nil.
+        def normalize_age_restriction(raw)
+          value = raw.is_a?(String) && raw.match?(AGE_RESTRICTION_DIGITS) ? raw.to_i : raw
+          cast = Event.type_for_attribute("age_restriction").cast(value).to_s
+          Event.age_restrictions.key?(cast) ? cast : nil
         end
 
         def event_params

@@ -13,17 +13,24 @@ module Commerce
         @seller = pack.seller
         raise WrongDevice unless parameters[:device_id] == pack.device_id
 
-        @key = key.to_s
+        raw_key = key.to_s
         @request = request
         @quantities = OfflineCash.quantities(parameters[:line_items], maximum: MAX_SALE_QUANTITY)
         @occurred_at = Time.iso8601(parameters[:occurred_at].to_s).utc
         @tendered = Integer(parameters[:tendered_cents].to_s, exception: false)
         @change = Integer(parameters[:change_cents].to_s, exception: false)
         @recover_online = parameters[:recover_online] == true
-        unless @key.start_with?("box-office-") && DEVICE_ID.match?(@key.delete_prefix("box-office-")) &&
+        unless raw_key.start_with?("box-office-") && DEVICE_ID.match?(raw_key.delete_prefix("box-office-")) &&
             @tendered&.between?(0, MAX_TENDER_CENTS) && @change&.between?(0, @tendered)
           raise Invalid
         end
+
+        # `orders.cash_sale_key` is a case-sensitive unique index, but the UUID
+        # is the same device record whatever its spelling. Store and match the
+        # lowercase form; `@raw_key` stays only so an order written before this
+        # normalization (with a differently cased key) is still found.
+        @raw_key = raw_key
+        @key = raw_key.downcase
       rescue ArgumentError
         raise Invalid
       end
@@ -31,7 +38,7 @@ module Commerce
       def call
         result = OfflineCash.with_door_locks(@event, @seller) do
           @pack.reload
-          existing = Order.find_by(cash_sale_key: @key)
+          existing = Order.find_by(cash_sale_key: [@key, @raw_key].uniq)
           if existing&.offline_cash_details
             raise Conflict unless existing.offline_cash_details["digest"] == digest
 

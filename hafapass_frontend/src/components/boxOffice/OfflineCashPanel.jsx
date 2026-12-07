@@ -42,6 +42,12 @@ export default function OfflineCashPanel({
   const packTime = clock + (pack?.clockOffset ?? 0)
   // A sealed handoff (locally pending OR server-confirmed) also freezes
   // sales (design-p1.md:122).
+  // Sales that synced but were routed to manager review: the cash was taken
+  // and the order exists, but nobody was admitted automatically. Kept apart
+  // from upload failures so these completed orders are never re-submitted.
+  const reviewSales = [journal?.synced, ...(journal?.archives ?? []).map(archive => archive.synced)]
+    .flatMap(synced => Object.values(synced ?? {}))
+    .filter(sale => sale?.manager_review)
   const sealPending = Boolean(pack && journal?.handoffPending?.packId === pack.id)
   const sealed = Boolean(pack?.handoff_confirmed_at) || sealPending
   const unavailable = !pack || pack.voided || pack.terminal || journal.closing || sealed ||
@@ -148,6 +154,22 @@ export default function OfflineCashPanel({
                 onClick={() => { setPreparing(false); setAllotments({}); void close() }}>{t('offlineCash.close')}</button>
             )}
           </div>
+        </div>
+      )}
+
+      {reviewSales.length > 0 && (
+        <div role="alert" data-testid="manager-review-sales" className="space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+          <h3 className="font-semibold">
+            {t('offlineCash.managerReview', { count: reviewSales.length, defaultValue: 'Needs manager review: nobody was admitted automatically' })}
+          </h3>
+          <p>{t('offlineCash.managerReviewHelp', { defaultValue: 'These sales synced and the cash is recorded, but the age rule changed or the sale time could not be proven. Do not sell again. A manager admits these buyers after checking ID.' })}</p>
+          <ul className="list-disc pl-5">
+            {reviewSales.map(sale => (
+              <li key={sale.key}>
+                {sale.order_reference ?? `#${sale.order_id}`} · {formatMoneyCents(sale.total_cents ?? 0)}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 

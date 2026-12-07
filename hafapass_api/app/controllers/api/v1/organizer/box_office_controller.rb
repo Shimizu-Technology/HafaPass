@@ -33,7 +33,7 @@ module Api
             line_items: [:ticket_type_id, :quantity])
           result = Commerce::OfflineCash::SyncSale.call(pack: @offline_pack, key: request.headers["Idempotency-Key"],
             parameters: attributes, request: request)
-          render json: { id: result.order.id, pack_voided: @offline_pack.voided_at.present?, offline_cash_details: result.order.offline_cash_details },
+          render json: { id: result.order.id, reference: result.order.reference, pack_voided: @offline_pack.voided_at.present?, offline_cash_details: result.order.offline_cash_details },
             status: result.replayed ? :ok : :created
         rescue Commerce::CheckoutLock::Busy => e
           render_offline_busy(e)
@@ -122,24 +122,32 @@ module Api
         end
 
         MANAGER_REVIEW_PAGE_SIZE = 50
-        MANAGER_REVIEW_MAX_PAGE = 20
 
         # Organizer-visible list of offline cash journals routed to manager
         # reconciliation (no automatic admission): any mixed cart with a
         # post-cutoff or ambiguous line is kept here until finance resolves
-        # it. Bounded by a page cursor so an operator cannot wedge the
-        # endpoint by stacking hundreds of unresolved reviews.
+        # it. Keyset-paginated on (created_at, id): pass the previous
+        # response's `next_cursor` as `cursor` to continue. There is no page
+        # ceiling, so no unresolved review is ever unreachable.
         def manager_review_offline_cash
           response.headers["Cache-Control"] = "private, no-store"
-          page = (params[:page].presence || 1).to_i.clamp(1, MANAGER_REVIEW_MAX_PAGE)
-          orders = @event.orders
+          scope = @event.orders
             .where("offline_cash_details -> 'manager_review' = 'true'::jsonb")
             .where(status: [:completed, :pending])
-            .order(:created_at)
-            .limit(MANAGER_REVIEW_PAGE_SIZE)
-            .offset((page - 1) * MANAGER_REVIEW_PAGE_SIZE)
+            .order(:created_at, :id)
+          if params[:cursor].present?
+            created_at, id = decode_manager_review_cursor(params[:cursor])
+            return render json: { error: "cursor is invalid" }, status: :unprocessable_entity unless id
+
+            scope = scope.where("(orders.created_at, orders.id) > (?, ?)", created_at, id)
+          elsif params[:page].to_i > 1
+            scope = scope.offset((params[:page].to_i - 1) * MANAGER_REVIEW_PAGE_SIZE)
+          end
+          rows = scope.limit(MANAGER_REVIEW_PAGE_SIZE + 1).to_a
+          more = rows.size > MANAGER_REVIEW_PAGE_SIZE
+          rows = rows.first(MANAGER_REVIEW_PAGE_SIZE)
           render json: {
-            orders: orders.map do |order|
+            orders: rows.map do |order|
               {
                 id: order.id, reference: order.reference,
                 occurred_at: order.offline_cash_details&.dig("occurred_at"),
@@ -148,7 +156,8 @@ module Api
                 total_cents: order.total_cents
               }
             end,
-            page: page, page_size: MANAGER_REVIEW_PAGE_SIZE
+            page: [params[:page].to_i, 1].max, page_size: MANAGER_REVIEW_PAGE_SIZE,
+            next_cursor: more ? encode_manager_review_cursor(rows.last) : nil
           }
         end
 
@@ -336,6 +345,18 @@ module Api
         end
 
         private
+
+        def encode_manager_review_cursor(order)
+          Base64.urlsafe_encode64("#{order.created_at.utc.iso8601(6)}|#{order.id}", padding: false)
+        end
+
+        def decode_manager_review_cursor(cursor)
+          timestamp, id = Base64.urlsafe_decode64(cursor.to_s).split("|", 2)
+          id = Integer(id, 10)
+          [Time.iso8601(timestamp), id]
+        rescue ArgumentError, TypeError
+          nil
+        end
 
         def set_offline_pack
           response.headers["Cache-Control"] = "private, no-store"

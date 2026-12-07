@@ -18,7 +18,7 @@ class AddOfflineCashPackHandoffAndCutoffs < ActiveRecord::Migration[8.1]
         AND handoff_journal_digest ~ '^[0-9a-f]{64}$'
         AND handoff_journal_entries IS NOT NULL
         AND jsonb_typeof(handoff_journal_entries) = 'array'
-        AND jsonb_array_length(handoff_journal_entries) <= 1000
+        AND jsonb_array_length(handoff_journal_entries) <= 10000
       )
     )
   SQL
@@ -79,8 +79,8 @@ class AddOfflineCashPackHandoffAndCutoffs < ActiveRecord::Migration[8.1]
       t.check_constraint CUTOFF_VALID, name: "age_rule_cutoffs_shape_valid", validate: false
     end
     add_foreign_key :age_rule_cutoffs, :events, column: :admission_event_id,
-      on_delete: :cascade, validate: false
+      on_delete: :restrict, validate: false
     add_foreign_key :age_rule_cutoffs, :ticket_types, column: :selling_ticket_type_id,
-      on_delete: :cascade, validate: false
+      on_delete: :restrict, validate: false
   end
 end
