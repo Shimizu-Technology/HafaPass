@@ -127,7 +127,14 @@ module Commerce
     end
 
     def ready_to_evaluate_dispute?
-      order.completed_at.present? && earned_cents.positive?
+      # Align with the kind-3 DB guard's fulfilled-sale definition: the guard
+      # accepts a NULL `completed_at` when the order's legacy status is one of
+      # the settled sale statuses (completed / refunded / partially_refunded).
+      # Mirroring that here keeps a lost-dispute webhook on a legacy settled
+      # order from skipping silently just because `completed_at` is NULL.
+      fulfilled = order.completed_at.present? ||
+        order.completed? || order.refunded? || order.partially_refunded?
+      fulfilled && earned_cents.positive?
     end
 
     # Pure recompute used by the finance credit path. Never writes.
@@ -434,6 +441,13 @@ module Commerce
       late_won - applied_late_win_dispute_ids(late_won)
     end
 
+    # A late-win dispute counts as "applied" only when EXPLICIT evidence names
+    # it: a kind-3 `dispute_reversal` ledger row, a `PromoterCommissionSaleEffect`
+    # with its dispute_id, or a refund sale-effect journal whose
+    # `covered_dispute_ids` contains the dispute. A legacy
+    # `commission:refund:<id>` ledger row cannot prove it: pre-p1.14 refund
+    # writers never consulted disputes, so `occurred_at >= dispute.closed_at`
+    # is not evidence the dispute's share was absorbed.
     def applied_late_win_dispute_ids(dispute_ids)
       booked = PromoterCommissionEntry.where(order_id: order.id,
         dispute_id: dispute_ids,
@@ -444,32 +458,7 @@ module Commerce
         .where.not(refund_id: nil)
         .where("covered_dispute_ids && ARRAY[?]::bigint[]", dispute_ids)
         .pluck(Arel.sql("unnest(covered_dispute_ids)"))
-      legacy = legacy_refund_absorbed_dispute_ids(dispute_ids)
-      (booked + direct_journal + covered + legacy).uniq & dispute_ids
-    end
-
-    # Pre-p1.14 refund writers absorbed a lost dispute's share into a
-    # `commission:refund:<id>` ledger row without creating a sale-effects
-    # journal row. Those rows look like "legacy no-journal refund reversals
-    # whose timestamp is on or after the dispute was closed" and must count
-    # as applied so finance can approve a late-win credit cleanly.
-    def legacy_refund_absorbed_dispute_ids(dispute_ids)
-      return [] if dispute_ids.empty?
-
-      journal_refund_ids = PromoterCommissionSaleEffect.where(order_id: order.id)
-        .where.not(refund_id: nil).pluck(:refund_id)
-      legacy_reversals = PromoterCommissionEntry.where(order_id: order.id,
-        kind: PromoterCommissionEntry.kinds[:refund_reversal])
-      legacy_reversals = legacy_reversals.where.not(refund_id: journal_refund_ids) if journal_refund_ids.any?
-      return [] unless legacy_reversals.exists?
-
-      disputes = order.disputes.where(id: dispute_ids)
-      disputes.filter_map do |dispute|
-        threshold = dispute.closed_at || dispute.created_at
-        next unless threshold
-
-        dispute.id if legacy_reversals.where("occurred_at >= ?", threshold).exists?
-      end
+      (booked + direct_journal + covered).uniq & dispute_ids
     end
 
     def current_refund_id

@@ -5793,7 +5793,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     BEGIN
       IF NEW.reconciliation_exception_id IS NOT NULL THEN
         SELECT order_id INTO excp_order FROM reconciliation_exceptions WHERE id = NEW.reconciliation_exception_id;
-        IF excp_order IS NOT NULL AND excp_order <> NEW.order_id THEN
+        -- `IS DISTINCT FROM` treats NULL as a distinct value: a direct writer
+        -- cannot attach an exception whose `order_id` is NULL (or whose row is
+        -- missing) to a `promoter_commission_adjustment` either.
+        IF excp_order IS DISTINCT FROM NEW.order_id THEN
           RAISE EXCEPTION 'Commission adjustment: exception % does not belong to order %', NEW.reconciliation_exception_id, NEW.order_id
             USING ERRCODE = '23514';
         END IF;

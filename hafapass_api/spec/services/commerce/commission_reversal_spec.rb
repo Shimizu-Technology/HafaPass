@@ -222,6 +222,183 @@ RSpec.describe Commerce::CommissionReversal do
     end
   end
 
+  describe "ready_to_evaluate_dispute? (fulfilled-sale alignment with the kind-3 DB guard)" do
+    def legacy_owning_payment
+      ActiveRecord::Base.connection.execute("ALTER TABLE orders DISABLE TRIGGER orders_fulfillment_guard")
+      Order.where(id: order.id).update_all(fulfilled_by_payment_id: nil)
+      ActiveRecord::Base.connection.execute("ALTER TABLE orders ENABLE TRIGGER orders_fulfillment_guard")
+      payment = order.payments.create!(provider: "stripe", provider_environment: "live",
+        provider_platform_account_id: "acct", provider_payment_id: "pi_legacy_#{SecureRandom.hex(3)}",
+        idempotency_key: "p:legacy:#{SecureRandom.hex(3)}", amount_cents: 10_000,
+        currency: "usd", status: :succeeded)
+      Order.where(id: order.id).update_all(fulfilled_by_payment_id: payment.id)
+      payment
+    end
+
+    it "evaluates and books a dispute reversal on a settled legacy order (status completed, completed_at NULL) with earned commission" do
+      payment = legacy_owning_payment
+      # Simulate a legacy fulfilled sale: legacy settled status + NULL
+      # completed_at. The kind-3 DB guard accepts this (`ord.status IN
+      # SALE_STATUSES`), and `ready_to_evaluate_dispute?` must agree so the
+      # dispute reversal doesn't silently skip.
+      ActiveRecord::Base.connection.execute(<<~SQL)
+        UPDATE orders SET status = #{Order.statuses[:completed]}, completed_at = NULL WHERE id = #{order.id}
+      SQL
+      order.reload
+      expect(order.completed_at).to be_nil
+      expect(order.completed?).to be(true)
+      expect(order.promoter_commission_entries.earned.sum(:amount_cents)).to eq(1_000)
+
+      dispute = Dispute.create!(order: order, payment: payment, provider: "stripe",
+        provider_dispute_id: "dp_legacy_#{SecureRandom.hex(3)}", amount_cents: 1_000,
+        currency: "usd", status: :lost, opened_at: 1.day.ago, closed_at: Time.current)
+      result = described_class.call(order: order.reload, source: dispute)
+
+      expect(result.applied?).to be(true)
+      expect(result.new_amount_cents).to be > 0
+      expect(order.promoter_commission_entries.dispute_reversal
+        .where(dispute_id: dispute.id).count).to eq(1)
+    end
+  end
+
+  describe "late-win applied-dispute evidence requires explicit coverage (no timestamp heuristic)" do
+    let(:finance) do
+      create(:organization_membership, organization: event.organization,
+        user: create(:user), role: :finance).user
+    end
+
+    def owning_payment
+      ActiveRecord::Base.connection.execute("ALTER TABLE orders DISABLE TRIGGER orders_fulfillment_guard")
+      Order.where(id: order.id).update_all(fulfilled_by_payment_id: nil)
+      ActiveRecord::Base.connection.execute("ALTER TABLE orders ENABLE TRIGGER orders_fulfillment_guard")
+      payment = order.payments.create!(provider: "stripe", provider_environment: "live",
+        provider_platform_account_id: "acct", provider_payment_id: "pi_lw_#{SecureRandom.hex(3)}",
+        idempotency_key: "p:lw:#{SecureRandom.hex(3)}", amount_cents: 10_000,
+        currency: "usd", status: :succeeded)
+      Order.where(id: order.id).update_all(fulfilled_by_payment_id: payment.id)
+      payment
+    end
+
+    it "a legacy no-journal refund_reversal after dispute.closed_at does NOT mark the dispute applied, so a later refund stays off the unapplied-late-win pool" do
+      payment = owning_payment
+      # Seed a late-won dispute with NO kind-3 row, NO sale-effect journal
+      # row and NO covered_dispute_ids referencing it. The only commission
+      # evidence is a legacy pre-p1.14 refund_reversal ledger row with a
+      # timestamp AFTER dispute.closed_at — the timestamp-only heuristic
+      # would have claimed it covered the loss; the stricter rule must not.
+      dispute = Dispute.create!(order: order, payment: payment, provider: "stripe",
+        provider_dispute_id: "dp_legacy_no_journal_#{SecureRandom.hex(3)}",
+        amount_cents: 5_000, currency: "usd",
+        status: :lost, opened_at: 2.days.ago, closed_at: 1.day.ago)
+      dispute.update!(loss_reversed_at: Time.current)
+      legacy_refund = Refund.create!(order: order, status: :succeeded, amount_cents: 1,
+        currency: "usd", provider: "cash", idempotency_key: "cash:legacy_pre",
+        succeeded_at: Time.current, reason: "buyer_requested")
+      PromoterCommissionEntry.create!(promoter: promoter, order: order,
+        kind: :refund_reversal, amount_cents: -10, currency: "usd",
+        idempotency_key: "commission:refund:legacy_pre",
+        occurred_at: Time.current, refund_id: legacy_refund.id)
+      # No PromoterCommissionSaleEffect row for the legacy refund (legacy
+      # writers didn't journal). No covered_dispute_ids.
+      expect(PromoterCommissionSaleEffect.where(order_id: order.id).count).to eq(0)
+
+      # A LATER sale-owned refund evaluates. Because the late-won dispute is
+      # unapplied by the stricter rule, it stays out of the loss pool so the
+      # new refund cannot "re-collect" that unbooked loss.
+      later_refund = Refund.create!(order: order, status: :succeeded, amount_cents: 2_000,
+        currency: "usd", provider: "cash", idempotency_key: "cash:later",
+        succeeded_at: Time.current, reason: "buyer_requested")
+      order.order_items.first.refund_items.create!(refund: later_refund, quantity: 0, amount_cents: 2_000,
+        organizer_proceeds_cents: 2_000, fee_cents: 0, organizer_fee_cents: 0, tax_cents: 0)
+      result = described_class.call(order: order.reload, source: later_refund)
+
+      # Cumulative returned proceeds = 2,000 (NOT 2,000 + 5,000 dispute).
+      # Target at 10% = 200.
+      expect(result.target_cents).to eq(200)
+    end
+
+    it "the same legacy-no-journal shape is NOT eligible for a late-win credit" do
+      payment = owning_payment
+      dispute = Dispute.create!(order: order, payment: payment, provider: "stripe",
+        provider_dispute_id: "dp_legacy_no_credit_#{SecureRandom.hex(3)}",
+        amount_cents: 5_000, currency: "usd",
+        status: :lost, opened_at: 2.days.ago, closed_at: 1.day.ago)
+      legacy_refund = Refund.create!(order: order, status: :succeeded, amount_cents: 1,
+        currency: "usd", provider: "cash", idempotency_key: "cash:legacy_pre_credit",
+        succeeded_at: Time.current, reason: "buyer_requested")
+      PromoterCommissionEntry.create!(promoter: promoter, order: order,
+        kind: :refund_reversal, amount_cents: -10, currency: "usd",
+        idempotency_key: "commission:refund:legacy_pre_credit",
+        occurred_at: Time.current, refund_id: legacy_refund.id)
+      dispute.update!(loss_reversed_at: Time.current)
+      ReconciliationException.create!(order: order, payment: payment,
+        code: "dispute_late_win",
+        details: { "dispute_id" => dispute.id, "provider_dispute_id" => dispute.provider_dispute_id })
+
+      # The finance credit path must refuse: dispute_loss_booked? is false
+      # (no kind-3, no direct journal, no covered_dispute_ids — only a
+      # suggestive timestamp).
+      expect {
+        Commerce::CommissionCreditAuthorization.call(order: order.reload, actor: finance,
+          reason: "late-win-legacy-no-journal",
+          request_key: "lw-legacy-nj-#{SecureRandom.hex(3)}",
+          request_payload: { order_id: order.id, reason: "late-win-legacy-no-journal" },
+          dispute: dispute.reload)
+      }.to raise_error(Commerce::CommissionCreditAuthorization::Invalid,
+        /dispute loss was not booked/)
+    end
+  end
+
+  describe "pre-fulfillment lost disputes are caught up at completion" do
+    let(:event) { create(:event, :published, fee_policy: :buyer_pays, buyer_fee_percent: 100, starts_at: 5.days.from_now, max_capacity: 10) }
+    let(:ticket_type) { create(:ticket_type, event: event, price_cents: 10_000, quantity_available: 10) }
+    let(:promoter) { create(:promoter, event: event, code: "PRE_DIS", commission_bps: 1_000) }
+
+    it "books the dispute reversal on `OrderLifecycle.complete!` when the lost dispute arrived before fulfillment" do
+      # Create a pending order (payment_required) so a live payment is
+      # attached but completed_at stays NULL until complete!.
+      allow(StripeService).to receive(:payment_enabled?).and_return(true)
+      allow(StripeService).to receive(:create_payment_intent)
+        .and_return(OpenStruct.new(id: "pi_pre_dis_#{SecureRandom.hex(3)}",
+          client_secret: "secret_#{SecureRandom.hex(3)}"))
+      result = Commerce::OrderCreator.call(event: event,
+        line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
+        referral_code: promoter.code, buyer_email: "pre_dis@x", buyer_name: "PreDis",
+        payment_required: true)
+      pending_order = result.order.reload
+      pending_payment = result.payment
+      expect(pending_order).to be_pending
+      expect(pending_order.completed_at).to be_nil
+      expect(pending_order.promoter_commission_entries.earned.count).to eq(0)
+
+      # Mark the payment succeeded (still pending order), then stage a lost
+      # dispute on it. At this moment `ready_to_evaluate_dispute?` would
+      # reject the dispute because the order isn't fulfilled and no
+      # commission has earned.
+      pending_payment.update!(status: :succeeded, succeeded_at: Time.current)
+      dispute = Dispute.create!(order: pending_order, payment: pending_payment,
+        provider: "stripe", provider_dispute_id: "dp_pre_fulfill_#{SecureRandom.hex(3)}",
+        amount_cents: 1_000, currency: "usd", status: :lost,
+        opened_at: 1.day.ago, closed_at: Time.current)
+      early = Commerce::CommissionReversal.call(order: pending_order.reload, source: dispute)
+      expect(early.applied?).to be(false)
+      expect(pending_order.reload.promoter_commission_entries.dispute_reversal.count).to eq(0)
+
+      # Completing the order earns the commission AND catches up the
+      # pre-fulfillment lost dispute. Even if the provider never redelivers
+      # the webhook, the ledger must end up with the kind-3 deduction.
+      Commerce::OrderLifecycle.complete!(pending_order, payment: pending_payment)
+
+      completed_order = pending_order.reload
+      expect(completed_order.completed?).to be(true)
+      expect(completed_order.promoter_commission_entries.earned.sum(:amount_cents)).to eq(1_000)
+      expect(completed_order.promoter_commission_entries.dispute_reversal
+        .where(dispute_id: dispute.id).count).to eq(1)
+      expect(PromoterCommissionSaleEffect.where(order_id: completed_order.id,
+        dispute_id: dispute.id).count).to eq(1)
+    end
+  end
+
   describe "zero-delta applied movements" do
     it "writes a sale-effect journal row with reversed_cents 0 when target is already met" do
       order

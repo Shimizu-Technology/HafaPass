@@ -200,32 +200,23 @@ module Commerce
       end
     end
 
+    # A dispute loss is "booked" only when EXPLICIT evidence names this
+    # dispute: a kind-3 `dispute_reversal` ledger row, a sale-effect journal
+    # row for the dispute, or a refund sale-effect journal whose
+    # `covered_dispute_ids` contains this dispute. A legacy
+    # `commission:refund:<id>` ledger row timestamped after `dispute.closed_at`
+    # is NOT sufficient evidence — pre-p1.14 refund writers never consulted
+    # disputes, so the timestamp heuristic could approve a late-win credit
+    # against a loss that was never actually absorbed.
     def dispute_loss_booked?
       direct = PromoterCommissionSaleEffect.exists?(order_id: order.id, dispute_id: dispute.id) ||
         PromoterCommissionEntry.exists?(order_id: order.id, kind: PromoterCommissionEntry.kinds[:dispute_reversal],
           dispute_id: dispute.id)
-      # p1.14 refunds record covered disputes on the sale-effect journal row.
       covered = PromoterCommissionSaleEffect.where(order_id: order.id)
         .where.not(refund_id: nil)
         .where("covered_dispute_ids && ARRAY[?]::bigint[]", [dispute.id]).exists?
-      # Pre-p1.14 refund writers absorbed the dispute loss into a
-      # `commission:refund:<id>` ledger row without creating a sale-effect
-      # journal row. Recognize that shape when the refund_reversal was
-      # recorded on or after the dispute closed.
-      legacy = legacy_refund_absorbed_dispute?
-      direct || covered || legacy
+      direct || covered
     end
-
-    def legacy_refund_absorbed_dispute?
-      journal_refund_ids = PromoterCommissionSaleEffect.where(order_id: order.id)
-        .where.not(refund_id: nil).pluck(:refund_id)
-      scope = PromoterCommissionEntry.where(order_id: order.id,
-        kind: PromoterCommissionEntry.kinds[:refund_reversal])
-      scope = scope.where.not(refund_id: journal_refund_ids) if journal_refund_ids.any?
-      threshold = dispute.closed_at || dispute.created_at
-      threshold.present? && scope.where("occurred_at >= ?", threshold).exists?
-    end
-
 
     # Reconcile the `commission_over_reversed` finance exception so the
     # organizer report's `open_review_cents` reflects the current state.

@@ -516,5 +516,31 @@ RSpec.describe "p1.14 v2 commission guard refusals", :non_transactional do
           authorized_credit_cents: 100, approved_at: Time.current)
       end
     end
+
+    it "refuses an adjustment whose reconciliation_exception has NULL order_id (IS DISTINCT FROM NEW.order_id)" do
+      # `hafapass_commission_adjustment_same_order_guard` must reject an
+      # exception whose `order_id` is NULL as well: a direct writer must not
+      # be able to attach an orphan exception to an order's adjustment. The
+      # NULL-order exception is created by inserting direct SQL that bypasses
+      # the NOT NULL check (if any) or exploits a nullable column.
+      finance = create(:organization_membership, organization: event.organization,
+        user: create(:user), role: :finance).user
+      # Create an exception, then NULL-out its order_id to simulate an
+      # orphan row (the triggers on `reconciliation_exceptions` do not
+      # refuse this UPDATE; only `AppendOnlyRecord` journals block UPDATEs).
+      orphan = ReconciliationException.create!(order: order,
+        code: Commerce::CommissionReversalException::CODE)
+      ActiveRecord::Base.connection.execute(
+        "UPDATE reconciliation_exceptions SET order_id = NULL WHERE id = #{orphan.id}"
+      )
+      refuse(/adjustment: exception .* does not belong to order/) do
+        PromoterCommissionAdjustment.create!(order: order,
+          referral_attribution: order.referral_attribution, authorized_by_user: finance,
+          reconciliation_exception_id: orphan.id,
+          request_key: "k-null-#{SecureRandom.hex(3)}",
+          request_digest: "digest-null-#{SecureRandom.hex(3)}", approved_reason: "r",
+          authorized_credit_cents: 100, approved_at: Time.current)
+      end
+    end
   end
 end
