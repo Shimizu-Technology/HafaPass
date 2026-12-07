@@ -132,6 +132,7 @@ class RuntimeRecoveryJob < ApplicationJob
     # The release switch OFF halts bulk roster recovery, including executions a
     # dead worker interrupted; standard deliveries keep retrying.
     interrupted = interrupted.where.not(interrupted_bulk_roster_delivery_sql) unless RosterImports::Config.mail_release_enabled?
+    interrupted = interrupted.where.not(interrupted_ticket_reminder_delivery_sql) unless TicketReminders::Eligibility.enabled?
     interrupted.limit(BATCH_SIZE).each(&:retry)
     recover_event_notice_dispatches
     recover_cancellation_refund_runs
@@ -543,10 +544,16 @@ class RuntimeRecoveryJob < ApplicationJob
   def recover_message_deliveries
     # Recover priority (standard lane) deliveries first so bulk roster backlogs
     # or expired bulk rows can never starve paid checkout receipts or refunds.
-    recover_delivery_lane(
-      self.class.recoverable_deliveries.where.not(delivery_lane: "bulk_transactional"),
-      paced: false
-    )
+    standard_scope = self.class.recoverable_deliveries.where.not(delivery_lane: "bulk_transactional")
+    standard_scope = standard_scope.where.not(template: TicketReminders::Eligibility::TEMPLATE) unless TicketReminders::Eligibility.enabled?
+    unless RosterImports::Config.mail_release_enabled?
+      roster_order_ids = Order.where(source: Order::ROSTER_SOURCES).select(:id)
+      standard_scope = standard_scope.where.not(
+        template: TicketReminders::Eligibility::TEMPLATE,
+        order_id: roster_order_ids
+      )
+    end
+    recover_delivery_lane(standard_scope, paced: false)
     return unless RosterImports::Config.mail_release_enabled?
 
     recover_delivery_lane(
@@ -608,10 +615,25 @@ class RuntimeRecoveryJob < ApplicationJob
   end
 
   def interrupted_bulk_roster_delivery_sql
+    roster_sources = Order::ROSTER_SOURCES.map { |src| ActiveRecord::Base.connection.quote(src) }.join(", ")
     <<~SQL.squish
       solid_queue_jobs.class_name = 'MessageDeliveryJob' AND EXISTS (
         SELECT 1 FROM message_deliveries
-        WHERE message_deliveries.delivery_lane = 'bulk_transactional'
+        LEFT JOIN orders ON orders.id = message_deliveries.order_id
+        WHERE (
+          message_deliveries.delivery_lane = 'bulk_transactional'
+          OR (message_deliveries.template = '#{TicketReminders::Eligibility::TEMPLATE}' AND orders.source IN (#{roster_sources}))
+        )
+          AND message_deliveries.id::text = solid_queue_jobs.arguments::jsonb -> 'arguments' ->> 0
+      )
+    SQL
+  end
+
+  def interrupted_ticket_reminder_delivery_sql
+    <<~SQL.squish
+      solid_queue_jobs.class_name = 'MessageDeliveryJob' AND EXISTS (
+        SELECT 1 FROM message_deliveries
+        WHERE message_deliveries.template = '#{TicketReminders::Eligibility::TEMPLATE}'
           AND message_deliveries.id::text = solid_queue_jobs.arguments::jsonb -> 'arguments' ->> 0
       )
     SQL

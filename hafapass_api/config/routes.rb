@@ -559,7 +559,11 @@ Rails.application.routes.draw do
         post "payout_schedule/:event_id/reserve", to: "payout_schedules#hold_reserve"
         post "payout_schedule/:event_id/release", to: "payout_schedules#release_reserve"
         post "payout_schedule/:event_id/finalize", to: "payout_schedules#finalize"
-        resources :disputes, only: [:index]
+        resources :disputes, only: [:index] do
+          member do
+            get :evidence_packet
+          end
+        end
         resources :reconciliation_exceptions, only: [:index, :show] do
           member do
             post :resolve

@@ -120,6 +120,8 @@ class EmailService
       when "event_reminder"
         reminder = EventReminder.find(delivery.metadata.fetch("event_reminder_id"))
         send_event_reminder(reminder, delivery: delivery)
+      when "ticket_reminder"
+        send_ticket_reminder(delivery.order, event: delivery.event, delivery: delivery)
       when "verification_request"
         profile = OrganizerProfile.find(delivery.metadata.fetch("organizer_profile_id"))
         send_verification_request(profile, delivery.recipient, delivery: delivery)
@@ -695,6 +697,47 @@ class EmailService
       raise
     end
 
+    def send_ticket_reminder_async(order, event: nil, tickets: nil, payment_mode: nil, at: Time.current)
+      return nil unless TicketReminders::Eligibility.enabled?
+
+      target_event = event || order&.event
+      reason = TicketReminders::Eligibility.order_ineligibility_reason(
+        order,
+        event: target_event,
+        tickets: tickets,
+        payment_mode: payment_mode,
+        at: at,
+        require_window: false
+      )
+      return nil if reason.present?
+
+      key = TicketReminders::Eligibility.idempotency_key(order: order, event: target_event)
+      delivery = begin
+        create_delivery(
+          order: order,
+          event: target_event,
+          template: TicketReminders::Eligibility::TEMPLATE,
+          recipient: order.buyer_email,
+          metadata: {
+            "event_starts_at" => target_event.starts_at.utc.iso8601,
+            "reminder_window" => "24_48h"
+          },
+          idempotency_key: key
+        )
+      rescue ActiveRecord::RecordNotUnique
+        MessageDelivery.find_by!(idempotency_key: key)
+      end
+
+      if delivery.previously_new_record? && delivery.queued?
+        MessageDeliveryJob.perform_later(delivery.id)
+      end
+      delivery
+    rescue StandardError => e
+      record_enqueue_failure(delivery, e)
+      Rails.logger.error("[EmailService] Failed to enqueue ticket reminder: #{e.class}")
+      delivery
+    end
+
     # Tells every platform administrator an organizer asked to be verified,
     # which is what lets their published events sell in production.
     # Attach the latest event when one exists; requests without events still notify admins.
@@ -1250,6 +1293,42 @@ class EmailService
         tag: "event_reminder", delivery: delivery, reminder_id: reminder.id)
     end
 
+    def send_ticket_reminder(order, event: nil, delivery: nil)
+      target_event = event || delivery&.event || order&.event
+      return nil if order.nil? || target_event.nil?
+      return nil if MessageDelivery.placeholder_email?(order.buyer_email)
+      if order.roster_order?
+        return nil if order.roster_no_email? || order.roster_confirmation_held? ||
+          !TicketReminders::Eligibility.roster_confirmation_sent?(
+            order.roster_participant_ticket,
+            buyer_email: order.buyer_email
+          )
+        return nil if !delivery&.preparing_outbound_payload && !RosterImports::Config.mail_release_enabled?
+      end
+      return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
+
+      site_settings = SiteSetting.select(:payment_mode, :platform_name).first
+      payment_mode = site_settings&.payment_mode || "simulate"
+      platform_name = site_settings&.platform_name.presence || "HåfaPass"
+
+      tickets = TicketReminders::Eligibility.eligible_tickets(order, event: target_event, payment_mode: payment_mode)
+      return nil if tickets.empty?
+
+      html, subject = in_locale(order.locale) do
+        [build_ticket_reminder_html(order, target_event, tickets, delivery: delivery, platform_name: platform_name),
+          safe_subject(t("ticket_reminder.subject", event: event_title(target_event)))]
+      end
+
+      deliver(
+        to: order.buyer_email,
+        subject: subject,
+        html: html,
+        tag: TicketReminders::Eligibility::TEMPLATE,
+        delivery: delivery,
+        order_id: order.id
+      )
+    end
+
     def send_organization_invitation(membership, delivery: nil)
       return send_prepared_direct(delivery) if configured? && !delivery&.preparing_outbound_payload
 
@@ -1739,6 +1818,110 @@ class EmailService
 
           #{catalog_section}
           #{tickets_section}
+          #{event_venue_directions_section_html(event)}
+        HTML
+      end
+    end
+
+    def build_ticket_reminder_html(order, event, tickets, delivery: nil, platform_name: nil)
+      guest = order.user_id.nil?
+      guest_revoked = guest && order.guest_access_revoked_at.present?
+      recover_url = "#{frontend_url}/orders/recover"
+
+      primary_url, primary_cta = if guest_revoked
+        [recover_url, ht("ticket_reminder.cta_recover")]
+      elsif guest
+        candidate = order_access_url(order, delivery: delivery)
+        if candidate.include?("#guest_token=")
+          [candidate, ht("ticket_reminder.cta_guest")]
+        else
+          [recover_url, ht("ticket_reminder.cta_recover")]
+        end
+      else
+        [order_access_url(order, delivery: delivery), ht("ticket_reminder.cta_account")]
+      end
+
+      ticket_rows = tickets.map do |ticket|
+        row_url = guest ? primary_url : ticket_url(ticket)
+        row_label = ht(guest ? "order_confirmation.view_order" : "order_confirmation.view_ticket")
+        <<~HTML
+          <tr>
+            <td style="padding: 10px 4px; border-bottom: 1px solid #e5e7eb;">#{h([ticket_type_name(ticket.ticket_type), ticket.seat_label].compact.join(" — "))}<br><span style="color: #6b7280; font-size: 12px;">#{h(ticket.attendee_name)}</span></td>
+            <td style="padding: 10px 4px; border-bottom: 1px solid #e5e7eb; text-align: right;">
+              <a href="#{h(row_url)}" style="color: #2563eb; text-decoration: none;">#{row_label}</a>
+            </td>
+          </tr>
+        HTML
+      end.join
+
+      intro = if order.buyer_name.present?
+        ht("ticket_reminder.intro", name: order.buyer_name, event: event_title(event))
+      else
+        ht("ticket_reminder.intro_anonymous", event: event_title(event))
+      end
+
+      doors_row = if event.doors_open_at.present?
+        %(<p style="color: #6b7280; margin: 0 0 4px;">#{ht('ticket_reminder.doors_open', time: format_local_datetime(event.doors_open_at, event.timezone))}</p>)
+      else
+        ""
+      end
+
+      venue_row = if event.venue_name.present?
+        %(<p style="color: #6b7280; margin: 0 0 8px;">#{h(event.venue_name)}</p>)
+      else
+        ""
+      end
+
+      apple_wallet = Wallet::ApplePassGenerator.enabled?
+      google_wallet = Wallet::GoogleSaveLink.enabled?
+      wallet_key = if apple_wallet && google_wallet
+        "ticket_reminder.wallet_both"
+      elsif apple_wallet
+        "ticket_reminder.wallet_apple"
+      elsif google_wallet
+        "ticket_reminder.wallet_google"
+      else
+        "ticket_reminder.wallet_offline"
+      end
+
+      secondary_note = if guest_revoked
+        recover_link = %(<a href="#{h(recover_url)}" style="color: #0e7c7b; font-weight: 600; text-decoration: underline;">#{ht('ticket_reminder.cta_recover')}</a>)
+        %(<p style="color: #6b7280; margin: 12px 0 0; font-size: 14px;">#{ht('ticket_reminder.recover_note', links: { recover_link: recover_link })}</p>)
+      elsif !guest
+        %(<p style="color: #6b7280; margin: 12px 0 0; font-size: 14px;">#{ht('ticket_reminder.my_tickets_note', links: { tickets_link: default_tickets_link })}</p>)
+      else
+        ""
+      end
+
+      seller = SellerIdentity.for_event(event, platform_name: platform_name)
+      email_wrapper(t("ticket_reminder.title")) do
+        <<~HTML
+          <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">#{ht('ticket_reminder.heading')}</h2>
+          <p style="color: #4b5563; margin: 0 0 24px;">#{intro}</p>
+
+          <div style="background: #f3f4f6; border-radius: 10px; padding: 20px; margin-bottom: 24px;">
+            <h3 style="color: #1f2937; margin: 0 0 8px;">#{h(event_title(event))}</h3>
+            <p style="color: #6b7280; margin: 0 0 4px;">#{h(format_event_date(event))}</p>
+            #{doors_row}
+            #{venue_row}
+            <p style="color: #6b7280; margin: 0 0 4px; font-size: 13px;">#{ht('ticket_reminder.reference', reference: order.reference)}</p>
+            <p style="color: #6b7280; margin: 0; font-size: 13px;">#{h(seller.line)}</p>
+          </div>
+
+          <p style="margin: 0 0 20px;">
+            <a href="#{h(primary_url)}" style="display: inline-block; background: #0e7c7b; color: white; padding: 14px 28px; border-radius: 10px; text-decoration: none; font-weight: 600;">#{primary_cta}</a>
+          </p>
+
+          <p style="color: #4b5563; margin: 0 0 20px; font-size: 14px;">#{ht(wallet_key)}</p>
+          #{secondary_note}
+
+          <div style="margin-top: 24px;">
+            <h3 style="color: #1f2937; margin: 0 0 12px;">#{ht('ticket_reminder.tickets_heading')}</h3>
+            <table style="width: 100%; table-layout: fixed; font-size: 14px; overflow-wrap: anywhere; border-collapse: collapse;">
+              <tbody>#{ticket_rows}</tbody>
+            </table>
+          </div>
+
           #{event_venue_directions_section_html(event)}
         HTML
       end
