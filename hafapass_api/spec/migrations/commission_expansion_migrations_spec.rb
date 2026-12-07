@@ -27,9 +27,16 @@ RSpec.describe "commission expansion migrations", :non_transactional do
 
     it "accepts the widened kind check with 3 and 4" do
       check = connection.select_value(<<~SQL)
-        SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'promoter_commission_entries_kind_valid'
+        SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'promoter_commission_entries_kind_valid_v2'
       SQL
       expect(check).to include("ARRAY[0, 1, 2, 3, 4]")
+    end
+
+    it "drops the superseded ARRAY[0, 1, 2] check" do
+      old = connection.select_value(<<~SQL)
+        SELECT conname FROM pg_constraint WHERE conname = 'promoter_commission_entries_kind_valid'
+      SQL
+      expect(old).to be_nil
     end
   end
 
@@ -43,11 +50,19 @@ RSpec.describe "commission expansion migrations", :non_transactional do
       expect(constraint).to include("= 1")
     end
 
-    it "creates promoter_commission_adjustments with a unique request_key" do
+    it "creates promoter_commission_adjustments with a scoped unique (order_id, request_key)" do
       index = connection.select_value(<<~SQL)
-        SELECT indexname FROM pg_indexes WHERE indexname = 'index_promoter_commission_adjustments_on_request_key'
+        SELECT indexname FROM pg_indexes
+          WHERE indexname = 'index_promoter_commission_adjustments_on_order_request_key'
       SQL
-      expect(index).to eq("index_promoter_commission_adjustments_on_request_key")
+      expect(index).to eq("index_promoter_commission_adjustments_on_order_request_key")
+    end
+
+    it "indexes a unique dispute_id for kind-3 rows" do
+      expect(connection.select_value(<<~SQL)).to eq("index_promoter_commission_entries_one_dispute_reversal")
+        SELECT indexname FROM pg_indexes
+          WHERE indexname = 'index_promoter_commission_entries_one_dispute_reversal'
+      SQL
     end
   end
 

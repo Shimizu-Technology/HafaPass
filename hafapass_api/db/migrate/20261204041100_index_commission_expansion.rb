@@ -1,9 +1,10 @@
 # frozen_string_literal: true
 
-# p1.14. Concurrent indexes on the new commission-entry columns and on the
-# `promoter_commission_sale_effects` identity path. Separated from the column
-# expansion so the indexes can be added CONCURRENTLY without holding a strong
-# ticket on `promoter_commission_entries`.
+# p1.14. Concurrent indexes on the new `promoter_commission_entries` columns,
+# including the partial unique index that backs the duplicate kind-3
+# (`dispute_reversal`) guard. Separated from the column expansion so the
+# indexes can be added CONCURRENTLY without holding a strong lock on
+# `promoter_commission_entries`.
 class IndexCommissionExpansion < ActiveRecord::Migration[8.1]
   disable_ddl_transaction!
 
@@ -11,6 +12,11 @@ class IndexCommissionExpansion < ActiveRecord::Migration[8.1]
     ensure_concurrent_index :promoter_commission_entries, :dispute_id,
       name: "index_promoter_commission_entries_on_dispute_id",
       where: "dispute_id IS NOT NULL"
+    # A partial unique index on `(dispute_id)` where `kind = 3` backs the
+    # duplicate-capture guard without racing a read-then-insert (N4).
+    ensure_concurrent_index :promoter_commission_entries, :dispute_id,
+      name: "index_promoter_commission_entries_one_dispute_reversal",
+      unique: true, where: "dispute_id IS NOT NULL AND kind = 3"
     ensure_concurrent_index :promoter_commission_entries, :commission_adjustment_id,
       name: "index_promoter_commission_entries_on_adjustment_id",
       where: "commission_adjustment_id IS NOT NULL"
@@ -22,6 +28,7 @@ class IndexCommissionExpansion < ActiveRecord::Migration[8.1]
   def down
     drop_concurrent_index_if_present "index_promoter_commission_entries_on_authorizer_id"
     drop_concurrent_index_if_present "index_promoter_commission_entries_on_adjustment_id"
+    drop_concurrent_index_if_present "index_promoter_commission_entries_one_dispute_reversal"
     drop_concurrent_index_if_present "index_promoter_commission_entries_on_dispute_id"
   end
 

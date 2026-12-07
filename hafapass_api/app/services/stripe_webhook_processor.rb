@@ -577,7 +577,9 @@ class StripeWebhookProcessor
       before_data = dispute.attributes.slice("status", "reason", "closed_at") unless new_dispute
       provider_status = value(object, :status).to_s
       if dispute.persisted? && (dispute.won? || dispute.lost?)
-        apply_dispute_loss_to_sale!(dispute) if dispute.lost? && !dispute.loss_reversed_at
+        if dispute.lost? && !dispute.loss_reversed_at && !late_win?(provider_status)
+          apply_dispute_loss_to_sale!(dispute)
+        end
         if dispute.lost? && late_win?(provider_status)
           reverse_dispute_loss!(receipt, payment, dispute, provider_status)
         elsif dispute.won? && provider_status == "lost"
@@ -745,11 +747,14 @@ class StripeWebhookProcessor
   end
 
   # p1.14. On a lost dispute whose payment owns the sale, record the
-  # cumulative commission reversal via the shared evaluator. A still-held
-  # loss waits for `SaleEffectHold.release!`; a late-won dispute never
-  # reaches this writer (the guard refuses it).
+  # cumulative commission reversal via the shared evaluator. The v2 guard
+  # requires a non-null owning payment on a new kind-3 deduction, so a
+  # payment-less dispute (legacy Stripe data) is skipped here and recorded
+  # only on the held-release path if one later appears. A late-won dispute
+  # never reaches this writer; the guard refuses it.
   def record_dispute_commission_reversal!(dispute)
     return unless dispute.order.referral_attribution
+    return if dispute.payment_id.nil?
 
     result = Commerce::CommissionReversal.call(order: dispute.order, source: dispute)
     Commerce::CommissionReversalException.record_excess!(dispute.order, result, source: dispute) if result.excess?

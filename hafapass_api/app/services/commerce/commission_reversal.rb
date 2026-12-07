@@ -12,26 +12,30 @@ module Commerce
   #
   #   * `eligible_base_cents` - the total eligible organizer proceeds across
   #     non-donation lines, after subtracting authoritative sale-owned
-  #     RefundItem allocations, then allocating the unitemized refund+dispute
-  #     residual over each line's remaining components with exact integer
-  #     ratios (donation lines are in the prorating denominator so a 100%
-  #     promo cannot leak unfunded organizer proceeds into the reversal).
+  #     RefundItem allocations, then prorating the unitemized residual (refund
+  #     + eligible dispute loss) over each line's remaining components with
+  #     exact `Rational` arithmetic. Donation lines are in the prorating
+  #     denominator so a 100% promo cannot leak unfunded organizer proceeds.
   #   * `target_cents` - the cumulative target reversal, rounded only at the
   #     end (half-cent upward) and capped at the original earn. For a new
   #     snapshot sale this is `(bps_snapshot / 10_000) * eligible_base`. A
   #     fulfilled legacy sale uses `earn * returned_base / original_base`
   #     (guarded against a zero denominator or zero earn).
-  #   * `net_booked_cents` - current deductions minus credits that count
-  #     toward this live reversal (an approved exclusion for a late-won loss
-  #     stays in `credits` but its original `dispute_reversal` deduction is
-  #     also excluded from `deductions`, so later refund deductions can post
-  #     without re-collecting the resolved loss).
+  #   * `net_booked_cents` - `deductions - credits` over all commission ledger
+  #     rows on this attribution (refund_reversal + dispute_reversal minus
+  #     reversal_credit). An approved late-win credit's deduction and credit
+  #     cancel out in `deductions - credits`, so later refunds see the
+  #     resolved loss as if it had never been booked. The dispute pool
+  #     excludes resolved late-wins, so net booked never drifts negative.
   #   * `new_amount_cents` - `target - net_booked` clipped at zero. If
   #     negative the caller flags the excess for finance review without
   #     touching the ledger.
+  #
+  # Zero-delta applied movements (duplicate/out-of-order receipts, settled
+  # receipts after a full reversal) write a `promoter_commission_sale_effects`
+  # row with `reversed_cents: 0` so the identity stays unique per source and
+  # the journal is complete (design-p1 line 185).
   class CommissionReversal
-    APPROVED_EXCLUSION_METADATA = "reversed_loss_approved_at"
-
     SaleEffectIdentity = Struct.new(:kind, :id, :key) do
       def refund? = kind == :refund
       def dispute? = kind == :dispute
@@ -43,8 +47,6 @@ module Commerce
       def excess? = excess_cents.positive?
     end
 
-    # Build an identity for the live payment-mode source. Direct refund:
-    # `refund_id`. Dispute (live or held release): `dispute_id`.
     def self.identity_for_refund(refund)
       SaleEffectIdentity.new(:refund, refund.id, "commission:refund:#{refund.id}")
     end
@@ -58,13 +60,24 @@ module Commerce
     # counts (test-mode QA).
     def self.live_payment_mode?(payment_id)
       return true if payment_id.nil?
-      return true unless Rails.env.production?
+      return true unless live_only?
 
       !Payment.nonlive_stripe.where(id: payment_id).exists?
     end
 
+    def self.live_only?
+      Rails.env.production?
+    end
+
     def self.call(order:, source:, applied_at: Time.current)
       new(order: order, source: source, applied_at: applied_at).call
+    end
+
+    # Pure read-only computation used by `CommissionCreditAuthorization` to
+    # recompute `target`/`net_booked`/`excess` without touching the ledger or
+    # the identity journal.
+    def self.evaluate(order:)
+      new(order: order, source: nil, applied_at: Time.current).evaluate
     end
 
     attr_reader :order, :source, :attribution
@@ -79,6 +92,12 @@ module Commerce
     def call
       return skip_result unless attribution
       return skip_result unless source_counts_in_live_mode?
+      # A NULL-payment dispute cannot be booked under the v2 guard; the
+      # held path records it only once the fulfilling payment is proven.
+      return skip_result if source.is_a?(Dispute) && source.payment_id.nil?
+
+      journal = existing_journal_for_source
+      return skip_result(effect_journal: journal) if journal
 
       target, base, legacy_base, earn, bps = compute_target
       deductions, credits = net_booked_components
@@ -86,19 +105,34 @@ module Commerce
       new_amount = target - net_booked
       excess = new_amount.negative? ? -new_amount : 0
       posted_amount = new_amount.positive? ? new_amount : 0
-      effect = post_effect!(posted_amount) if posted_amount.positive?
+      effect = post_effect!(posted_amount)
       SaleEffectResult.new(posted_amount, target, base, net_booked, excess, effect, earn, bps, legacy_base)
+    end
+
+    # Pure recompute used by the finance credit path. Never writes.
+    def evaluate
+      return skip_result unless attribution
+
+      target, base, legacy_base, earn, bps = compute_target
+      deductions, credits = net_booked_components
+      net_booked = deductions - credits
+      new_amount = target - net_booked
+      excess = new_amount.negative? ? -new_amount : 0
+      posted_amount = new_amount.positive? ? new_amount : 0
+      SaleEffectResult.new(posted_amount, target, base, net_booked, excess, nil, earn, bps, legacy_base)
     end
 
     private
 
-    def skip_result
-      SaleEffectResult.new(0, 0, 0, 0, 0, nil, 0, nil, 0)
+    def skip_result(effect_journal: nil)
+      SaleEffectResult.new(0, 0, 0, 0, 0, effect_journal, 0, nil, 0)
     end
 
     # A dispute or refund on a nonlive_stripe test-mode payment never changes
     # live booked commission in production.
     def source_counts_in_live_mode?
+      return true if source.nil?
+
       payment_id = source.respond_to?(:payment_id) ? source.payment_id : nil
       self.class.live_payment_mode?(payment_id)
     end
@@ -112,33 +146,57 @@ module Commerce
       end
     end
 
+    def existing_journal_for_source
+      return nil if source.nil?
+
+      case source
+      when Refund
+        PromoterCommissionSaleEffect.find_by(refund_id: source.id)
+      when Dispute
+        PromoterCommissionSaleEffect.find_by(dispute_id: source.id)
+      end
+    end
+
     def post_effect!(new_amount_cents)
-      ledger = PromoterCommissionEntry.find_or_create_by!(idempotency_key: identity.key) do |entry|
-        entry.promoter = attribution.promoter
-        entry.order = order
-        entry.kind = identity.refund? ? :refund_reversal : :dispute_reversal
-        entry.amount_cents = -new_amount_cents
-        entry.currency = order.currency
-        entry.occurred_at = @applied_at
-        if identity.refund?
-          entry.refund_id = source.id
-        else
-          entry.dispute_id = source.id
+      ledger = nil
+      if new_amount_cents.positive?
+        ledger = create_with_savepoint do
+          PromoterCommissionEntry.find_or_create_by!(idempotency_key: identity.key) do |entry|
+            entry.promoter = attribution.promoter
+            entry.order = order
+            entry.kind = identity.refund? ? :refund_reversal : :dispute_reversal
+            entry.amount_cents = -new_amount_cents
+            entry.currency = order.currency
+            entry.occurred_at = @applied_at
+            if identity.refund?
+              entry.refund_id = source.id
+            else
+              entry.dispute_id = source.id
+            end
+          end
         end
       end
 
-      journal = PromoterCommissionSaleEffect.create!(
-        order: order,
-        referral_attribution: attribution,
-        promoter: attribution.promoter,
-        refund_id: identity.refund? ? source.id : nil,
-        dispute_id: identity.dispute? ? source.id : nil,
-        reversed_cents: new_amount_cents,
-        applied_at: @applied_at
-      )
+      journal = create_with_savepoint do
+        PromoterCommissionSaleEffect.create!(
+          order: order,
+          referral_attribution: attribution,
+          promoter: attribution.promoter,
+          refund_id: identity.refund? ? source.id : nil,
+          dispute_id: identity.dispute? ? source.id : nil,
+          reversed_cents: new_amount_cents,
+          applied_at: @applied_at
+        )
+      end
       [ledger, journal]
+    end
+
+    # Savepoint so a unique-violation race (another transaction already
+    # recorded this identity) rolls back only the inner statement, not the
+    # caller's outer transaction.
+    def create_with_savepoint
+      ActiveRecord::Base.transaction(requires_new: true) { yield }
     rescue ActiveRecord::RecordNotUnique
-      # Another transaction wrote the identity concurrently. Idempotent.
       nil
     end
 
@@ -177,65 +235,90 @@ module Commerce
     end
 
     # ---------- Eligible returned base ----------
+    #
+    # For each order item we compute, in exact integer arithmetic, how much of
+    # the funded line components have been "returned" through sale-owned
+    # succeeded refunds and eligible lost disputes:
+    #
+    #   returned_proceeds_i = allocated_proceeds_i + unitemized_pool *
+    #     (remaining_components_i / Σ remaining_components)
+    #
+    # Only the organizer_proceeds component on non-donation lines is eligible
+    # for commission. The unitemized pool is split by the Rational proportion
+    # above (donation remaining stays in the denominator), and only the
+    # component share that maps to organizer_proceeds survives the next step.
+    # Rounding happens only at the final target (never per-line or per-
+    # component), so cumulative calls never accumulate float drift.
 
     def eligible_base_components
       items = order.order_items.includes(:refund_items).order(:id).to_a
-      funded = items.map { |item| LineLedger.funded(item) }
-      ticket_or_catalog = items.map { |item| item.item_kind.to_s != "donation" }
-      allocated = items.each_with_index.map do |item, idx|
-        sum_components(item.refund_items.joins(:refund).merge(sale_refunds))
+      return [0, 0] if items.empty?
+
+      funded_lines = items.map { |item| LineLedger.funded(item) }
+      is_ticket = items.map { |item| item.item_kind.to_s != "donation" }
+
+      # Allocated-by-RefundItem amounts per line per component (counting only
+      # succeeded sale-owned refunds that count in this calculation).
+      allocated_components = items.map { |item| allocated_components_for(item) }
+
+      # Remaining = funded - allocated, clamped at zero per component.
+      remaining_components = funded_lines.each_with_index.map do |cells, idx|
+        cells.zip(allocated_components[idx]).map { |a, b| [a - b, 0].max }
       end
 
-      # Each component's remaining funded, clamped at 0.
-      remaining = funded.each_with_index.map do |cells, idx|
-        cells.zip(allocated[idx]).map { |a, b| [a - b, 0].max }
+      # Unitemized pool: dollars returned by sale-owned refunds that aren't
+      # matched to any RefundItem, plus eligible lost-dispute amounts (which
+      # are never item-allocated). Capped at the total remaining.
+      total_remaining = remaining_components.sum { |cells| cells.sum }
+      unitemized_pool = [unallocated_refund_residual_cents + eligible_dispute_loss_cents, total_remaining].min
+
+      # Organizer proceeds already allocated by RefundItem on each ticket/catalog line.
+      allocated_proceeds = allocated_components.each_with_index.map { |cells, idx| is_ticket[idx] ? cells[0] : 0 }
+
+      # Share of the unitemized pool landing on organizer_proceeds of each
+      # non-donation line, as an exact Rational. Σ over lines is the pool's
+      # organizer_proceeds share; adding allocated_proceeds gives returned
+      # organizer proceeds for commission (all in Rational precision).
+      pool_proceeds_share = Rational(0)
+      if unitemized_pool.positive? && total_remaining.positive?
+        items.each_with_index do |_item, idx|
+          next unless is_ticket[idx]
+
+          line_remaining_proceeds = remaining_components[idx][0]
+          next unless line_remaining_proceeds.positive?
+
+          pool_proceeds_share += Rational(unitemized_pool * line_remaining_proceeds, total_remaining)
+        end
       end
-      total_remaining = remaining.sum { |c| c.sum }
 
-      # Unitemized refund residuals (sale-owned, succeeded) + eligible dispute losses.
-      unitemized_refund = unallocated_refund_residual_cents
-      unitemized_dispute = eligible_dispute_loss_cents
-      unitemized_pool = unitemized_refund + unitemized_dispute
-      unitemized_pool = total_remaining if unitemized_pool > total_remaining
-
-      # Prorate the pool over each line's remaining components proportional to
-      # funded totals (donation funded totals are in the denominator, which
-      # prevents 100%-promo donation lines from inflating organizer base).
-      line_funded_totals = funded.map { |cells| cells.sum }
-      line_remaining_totals = remaining.map { |cells| cells.sum }
-      line_pool = allocate_proportional(unitemized_pool, line_remaining_totals)
-
-      # Returned proceeds per line = organizer_proceeds (component 0) used up by
-      # itemized allocations + the share of the unitemized pool that lands on
-      # the organizer_proceeds component after the within-line allocator.
-      itemized_proceeds = allocated.map { |cells| cells[0] }
-      # Compute returned organizer proceeds added by the unitemized pool per
-      # line, allocating within each line across its remaining components in
-      # funded order (organizer, buyer fee, absorbed, tax).
-      unitemized_proceeds = line_pool.each_with_index.map do |line_amount, idx|
-        next 0 unless line_amount.positive?
-
-        split = BoundedAllocator.call(line_amount, remaining[idx])
-        split[0]
-      end
-      returned_proceeds = itemized_proceeds.each_with_index.map { |cents, idx| ticket_or_catalog[idx] ? cents + unitemized_proceeds[idx] : 0 }
-
-      eligible = returned_proceeds.sum
-      original_eligible = funded.each_with_index.sum { |cells, idx| ticket_or_catalog[idx] ? cells[0] : 0 }
-      [eligible, original_eligible]
+      returned_proceeds_rational = allocated_proceeds.sum + pool_proceeds_share
+      # Cap at the original eligible organizer proceeds so a legacy over-
+      # allocated refund item never drives returned_base above the base.
+      original_eligible = funded_lines.each_with_index.sum { |cells, idx| is_ticket[idx] ? cells[0] : 0 }
+      returned_eligible = [returned_proceeds_rational, Rational(original_eligible)].min
+      [half_up(returned_eligible), original_eligible]
     end
 
-    def sum_components(relation)
-      relation.pick(
-        *LineLedger::COMPONENTS.map { |column| Arel.sql("COALESCE(SUM(refund_items.#{column}), 0)") }
-      ).then { |row| row.nil? ? Array.new(LineLedger::COMPONENTS.length, 0) : row.map(&:to_i) }
+    # The `COMPONENTS` list is a frozen array of symbol column names on
+    # `refund_items`; the mapping lands them in Arel.sql through a fixed
+    # whitelist (safe from injection, flagged only by heuristic scanners).
+    COMPONENT_SUM_SQL = LineLedger::COMPONENTS.each_with_object({}) do |column, hash|
+      raise "unexpected commission component column" unless column.match?(/\A[a-z_]+\z/)
+
+      hash[column] = Arel.sql("COALESCE(SUM(refund_items.#{column}), 0)")
+    end.freeze
+
+    def allocated_components_for(item)
+      sums = RefundItem.joins(:refund)
+        .where(order_item_id: item.id,
+          refund_id: sale_refund_ids)
+        .pick(*LineLedger::COMPONENTS.map { |column| COMPONENT_SUM_SQL.fetch(column) })
+      row = Array(sums)
+      row.empty? ? Array.new(LineLedger::COMPONENTS.length, 0) : row.map(&:to_i)
     end
 
-    def allocate_proportional(total, weights)
-      return Array.new(weights.length, 0) unless total.positive?
-      return BoundedAllocator.call(total, weights) if total <= weights.sum
-
-      BoundedAllocator.call(weights.sum, weights)
+    def sale_refund_ids
+      @sale_refund_ids ||= sale_refunds.pluck(:id)
     end
 
     # The sale-owned succeeded refunds that count in this calculation. Held
@@ -244,19 +327,37 @@ module Commerce
     # excluded, even if its hold is about to resolve in the same transaction.
     # Only live-mode (and paymentless) refunds count in production.
     def sale_refunds
-      refunds = order.refunds.succeeded.on_sale.owned_by_sale.excluding_repayment_fenced
-      excluded = held_source_ids(:refund) - [current_refund_id].compact
-      refunds = refunds.where.not(id: excluded) if excluded.any?
-      Commerce::CommissionReversal.live_only? ? refunds.where(payment_id: nil).or(refunds.where.not(payment_id: Payment.nonlive_stripe.select(:id))) : refunds
+      @sale_refunds ||= begin
+        refunds = order.refunds.succeeded.on_sale.owned_by_sale.excluding_repayment_fenced
+        excluded = held_source_ids(:refund) - [current_refund_id].compact
+        refunds = refunds.where.not(id: excluded) if excluded.any?
+        if self.class.live_only?
+          refunds.where(payment_id: nil).or(refunds.where.not(payment_id: Payment.nonlive_stripe.select(:id)))
+        else
+          refunds
+        end
+      end
     end
 
+    # Eligible lost disputes: on-sale, owned, outside the repayment fence,
+    # lost, not held, not approved-excluded. A late-won loss (loss_reversed_at
+    # IS NOT NULL) STAYS in the pool until the finance approval persists an
+    # exclusion - design-p1 line 191 ("Keep an applied late-win loss in the
+    # pool until a finance resolution").
     def sale_disputes_for_losses
-      scope = order.disputes.lost.on_sale.owned_by_sale.excluding_repayment_fenced
-      scope = scope.where(loss_reversed_at: nil)
-      excluded = held_source_ids(:dispute) - [current_dispute_id].compact
-      scope = scope.where.not(id: excluded) if excluded.any?
-      scope = scope.where.not(id: approved_exclusion_ids) if approved_exclusion_ids.any?
-      Commerce::CommissionReversal.live_only? ? scope.where.not(payment_id: Payment.nonlive_stripe.select(:id)).or(scope.where(payment_id: nil)) : scope
+      @sale_disputes_for_losses ||= begin
+        scope = order.disputes.lost.on_sale.owned_by_sale.excluding_repayment_fenced
+        held_ids = held_source_ids(:dispute) - [current_dispute_id].compact
+        scope = scope.where.not(id: held_ids) if held_ids.any?
+        if approved_exclusion_dispute_ids.any?
+          scope = scope.where.not(id: approved_exclusion_dispute_ids)
+        end
+        if self.class.live_only?
+          scope.where.not(payment_id: Payment.nonlive_stripe.select(:id)).or(scope.where(payment_id: nil))
+        else
+          scope
+        end
+      end
     end
 
     def current_refund_id
@@ -270,15 +371,17 @@ module Commerce
     # Successful refund residual not already allocated to RefundItems (e.g. a
     # donation-only amount refund), with the refund payment-mode filter.
     def unallocated_refund_residual_cents
-      refunds = sale_refunds.to_a
-      refunds.sum do |refund|
-        itemized = RefundItem.where(refund_id: refund.id).sum(:amount_cents)
-        [refund.amount_cents - itemized, 0].max
+      @unallocated_refund_residual_cents ||= begin
+        totals = RefundItem.where(refund_id: sale_refund_ids).group(:refund_id).sum(:amount_cents)
+        sale_refunds.sum do |refund|
+          itemized = totals[refund.id].to_i
+          [refund.amount_cents - itemized, 0].max
+        end
       end
     end
 
     def eligible_dispute_loss_cents
-      sale_disputes_for_losses.sum(:amount_cents)
+      @eligible_dispute_loss_cents ||= sale_disputes_for_losses.sum(:amount_cents)
     end
 
     # Sources currently sitting in an open sale-effects hold (one per source).
@@ -290,47 +393,49 @@ module Commerce
         .pluck(Arel.sql("(details ->> 'source_id')::bigint")).compact
     end
 
-    def approved_exclusion_ids
-      PromoterCommissionAdjustment.where(order_id: order.id).where.not(dispute_id: nil).pluck(:dispute_id)
+    # Disputes whose late-win was approved by finance. Every such adjustment
+    # exists with a non-null dispute_id (late-win approval).
+    def approved_exclusion_dispute_ids
+      @approved_exclusion_dispute_ids ||= PromoterCommissionAdjustment
+        .where(order_id: order.id).where.not(dispute_id: nil).pluck(:dispute_id)
     end
 
     # ---------- Net booked ----------
+    #
+    # Simple identity: deductions - credits over all commission rows on this
+    # attribution. An approved late-win credit and its original dispute
+    # deduction cancel in this sum, which is what lets a later refund post
+    # its own deduction cleanly without re-collecting the resolved loss (the
+    # dispute pool already excludes the resolved loss, so target drops
+    # accordingly).
 
     def net_booked_components
       entries = order.promoter_commission_entries
-      exclusion_ids = approved_exclusion_ids
-      # Deductions = refund_reversal + dispute_reversal, excluding resolved late-win losses.
-      deductions_scope = entries.where(kind: [
+      deductions_scope = filter_entries_by_live_mode(entries.where(kind: [
         PromoterCommissionEntry.kinds[:refund_reversal],
         PromoterCommissionEntry.kinds[:dispute_reversal]
-      ])
-      deductions_scope = deductions_scope.where.not(dispute_id: exclusion_ids) if exclusion_ids.any?
-      # Only count deductions whose payment counts in the current mode.
-      deductions_scope = filter_entries_by_live_mode(deductions_scope)
+      ]))
       deductions = deductions_scope.sum(:amount_cents).abs
-
-      credits_scope = entries.reversal_credit
-      credits_scope = filter_entries_by_live_mode(credits_scope)
-      credits = credits_scope.sum(:amount_cents)
+      credits = filter_entries_by_live_mode(entries.reversal_credit).sum(:amount_cents)
       [deductions, credits]
     end
 
     # Filter ledger rows so a nonlive_stripe test-mode refund/dispute is left
-    # out in production. Credits with no direct FK (always NULL on kind 4) are
-    # always counted.
+    # out in production. Use `IS NULL OR NOT IN (...)` so NULL direct FKs
+    # (kind-4 credit rows, legacy no-payment refund reversals) stay counted.
     def filter_entries_by_live_mode(scope)
-      return scope unless Rails.env.production?
+      return scope unless self.class.live_only?
 
-      live_refund_ids = Refund.where(order_id: order.id).where("payment_id IS NULL OR payment_id NOT IN (?)",
-        Payment.nonlive_stripe.select(:id)).pluck(:id)
-      live_dispute_ids = Dispute.where(order_id: order.id).where("payment_id IS NULL OR payment_id NOT IN (?)",
-        Payment.nonlive_stripe.select(:id)).pluck(:id)
-      scope.where("refund_id IS NULL OR refund_id IN (?)", live_refund_ids.presence || [-1])
-        .where("dispute_id IS NULL OR dispute_id IN (?)", live_dispute_ids.presence || [-1])
-    end
-
-    def self.live_only?
-      Rails.env.production?
+      nonlive_ids = Payment.nonlive_stripe.select(:id)
+      live_refund_ids = Refund.where(order_id: order.id)
+        .where("payment_id IS NULL OR payment_id NOT IN (?)", nonlive_ids).pluck(:id)
+      live_dispute_ids = Dispute.where(order_id: order.id)
+        .where("payment_id IS NULL OR payment_id NOT IN (?)", nonlive_ids).pluck(:id)
+      scope.where(
+        "refund_id IS NULL OR refund_id IN (?)", live_refund_ids.presence || [-1]
+      ).where(
+        "dispute_id IS NULL OR dispute_id IN (?)", live_dispute_ids.presence || [-1]
+      )
     end
   end
 end

@@ -1389,21 +1389,29 @@ module FinancialIntegrity
       dis disputes%ROWTYPE;
       ord orders%ROWTYPE;
       adj promoter_commission_adjustments%ROWTYPE;
+      atr referral_attributions%ROWTYPE;
+      total_credit bigint;
     BEGIN
-      -- Legacy earn (0), payout (2) and the compatibility path for kind 1 keep
-      -- working. The refund reversal must still belong to the sale.
+      -- Earn (0) and payout (2): never carry direct FKs or finance authorization.
       IF NEW.kind = 0 OR NEW.kind = 2 THEN
-        IF NEW.dispute_id IS NOT NULL OR NEW.commission_adjustment_id IS NOT NULL
+        IF NEW.refund_id IS NOT NULL OR NEW.dispute_id IS NOT NULL
+            OR NEW.commission_adjustment_id IS NOT NULL
             OR NEW.authorized_by_user_id IS NOT NULL OR NEW.authorization_reason IS NOT NULL THEN
-          RAISE EXCEPTION 'Commission guard: kind % must not carry finance authorization fields', NEW.kind
+          RAISE EXCEPTION 'Commission guard: kind % must not carry source or authorization fields', NEW.kind
             USING ERRCODE = '23514';
         END IF;
         RETURN NEW;
       END IF;
 
+      -- Refund reversal (1): compatible with legacy no-payment refunds; must
+      -- belong to the sale; must be a negative deduction (design-p1 line 185).
       IF NEW.kind = 1 THEN
         IF NEW.refund_id IS NULL THEN
           RAISE EXCEPTION 'Commission guard: a refund reversal needs its refund' USING ERRCODE = '23514';
+        END IF;
+        IF NEW.amount_cents >= 0 THEN
+          RAISE EXCEPTION 'Commission guard: a refund reversal must be a negative deduction'
+            USING ERRCODE = '23514';
         END IF;
         IF NEW.dispute_id IS NOT NULL OR NEW.commission_adjustment_id IS NOT NULL
             OR NEW.authorized_by_user_id IS NOT NULL OR NEW.authorization_reason IS NOT NULL THEN
@@ -1422,6 +1430,10 @@ module FinancialIntegrity
         RETURN NEW;
       END IF;
 
+      -- Dispute reversal (3): a lost dispute on a payment that owns the sale,
+      -- fulfilled sale, not late-won, no open sale-effects hold for this
+      -- order at all - the held-release path resolves the hold in the same
+      -- transaction before inserting the deduction (design-p1 line 187).
       IF NEW.kind = 3 THEN
         IF NEW.amount_cents >= 0 THEN
           RAISE EXCEPTION 'Commission guard: a dispute reversal must be a negative deduction' USING ERRCODE = '23514';
@@ -1456,7 +1468,13 @@ module FinancialIntegrity
             USING ERRCODE = '23514';
         END IF;
         SELECT * INTO ord FROM orders WHERE id = NEW.order_id;
-        IF NOT FOUND OR ord.completed_at IS NULL THEN
+        IF NOT FOUND OR ord.never_fulfilled_at IS NOT NULL THEN
+          RAISE EXCEPTION 'Commission guard: dispute % cannot land on a never-fulfilled order', NEW.dispute_id
+            USING ERRCODE = '23514';
+        END IF;
+        -- A fulfilled sale is one with a recorded completion time OR a legacy
+        -- settled status (completed/refunded/partially_refunded).
+        IF ord.completed_at IS NULL AND ord.status NOT IN (#{SALE_STATUSES}) THEN
           RAISE EXCEPTION 'Commission guard: dispute % needs a fulfilled sale', NEW.dispute_id
             USING ERRCODE = '23514';
         END IF;
@@ -1465,17 +1483,23 @@ module FinancialIntegrity
           RAISE EXCEPTION 'Commission guard: dispute % already has a reversal', NEW.dispute_id
             USING ERRCODE = '23514';
         END IF;
+        -- The held-release path resolves this dispute's own sale-effects hold
+        -- before inserting the deduction; any open hold on the order (for the
+        -- same dispute or any other source) therefore refuses the write and
+        -- forces the hold to resolve first.
         IF EXISTS (SELECT 1 FROM reconciliation_exceptions held
             WHERE held.order_id = NEW.order_id AND held.status = #{OPEN_EXCEPTION_STATUS}
-              AND held.code = '#{SALE_EFFECTS_HELD_CODE}'
-              AND (held.details->>'source_type' <> 'Dispute'
-                OR (held.details->>'source_id')::bigint <> NEW.dispute_id)) THEN
+              AND held.code = '#{SALE_EFFECTS_HELD_CODE}') THEN
           RAISE EXCEPTION 'Commission guard: dispute % has an unresolved sale-effects hold', NEW.dispute_id
             USING ERRCODE = '23514';
         END IF;
         RETURN NEW;
       END IF;
 
+      -- Reversal credit (4): positive, NULL direct FKs, authorized adjustment
+      -- with matching attribution promoter, cumulative kind-4 credits bounded
+      -- by the adjustment's authorized budget, late-win adjustment's dispute
+      -- (if any) owned by this order and late-won.
       IF NEW.kind = 4 THEN
         IF NEW.amount_cents <= 0 THEN
           RAISE EXCEPTION 'Commission guard: a reversal credit must be positive' USING ERRCODE = '23514';
@@ -1497,6 +1521,24 @@ module FinancialIntegrity
         IF adj.authorized_by_user_id <> NEW.authorized_by_user_id THEN
           RAISE EXCEPTION 'Commission guard: credit authorizer does not match adjustment' USING ERRCODE = '23514';
         END IF;
+        SELECT * INTO atr FROM referral_attributions WHERE id = adj.referral_attribution_id;
+        IF NOT FOUND OR atr.order_id <> NEW.order_id OR atr.promoter_id <> NEW.promoter_id THEN
+          RAISE EXCEPTION 'Commission guard: credit promoter does not match adjustment''s attribution'
+            USING ERRCODE = '23514';
+        END IF;
+        SELECT COALESCE(SUM(amount_cents), 0) INTO total_credit FROM promoter_commission_entries
+          WHERE commission_adjustment_id = adj.id AND kind = 4;
+        IF total_credit + NEW.amount_cents > adj.authorized_credit_cents THEN
+          RAISE EXCEPTION 'Commission guard: adjustment % credit exceeds authorized budget', adj.id
+            USING ERRCODE = '23514';
+        END IF;
+        IF adj.dispute_id IS NOT NULL THEN
+          SELECT * INTO dis FROM disputes WHERE id = adj.dispute_id;
+          IF NOT FOUND OR dis.order_id <> NEW.order_id OR dis.loss_reversed_at IS NULL THEN
+            RAISE EXCEPTION 'Commission guard: adjustment %''s late-win dispute is not resolved on this order', adj.id
+              USING ERRCODE = '23514';
+          END IF;
+        END IF;
         RETURN NEW;
       END IF;
 
@@ -1507,6 +1549,18 @@ module FinancialIntegrity
     DROP TRIGGER IF EXISTS promoter_commission_entries_v2_guard ON promoter_commission_entries;
     CREATE TRIGGER promoter_commission_entries_v2_guard BEFORE INSERT ON promoter_commission_entries
       FOR EACH ROW EXECUTE FUNCTION hafapass_commission_entry_v2_guard();
+    -- p1.14 append-only enforcement at the database level. The AppendOnlyRecord
+    -- mixin only covers Rails callbacks; these triggers refuse every UPDATE
+    -- and DELETE for every writer, including raw SQL and `update_all`.
+    DROP TRIGGER IF EXISTS promoter_commission_entries_append_only ON promoter_commission_entries;
+    CREATE TRIGGER promoter_commission_entries_append_only BEFORE UPDATE OR DELETE ON promoter_commission_entries
+      FOR EACH ROW EXECUTE FUNCTION hafapass_append_only();
+    DROP TRIGGER IF EXISTS promoter_commission_sale_effects_append_only ON promoter_commission_sale_effects;
+    CREATE TRIGGER promoter_commission_sale_effects_append_only BEFORE UPDATE OR DELETE ON promoter_commission_sale_effects
+      FOR EACH ROW EXECUTE FUNCTION hafapass_append_only();
+    DROP TRIGGER IF EXISTS promoter_commission_adjustments_append_only ON promoter_commission_adjustments;
+    CREATE TRIGGER promoter_commission_adjustments_append_only BEFORE UPDATE OR DELETE ON promoter_commission_adjustments
+      FOR EACH ROW EXECUTE FUNCTION hafapass_append_only();
   SQL
   COMMISSION_V2_SENTINEL_TRIGGER = %w[promoter_commission_entries_v2_guard promoter_commission_entries].freeze
 

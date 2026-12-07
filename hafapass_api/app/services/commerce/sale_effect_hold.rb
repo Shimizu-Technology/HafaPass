@@ -95,22 +95,24 @@ module Commerce
 
       outcome = if UnfulfilledCapture.isolated_payment?(source.payment_id)
         # Classification posted the movement; the sale is never touched.
+        issue.resolve_with_evidence!
         "isolated"
       elsif !owner?(source.payment_id)
         return "held"
       elsif source.is_a?(Refund)
-        source.succeeded? ? apply_refund!(source) : "not_succeeded"
+        release_refund!(issue, source)
       elsif source.lost? && source.loss_reversed_at.nil?
+        # p1.14. Resolve the hold with its evidence before appending the
+        # dispute deduction (design-p1 line 187). The v2 guard refuses the
+        # kind-3 insert while any sale-effects hold is open on the order.
         cancel_disputed_tickets!(source.order, source, notify: false)
-        # p1.14. Append the commission dispute reversal under the same sale
-        # lock, resolving the hold before the deduction so the v2 guard's
-        # same-dispute exception lets the write through in one transaction.
-        apply_dispute_commission_reversal!(issue, source) if source.order.referral_attribution
+        issue.resolve_with_evidence!
+        apply_dispute_commission_reversal!(source) if source.order.referral_attribution
         "applied"
       else
+        issue.resolve_with_evidence!
         "loss_reversed"
       end
-      issue.resolve_with_evidence!
       AuditLogger.record!(action: "never_fulfilled_capture.sale_effects_released", auditable: issue,
         organization: issue.order.event.organization, event: issue.order.event, outcome: "succeeded",
         deduplication_key: "sale_effects_released:#{issue.id}",
@@ -121,17 +123,29 @@ module Commerce
       outcome
     end
 
+    # Resolve the hold before replaying a succeeded refund's sale effects so
+    # the p1.14 v2 guard's open-hold check (kind-3) sees no stale hold when a
+    # later dispute reversal lands on the same order.
+    def self.release_refund!(issue, refund)
+      unless refund.succeeded?
+        issue.resolve_with_evidence!
+        return "not_succeeded"
+      end
+
+      issue.resolve_with_evidence!
+      RefundCreator.apply_held_sale_effects!(refund)
+      "applied"
+    end
+
     def self.apply_refund!(refund)
       RefundCreator.apply_held_sale_effects!(refund)
       "applied"
     end
 
-    # p1.14. Dispute reversal under the same held-release prefix. The v2
-    # guard's open-hold check allows the insert when the only open
-    # sale-effects hold is this dispute's own (resolved in the same
-    # transaction by `release_one!`). A future refund or dispute writes its
-    # own reversal under its own fresh lock chain.
-    def self.apply_dispute_commission_reversal!(_issue, dispute)
+    # p1.14. Dispute reversal under the same held-release prefix. The hold is
+    # already resolved in the same transaction by `release_one!` before this
+    # call, so the v2 guard's open-hold check lets the write through.
+    def self.apply_dispute_commission_reversal!(dispute)
       result = Commerce::CommissionReversal.call(order: dispute.order, source: dispute)
       Commerce::CommissionReversalException.record_excess!(dispute.order, result, source: dispute) if result.excess?
       result
@@ -153,6 +167,6 @@ module Commerce
       dispute
     end
 
-    private_class_method :release_one!, :apply_refund!, :apply_dispute_commission_reversal!
+    private_class_method :release_one!, :release_refund!, :apply_refund!, :apply_dispute_commission_reversal!
   end
 end

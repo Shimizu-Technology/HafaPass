@@ -6,9 +6,10 @@
 # reversal credit kinds, the dispute and adjustment FKs, and the finance
 # authorizer and reason. The existing earn/payout/refund-reversal rows stay
 # untouched, and the live refund reversal writer keeps writing kind 1 with the
-# same `commission:refund:<id>` idempotency key. The new kind check is installed
-# in a later migration so the existing kind check stays active until the whole
-# expand-then-contract cycle is complete.
+# same `commission:refund:<id>` idempotency key. The widened kind check is
+# added `NOT VALID` here under the name `promoter_commission_entries_kind_valid_v2`;
+# `20261204041200` validates it; `20261204041400` drops the superseded
+# `promoter_commission_entries_kind_valid` check.
 #
 # Add two append-only journals: `promoter_commission_sale_effects` identifies a
 # refund or dispute reversal exactly once across the webhook and the held
@@ -38,6 +39,15 @@ class ExpandCommissionEntriesAndAdjustmentJournals < ActiveRecord::Migration[8.1
     add_column :promoter_commission_entries, :commission_adjustment_id, :bigint
     add_column :promoter_commission_entries, :authorized_by_user_id, :bigint
     add_column :promoter_commission_entries, :authorization_reason, :string, limit: 500
+    # The widened kind check is added NOT VALID here under a v2 name so it can
+    # coexist with the live `promoter_commission_entries_kind_valid`. The old
+    # check continues to refuse kind 3 and kind 4 until `20261204041400` drops
+    # it, after `20261204041300` installs the v2 guard. `20261204041200`
+    # validates this check.
+    add_check_constraint :promoter_commission_entries,
+      "kind = ANY (ARRAY[0, 1, 2, 3, 4])",
+      name: "promoter_commission_entries_kind_valid_v2",
+      validate: false
 
     create_table :promoter_commission_sale_effects do |t|
       t.bigint :order_id, null: false
@@ -67,11 +77,6 @@ class ExpandCommissionEntriesAndAdjustmentJournals < ActiveRecord::Migration[8.1
     add_check_constraint :promoter_commission_sale_effects,
       "reversed_cents >= 0",
       name: "promoter_commission_sale_effects_reversed_nonnegative"
-    add_foreign_key :promoter_commission_sale_effects, :orders, on_delete: :restrict, validate: false
-    add_foreign_key :promoter_commission_sale_effects, :referral_attributions, on_delete: :restrict, validate: false
-    add_foreign_key :promoter_commission_sale_effects, :promoters, on_delete: :restrict, validate: false
-    add_foreign_key :promoter_commission_sale_effects, :refunds, on_delete: :restrict, validate: false
-    add_foreign_key :promoter_commission_sale_effects, :disputes, on_delete: :restrict, validate: false
 
     create_table :promoter_commission_adjustments do |t|
       t.bigint :order_id, null: false
@@ -94,14 +99,27 @@ class ExpandCommissionEntriesAndAdjustmentJournals < ActiveRecord::Migration[8.1
       name: "index_promoter_commission_adjustments_on_authorizer"
     add_index :promoter_commission_adjustments, :reconciliation_exception_id,
       name: "index_promoter_commission_adjustments_on_exception_id"
-    add_index :promoter_commission_adjustments, :request_key, unique: true,
-      name: "index_promoter_commission_adjustments_on_request_key"
+    # Scope `request_key` to `order_id` so a tenant's key never collides with
+    # another tenant's key or leaks its existence via a 409 on another order.
+    add_index :promoter_commission_adjustments, [:order_id, :request_key], unique: true,
+      name: "index_promoter_commission_adjustments_on_order_request_key"
     add_index :promoter_commission_adjustments, :dispute_id, unique: true,
       where: "dispute_id IS NOT NULL",
       name: "index_promoter_commission_adjustments_on_dispute_id"
     add_check_constraint :promoter_commission_adjustments,
       "authorized_credit_cents >= 0",
       name: "promoter_commission_adjustments_authorized_credit_nonnegative"
+
+    # FKs on the new journals use the child table's own rows only, so they
+    # only hold SHARE on the parent (orders/refunds/disputes/users/
+    # promoters/referral_attributions/reconciliation_exceptions) long enough
+    # to add the unvalidated constraint. `20261204041200` validates them.
+    add_foreign_key :promoter_commission_sale_effects, :orders, on_delete: :restrict, validate: false
+    add_foreign_key :promoter_commission_sale_effects, :referral_attributions, on_delete: :restrict, validate: false
+    add_foreign_key :promoter_commission_sale_effects, :promoters, on_delete: :restrict, validate: false
+    add_foreign_key :promoter_commission_sale_effects, :refunds, on_delete: :restrict, validate: false
+    add_foreign_key :promoter_commission_sale_effects, :disputes, on_delete: :restrict, validate: false
+
     add_foreign_key :promoter_commission_adjustments, :orders, on_delete: :restrict, validate: false
     add_foreign_key :promoter_commission_adjustments, :referral_attributions, on_delete: :restrict, validate: false
     add_foreign_key :promoter_commission_adjustments, :users, column: :authorized_by_user_id,
@@ -126,6 +144,8 @@ class ExpandCommissionEntriesAndAdjustmentJournals < ActiveRecord::Migration[8.1
     drop_table :promoter_commission_adjustments
     drop_table :promoter_commission_sale_effects
 
+    remove_check_constraint :promoter_commission_entries,
+      name: "promoter_commission_entries_kind_valid_v2", if_exists: true
     remove_column :promoter_commission_entries, :authorization_reason, if_exists: true
     remove_column :promoter_commission_entries, :authorized_by_user_id, if_exists: true
     remove_column :promoter_commission_entries, :commission_adjustment_id, if_exists: true

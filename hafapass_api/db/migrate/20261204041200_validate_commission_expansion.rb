@@ -1,13 +1,16 @@
 # frozen_string_literal: true
 
 # p1.14. Validate the deferred constraints from `20261204041000`: the rate
-# snapshot range, and the new FKs on `promoter_commission_entries`. The kind
-# check swap and the sale-ownership guard replacement run after this so every
-# validation holds before the guard behaviour changes.
+# snapshot range, the widened kind check (`promoter_commission_entries_kind_valid_v2`),
+# and the new FKs on the ledger and new journals. The guard replacement and
+# the drop of the superseded check run after this, so every validation holds
+# before the guard behaviour changes.
 class ValidateCommissionExpansion < ActiveRecord::Migration[8.1]
   def up
     validate_check_constraint :referral_attributions,
       name: "referral_attributions_commission_bps_snapshot_range"
+    validate_check_constraint :promoter_commission_entries,
+      name: "promoter_commission_entries_kind_valid_v2"
     validate_foreign_key :promoter_commission_entries, :disputes
     validate_foreign_key :promoter_commission_entries,
       column: :commission_adjustment_id

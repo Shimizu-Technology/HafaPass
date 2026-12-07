@@ -17,41 +17,54 @@ RSpec.describe PartnerLinks::CommissionSummary do
       payment_required: false).order.reload
   end
 
-  it "exposes earned, reversed, credited and booked for a fresh sale" do
+  it "exposes the full commission shape for a fresh sale" do
     attribs = ReferralAttribution.where(order_id: order.id)
     summary = described_class.call(attribs)
     expect(summary[promoter.id]).to include(
-      earned_cents: 1_000, reversed_cents: 0, credited_cents: 0, booked_cents: 1_000
+      earned_cents: 1_000,
+      refund_reversed_cents: 0,
+      dispute_reversed_cents: 0,
+      credited_cents: 0,
+      net_reversed_cents: 0,
+      booked_cents: 1_000,
+      paid_out_cents: 0,
+      open_review_cents: 0
     )
   end
 
-  it "subtracts refund reversals from booked" do
+  it "subtracts refund reversals from booked through the guard-authorized writer" do
     refund = Refund.create!(order: order, status: :succeeded, amount_cents: 4_000, currency: "usd",
       provider: "cash", idempotency_key: "cash:ref", succeeded_at: Time.current, reason: "buyer_requested")
-    PromoterCommissionEntry.create!(promoter: promoter, order: order, refund: refund,
+    refund.promoter_commission_entries.create!(promoter: promoter, order: order,
       kind: :refund_reversal, amount_cents: -400, currency: "usd",
       idempotency_key: "commission:refund:#{refund.id}", occurred_at: Time.current)
     summary = described_class.call(ReferralAttribution.where(order_id: order.id))
-    expect(summary[promoter.id][:reversed_cents]).to eq(400)
-    expect(summary[promoter.id][:booked_cents]).to eq(600)
+    expect(summary[promoter.id]).to include(
+      refund_reversed_cents: 400, dispute_reversed_cents: 0, credited_cents: 0,
+      net_reversed_cents: 400, booked_cents: 600
+    )
   end
 
-  it "sums dispute reversals alongside refund reversals into reversed_cents" do
-    # Synthetic row written through raw SQL - guard bypass for the SUMMARY math test.
-    # The guard's own refusal is covered by migration specs.
-    ActiveRecord::Base.connection.execute(<<~SQL)
-      ALTER TABLE promoter_commission_entries DISABLE TRIGGER promoter_commission_entries_v2_guard;
-    SQL
-    PromoterCommissionEntry.create!(promoter: promoter, order: order,
-      kind: :dispute_reversal, amount_cents: -300, currency: "usd",
-      idempotency_key: "commission:dispute:synth", occurred_at: Time.current,
-      dispute_id: nil)
+  it "sums dispute reversals alongside refund reversals - routed through the shared evaluator and the real guard" do
+    # Use a legacy no-fulfilling-payment order so we can add a Stripe-owned
+    # capture that the sale-owner function treats as owner.
+    ActiveRecord::Base.connection.execute("ALTER TABLE orders DISABLE TRIGGER orders_fulfillment_guard")
+    Order.where(id: order.id).update_all(fulfilled_by_payment_id: nil)
+    ActiveRecord::Base.connection.execute("ALTER TABLE orders ENABLE TRIGGER orders_fulfillment_guard")
+    payment = order.payments.create!(provider: "stripe", provider_environment: "live",
+      provider_platform_account_id: "acct", provider_payment_id: "pi_test",
+      idempotency_key: "p:1", amount_cents: 10_000, currency: "usd", status: :succeeded)
+    dispute = Dispute.create!(order: order, payment: payment, provider: "stripe",
+      provider_dispute_id: "dp_test", amount_cents: 3_000, currency: "usd",
+      status: :lost, opened_at: 1.day.ago, closed_at: Time.current)
+    result = Commerce::CommissionReversal.call(order: order.reload, source: dispute)
+    # Dispute 3000 of 10600 funded (buyer fee 600): the organizer_proceeds
+    # share prorates to 2830 rational, target = 283 cents.
+    expect(result.new_amount_cents).to eq(283)
     summary = described_class.call(ReferralAttribution.where(order_id: order.id))
-    expect(summary[promoter.id][:reversed_cents]).to eq(300)
-    expect(summary[promoter.id][:booked_cents]).to eq(700)
-  ensure
-    ActiveRecord::Base.connection.execute(<<~SQL)
-      ALTER TABLE promoter_commission_entries ENABLE TRIGGER promoter_commission_entries_v2_guard;
-    SQL
+    expect(summary[promoter.id]).to include(
+      refund_reversed_cents: 0, dispute_reversed_cents: 283, credited_cents: 0,
+      net_reversed_cents: 283, booked_cents: 717
+    )
   end
 end

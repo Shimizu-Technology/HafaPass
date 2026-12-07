@@ -38,8 +38,8 @@ module PartnerLinks
     HELD_SQL = "NOT EXISTS (SELECT 1 FROM reconciliation_exceptions held WHERE held.order_id = %<table>s.order_id " \
       "AND held.code = '#{FinancialIntegrity::SALE_EFFECTS_HELD_CODE}' AND held.status = #{ReconciliationException.statuses.fetch('open')} " \
       "AND held.details->>'source_type' = '%<type>s' AND held.details->>'source_id' = %<table>s.id::text)"
-    COMMISSION_BASE = "Earned on organizer proceeds from tickets and items (donations excluded), less refund reversals. " \
-      "Payouts are shown separately."
+    COMMISSION_BASE = "Earned on organizer proceeds from tickets and items (donations excluded), less refund and " \
+      "dispute reversals and plus approved finance credits. Payouts are shown separately."
 
     CSV_WIDTH = 16 + (DISPUTE_BUCKETS.length * 2) + CommissionSummary::EMPTY.length
     CSV_DATED_COLUMNS = { visits: 5, sales: 6, gross: 7, refunds: 8, refunded: 9 }.freeze
@@ -94,9 +94,10 @@ module PartnerLinks
       header = ["Row", "Partner", "Code", "Category", "Date (#{tz})", "Visits", "Sales", "Gross charged", "Refunds", "Refunded",
         "Net charged", "Units sold", "Units refunded or cancelled", "Net units", "Admission credentials", "Admitted",
         *DISPUTE_BUCKETS.flat_map { |bucket| ["#{bucket.humanize} disputes", "#{bucket.humanize} dispute amount"] },
-        "Commission earned", "Commission reversed", "Commission credits (approved)",
-        "Booked commission (earned less reversed)", "Commission paid out (separate)",
-        "Calculated at (#{tz})"]
+        "Commission earned", "Commission refund reversed", "Commission dispute reversed",
+        "Commission credits (approved)", "Commission net reversed (refund + dispute - credits)",
+        "Booked commission (earned less net reversed)", "Commission paid out (separate)",
+        "Commission open review", "Calculated at (#{tz})"]
       names = partners.index_by(&:id)
       rows = data[:partners].map { |row| csv_total("Partner total", row, names[row[:partner_id]]) }
       rows << csv_total("All partners", data[:totals], nil)

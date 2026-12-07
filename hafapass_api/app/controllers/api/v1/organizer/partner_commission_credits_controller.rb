@@ -2,19 +2,23 @@
 
 # p1.14. Scoped finance endpoint that authorizes a reversal credit (kind-4
 # ledger row) against an over-reversed commission balance, or an approved
-# late-win credit linked to the dispute. Marketing-only staff cannot reach
-# it; the service re-verifies `:manage_finance` under the sale lock.
+# late-win credit linked to a resolved dispute. Marketing-only staff cannot
+# reach it; the service re-verifies `:manage_finance` under the sale lock.
 class Api::V1::Organizer::PartnerCommissionCreditsController < Api::V1::Organizer::EventResourcesController
   def create
-    order = event.orders.find(params.require(:order_id))
-    dispute = params[:dispute_id].present? ? order.disputes.find(params[:dispute_id]) : nil
     response.headers["Cache-Control"] = "no-store"
+    order = event.orders.find(params.require(:order_id))
+    dispute_id = params[:dispute_id]
+    dispute = dispute_id.present? ? order.disputes.find(dispute_id) : nil
 
-    payload = request_payload
     result = Commerce::CommissionCreditAuthorization.call(
-      order: order, actor: current_user, reason: params.require(:reason),
-      request_key: params.require(:request_key), request_payload: payload,
-      dispute: dispute, authorized_cents: params[:authorized_cents]
+      order: order,
+      actor: current_user,
+      reason: params.require(:reason),
+      request_key: params.require(:request_key),
+      request_payload: request_payload,
+      dispute: dispute,
+      authorized_cents: params[:authorized_cents]
     )
     render json: result
   rescue Commerce::CommissionCreditAuthorization::Forbidden => e
@@ -31,7 +35,10 @@ class Api::V1::Organizer::PartnerCommissionCreditsController < Api::V1::Organize
     :manage_finance
   end
 
+  # Semantic payload (request_key excluded so a second key with the same
+  # payload matches the stored digest and is capped against the adjustment's
+  # remaining budget under lock).
   def request_payload
-    params.permit(:order_id, :dispute_id, :reason, :request_key, :authorized_cents).to_h.sort.to_h
+    params.permit(:order_id, :dispute_id, :reason, :authorized_cents).to_h
   end
 end
