@@ -6,6 +6,17 @@ import apiClient, { setAuthTokenGetter } from '../../api/client'
 import SalesToolsPage from './SalesToolsPage'
 import { eventLinkUrl } from '../../utils/eventLink'
 
+const qrValue = vi.hoisted(() => vi.fn())
+vi.mock('qrcode.react', async original => {
+  const actual = await original()
+  const { forwardRef } = await vi.importActual('react')
+  const QRCodeCanvas = forwardRef(function ObservedQr(props, ref) {
+    qrValue(props.value)
+    return <actual.QRCodeCanvas {...props} ref={ref} />
+  })
+  return { ...actual, QRCodeCanvas }
+})
+
 const caps = vi.hoisted(() => ({ advanced_sales_tools: true, assigned_seating: false }))
 vi.mock('../../api/client', async original => ({
   ...(await original()),
@@ -19,11 +30,19 @@ vi.mock('../../components/EventWorkspace', () => ({
   default: ({ children, event }) => <div><h1>{event?.title}</h1>{children}</div>,
 }))
 
-describe('promoter copy-link builder on SalesToolsPage', () => {
+describe('Partner links builder and PNG QR on SalesToolsPage', () => {
   let clearAuth
 
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      scale: vi.fn(),
+      fillRect: vi.fn(),
+      clearRect: vi.fn(),
+      fill: vi.fn(),
+      fillStyle: '',
+    })
+    caps.advanced_sales_tools = true
     window.localStorage.clear()
     window.sessionStorage.clear()
     window.localStorage.setItem('hafapass_organization_id', '1')
@@ -49,7 +68,7 @@ describe('promoter copy-link builder on SalesToolsPage', () => {
         return Promise.resolve({
           data: {
             promoters: [
-              { id: 5, name: 'Maria Cruz', code: 'MARIA10', commission_bps: 1000, attributed_orders: 3, net_commission_cents: 1500 },
+              { id: 5, name: 'Maria Cruz', category: 'bar', code: 'MARIA10', commission_bps: 0, attributed_orders: 3, net_commission_cents: 0 },
             ],
           },
         })
@@ -86,17 +105,30 @@ describe('promoter copy-link builder on SalesToolsPage', () => {
     )
   }
 
-  it('builds a ?ref= link and optional &code= link and copies it to the clipboard', async () => {
+  it('builds a ?ref= link and optional &code= link, copies it, and downloads a client-generated PNG QR', async () => {
     const user = userEvent.setup()
     const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+    const toDataURL = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,QUFB')
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const originalCreateElement = document.createElement.bind(document)
+    let downloadedAnchor = null
+    vi.spyOn(document, 'createElement').mockImplementation((tagName, options) => {
+      const element = originalCreateElement(tagName, options)
+      if (tagName === 'a') downloadedAnchor = element
+      return element
+    })
+
     renderSalesTools()
 
     const baseLink = `${eventLinkUrl('alumni-gala')}?ref=MARIA10`
     expect(await screen.findByText(baseLink)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Partner links' })).toBeInTheDocument()
+    expect(screen.getByLabelText('QR code for Maria Cruz')).toBeInTheDocument()
+    expect(screen.getByLabelText('Commission (%)')).toHaveValue(0)
 
     // Unusable (expired/used-up/future) and bulk single-use codes are omitted from the picker.
     const picker = screen.getByLabelText('Promo or access code for Maria Cruz')
-    expect(picker).toHaveDisplayValue('Promoter link only')
+    expect(picker).toHaveDisplayValue('Partner link only')
     expect(screen.queryByRole('option', { name: /EXPIRED/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /BULK0001/ })).not.toBeInTheDocument()
     expect(screen.getByRole('option', { name: /ALUMNI20/ })).toBeInTheDocument()
@@ -107,13 +139,45 @@ describe('promoter copy-link builder on SalesToolsPage', () => {
     expect(writeText).toHaveBeenCalledWith(baseLink)
     expect(await screen.findByRole('button', { name: 'Copy link for Maria Cruz' })).toHaveTextContent('Copied')
 
-    // Select an optional access/promo code and copy combined ?ref=&code= link
+    // Download PNG QR for base link
+    await user.click(screen.getByRole('button', { name: 'Download PNG QR for Maria Cruz' }))
+    expect(toDataURL).toHaveBeenCalledWith('image/png')
+    expect(anchorClick).toHaveBeenCalledTimes(1)
+    expect(qrValue).toHaveBeenLastCalledWith(baseLink)
+    expect(downloadedAnchor.download).toBe('alumni-gala-partner-maria10-qr.png')
+    expect(downloadedAnchor.href).toBe('data:image/png;base64,QUFB')
+
+    // Select an optional access/promo code, copy combined link, and download updated PNG QR
     await user.selectOptions(picker, 'VIPDOOR')
     const combinedLink = `${eventLinkUrl('alumni-gala')}?ref=MARIA10&code=VIPDOOR`
     expect(screen.getByText(combinedLink)).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Copy link for Maria Cruz' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(combinedLink))
+
+    await user.click(screen.getByRole('button', { name: 'Download PNG QR for Maria Cruz' }))
+    expect(qrValue).toHaveBeenLastCalledWith(combinedLink)
+    expect(downloadedAnchor.download).toBe('alumni-gala-partner-maria10-vipdoor-qr.png')
+  })
+
+  it('creates a partner link with category and default 0% commission in general admission', async () => {
+    caps.advanced_sales_tools = false
+    apiClient.post.mockResolvedValueOnce({ data: { id: 6, name: 'Tumon Gym', category: 'gym', code: 'TUMONGYM', commission_bps: 0 } })
+    const user = userEvent.setup()
+    renderSalesTools()
+
+    expect(await screen.findByRole('heading', { name: 'Partner links' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Commission (%)')).toHaveValue(0)
+    await user.type(screen.getByLabelText('Partner name'), 'Tumon Gym')
+    await user.selectOptions(screen.getByLabelText('Category (optional)'), 'gym')
+    await user.type(screen.getByLabelText('Referral code'), 'tumongym')
+    await user.click(screen.getByRole('button', { name: 'Add partner link' }))
+
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+      '/organizer/events/11/promoters',
+      { name: 'Tumon Gym', email: '', code: 'TUMONGYM', category: 'gym', commission_bps: 0 },
+      expect.anything(),
+    ))
   })
 
   it('shows a selectable fallback input when clipboard writing fails', async () => {

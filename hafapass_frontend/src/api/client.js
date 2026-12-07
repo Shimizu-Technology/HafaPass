@@ -44,8 +44,18 @@ function assertCurrentAuth(expected) {
   }
 }
 
+// Browsers with site data blocked throw on any storage access. A public
+// request must still go out, so an unreadable selection counts as none.
+function storedOrganizationId() {
+  try {
+    return window.localStorage.getItem('hafapass_organization_id')
+  } catch {
+    return null
+  }
+}
+
 function assertCurrentOrganization(config) {
-  if (Object.hasOwn(config, 'organizationId') && config.organizationId !== window.localStorage.getItem('hafapass_organization_id')) {
+  if (Object.hasOwn(config, 'organizationId') && config.organizationId !== storedOrganizationId()) {
     throw new axios.CanceledError('Organization selection changed')
   }
 }
@@ -82,7 +92,7 @@ apiClient.interceptors.request.use(async (config) => {
   const organizationBound = Object.hasOwn(config, 'organizationId')
   const organizationId = organizationBound
     ? config.organizationId
-    : window.localStorage.getItem('hafapass_organization_id')
+    : storedOrganizationId()
   if (organizationId) config.headers['X-Organization-Id'] = organizationId
   else if (organizationBound) config.headers.delete('X-Organization-Id')
 

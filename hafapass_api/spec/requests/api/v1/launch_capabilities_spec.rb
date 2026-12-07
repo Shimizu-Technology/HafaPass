@@ -85,7 +85,7 @@ RSpec.describe "General admission launch scope", type: :request do
     expect(LaunchCapabilities.enabled?(:ticket_transfers)).to be(false)
   end
 
-  it "supports registration questions and event waivers in general admission while blocking catalog items, promoters, and campaigns" do
+  it "supports registration questions, event waivers, and partner links in general admission while blocking catalog items and campaigns" do
     profile = create(:organizer_profile)
     event = create(:event, :published, organizer_profile: profile)
     ticket_type = create(:ticket_type, event: event, price_cents: 0, quantity_available: 10)
@@ -143,10 +143,10 @@ RSpec.describe "General admission launch scope", type: :request do
     expect(response.parsed_body["code"]).to eq("launch_capability_disabled")
 
     post "/api/v1/organizer/events/#{event.id}/promoters",
-      params: { name: "Promo", code: "PROMO1", commission_bps: 500 },
+      params: { name: "Promo", code: "PROMO1", category: "bar" },
       headers: headers, as: :json
-    expect(response).to have_http_status(:unprocessable_entity)
-    expect(response.parsed_body["code"]).to eq("launch_capability_disabled")
+    expect(response).to have_http_status(:created)
+    expect(response.parsed_body).to include("code" => "PROMO1", "category" => "bar", "commission_bps" => 0)
 
     post "/api/v1/organizer/events/#{event.id}/communication_campaigns",
       params: { name: "Blast", subject: "Hi", body: "Hello", segment: { type: "all_attendees" } },
