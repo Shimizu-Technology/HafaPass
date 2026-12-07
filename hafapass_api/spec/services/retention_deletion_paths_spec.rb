@@ -8,6 +8,7 @@ RSpec.describe "Deletion path inventory" do
       [/RuntimeThrottleBucket.*\.delete_all/, 1, "exempt: expired rate-limit bucket"],
       [/RuntimeExecution.*\.delete_all/, 1, "exempt: expired runtime metrics"],
       [/expired_waiting_room_entries.*\.delete_all/, 1, "exempt: expired queue metadata, preserves orders and audits"],
+      [/expired\.where\(id: ids\)\.delete_all/, 1, "guarded by retention advisory, ticket and prompt locks, with unconsumed, expiry and hold rechecks"],
       [/WebhookRejectionCount.*\.delete_all/, 1, "exempt: expired rejected-webhook counters (no payload, no personal data)"]
     ],
     "jobs/data_retention_purge_job.rb" => [
@@ -38,6 +39,9 @@ RSpec.describe "Deletion path inventory" do
     ],
     "services/admissions/manifest_pruner.rb" => [
       [/AdmissionManifest\.connection\.delete\(/, 1, "guarded by LegalHold.with_retention_lock, retention window, latest/device/action/recovery exclusions, and SKIP LOCKED"]
+    ],
+    "services/admissions/legacy_id_prompt.rb" => [
+      [/prompt\.destroy!/, 1, "guarded by the ticket lock and nonblocking retention advisory lock; checks holds for expired and no-longer-required unconsumed prompts"]
     ],
     "services/privacy_request_processor.rb" => [
       [/pass\.destroy!/, 1, "guarded under pass lock by RetentionGuard"],

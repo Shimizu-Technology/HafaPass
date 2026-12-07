@@ -48,6 +48,30 @@ The named event-day lead must complete these steps while every device is online:
 7. Confirm alerts reach the platform owner's phone: Admin → Monitoring & alerts shows Stripe webhooks healthy and Sentry configured, and the scanner and box-office alert rules in [Monitoring setup](MONITORING_SETUP.md) have been tested. A scanner or box-office alert on event day means switch to the offline manifest and emergency list first, then diagnose.
 8. Run the three-device conflict drill below. Do not open doors if signatures, device authorization, queue sync, counts, or the fallback list fail.
 
+### Restricted-door device check
+
+For any 18+ or 21+ ticket at the door, use a fixture ticket to check **every device**
+before opening, including phones running an outgoing or rollback scanner. While
+online, tap **Sync now** and scan the fixture. Confirm the displayed age matches
+the ticket's current rule and appears before any configured door alert. On the
+updated scanner, check the birth-date cutoff, the separate waiver and ticket-type
+instructions, and the clock warning. Use automatic date and time, then sync again
+if the warning appears. Clear the fixture's check-in with an authorized Undo.
+
+If a device cannot refresh or shows **Age rules not loaded · check ID manually**,
+the door lead checks photo ID against the current rule and the event service date.
+Keep that procedure in use until the device is current. A recorded denial keeps
+the guest outside. On a later scan, review the prior denial and make a fresh
+decision. Undo preserves the original action and removes it from reusable ID proof.
+
+If the rule tightens during an open service day, refresh every device online.
+For the rest of that service day, outgoing and rollback scanners handle re-entry
+online or the door lead checks photo ID manually on every offline re-entry,
+including on phones that have refreshed their list. A UI rollback must keep
+the API and saved-scan handling for typed ID actions. The updated scanner shows
+**Re-entry · check ID** when fresh proof is required and **Re-entry · check
+wristband** when earlier proof still covers the current rule.
+
 ## Three-device offline drill
 
 Use three separate devices or isolated browser profiles and a test event with representative tickets:
@@ -75,6 +99,8 @@ Automated coverage exercises signed manifests, duplicate reconciliation, revoked
 - Keep devices charged and sync before moving a device to another door. Never share one registered browser profile between staff accounts.
 
 ## Re-entry & offline exit scans
+
+Use the scanner release checklist when changing the door client or API. [Scanner ID evidence rollout](SCANNER_ID_EVIDENCE_ROLLOUT.md)
 
 Re-entry is **Off** by default so single-entry events see no extra door controls. When an organizer enables **Exit scan (in & out)** or **Cool-down (no exit staff)** on an event:
 

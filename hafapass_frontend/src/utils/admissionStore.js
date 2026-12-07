@@ -330,7 +330,13 @@ export async function saveVerifiedManifest(envelope, { isCurrent = () => true } 
             && Array.isArray(ticket.reversed_admission_action_uuids)
             && ticket.reversed_admission_action_uuids.includes(state.action_uuid)
             && !unknownPending && !unsettledTickets.has(Number(state.ticket_id))) {
-            await transaction.objectStore('scan_states').delete([eventId, Number(state.ticket_id)])
+            const key = [eventId, Number(state.ticket_id)]
+            if (state.last_id_denial || state.pending_id_denial) {
+              await transaction.objectStore('scan_states').put({ event_id: key[0], ticket_id: key[1],
+                last_id_denial: state.last_id_denial, pending_id_denial: state.pending_id_denial })
+            } else await transaction.objectStore('scan_states').delete(key)
+          } else if (ticket?.reversed_admission_action_uuids?.includes(state.id_check_coverage?.action_uuid)) {
+            await transaction.objectStore('scan_states').put({ ...state, id_check_coverage: null })
           }
         }
       }
@@ -529,9 +535,10 @@ export async function clearAllAdmissionData({ isCurrent = () => true } = {}) {
 export async function queueAdmission({
   eventId, deviceId, manifestVersion, ticket, credentialHash, source,
   clientStatus = 'locally_accepted', confirmed = false,
+  idDenied = false, idEvidence = {}, scannedAt = null,
   reEntryMode = 'off', eventTimezone = 'Pacific/Guam', eventMeta = null, isReEntry = false, reEntryNumber = 0,
 }) {
-  if (ticket.door_check_mode === 'verify' && !isReEntry && confirmed !== true) throw new Error('Confirm this ticket at the door before admitting.')
+  if (!idDenied && ticket.door_check_mode === 'verify' && !isReEntry && confirmed !== true) throw new Error('Confirm this ticket at the door before admitting.')
   const db = await database()
   const transaction = db.transaction(['devices', 'queue', 'scan_states'], 'readwrite')
   const devices = transaction.objectStore('devices')
@@ -542,24 +549,24 @@ export async function queueAdmission({
   const scanStates = transaction.objectStore('scan_states')
   const prior = await scanStates.get([Number(eventId), Number(ticket.ticket_id)])
   const pending = await transaction.objectStore('queue').index('event_device').getAll([Number(eventId), Number(deviceId)])
-  if (reEntryMode === 'off') {
+  if (!idDenied && reEntryMode === 'off') {
     if (['pending', 'accepted', 'conflict', 'pending_reverse'].includes(prior?.status) || pending.some(action => Number(action.ticket_id) === Number(ticket.ticket_id) && action.kind === 'admit')) {
       await transaction.done
       return null
     }
-  } else if (prior?.status === 'pending_reverse') {
+  } else if (!idDenied && prior?.status === 'pending_reverse') {
     await transaction.done
     return null
   }
   const sequence = Number(storedDevice.next_sequence || storedDevice.last_sequence || 0) + 1
-  const occurredAt = new Date(getServerNow()).toISOString()
+  const occurredAt = new Date(scannedAt ?? getServerNow()).toISOString()
   const occupancyDay = serviceDayString(occurredAt, eventMeta || { timezone: eventTimezone })
   const action = {
     action_uuid: crypto.randomUUID(),
     event_id: Number(eventId),
     device_id: deviceId,
     owner_user_id: storedDevice.owner_user_id,
-    kind: 'admit',
+    kind: idDenied ? 'id_denied' : 'admit',
     source,
     sequence,
     manifest_version: manifestVersion,
@@ -567,16 +574,27 @@ export async function queueAdmission({
     ticket_id: ticket.ticket_id,
     credential_hash: credentialHash,
     client_status: clientStatus,
+    ...idEvidence,
     ...(confirmed === true ? { confirmed: true } : {}),
   }
   storedDevice.next_sequence = sequence
   await devices.put(storedDevice)
   await transaction.objectStore('queue').put(action)
+  if (idDenied) {
+    const staff = [storedDevice.user?.first_name, storedDevice.user?.last_name].filter(Boolean).join(' ') || storedDevice.user?.name
+    await scanStates.put({ ...prior, event_id: Number(eventId), ticket_id: Number(ticket.ticket_id),
+      pending_id_denial: { occurred_at: occurredAt, staff, action_uuid: action.action_uuid, credential_hash: credentialHash } })
+    await transaction.done
+    return action
+  }
   await scanStates.put({
     ...prior,
     event_id: Number(eventId),
     ticket_id: Number(ticket.ticket_id),
     status: 'pending',
+    ...(source === 'offline' && action.id_check_outcome === 'ok' ? {
+      id_check_coverage: { ...action.id_check, outcome: 'ok', action_uuid: action.action_uuid },
+    } : {}),
     action_uuid: action.action_uuid,
     attendee_name: ticket.attendee_name,
     ticket_type: ticket.ticket_type,
@@ -593,7 +611,7 @@ export async function queueAdmission({
 
 export async function queueExit({
   eventId, deviceId, manifestVersion, ticket, credentialHash, source,
-  clientStatus = 'locally_exited', eventTimezone = 'Pacific/Guam', eventMeta = null, reEntryCount = 0,
+  clientStatus = 'locally_exited', eventTimezone = 'Pacific/Guam', eventMeta = null, reEntryCount = 0, scannedAt = null,
 }) {
   const db = await database()
   const transaction = db.transaction(['devices', 'queue', 'scan_states'], 'readwrite')
@@ -605,7 +623,7 @@ export async function queueExit({
   const scanStates = transaction.objectStore('scan_states')
   const prior = await scanStates.get([Number(eventId), Number(ticket.ticket_id)])
   const sequence = Number(storedDevice.next_sequence || storedDevice.last_sequence || 0) + 1
-  const occurredAt = new Date(getServerNow()).toISOString()
+  const occurredAt = new Date(scannedAt ?? getServerNow()).toISOString()
   const occupancyDay = serviceDayString(occurredAt, eventMeta || { timezone: eventTimezone })
   const action = {
     action_uuid: crypto.randomUUID(),
@@ -699,6 +717,24 @@ export async function localScanState(eventId, ticketId) {
   return (await database()).get('scan_states', [Number(eventId), Number(ticketId)])
 }
 
+// Receipt keys are separate from numeric occupancy keys. The existing access
+// cleanup clears both without an IndexedDB version upgrade across open tabs.
+const denialReceiptKey = uuid => ['id_denied', uuid]
+
+export async function localDenialReceipt(eventId, deviceId, ticketId, uuid, owner) {
+  if (!owner || owner !== currentScannerOwner()) return null
+  const db = await database()
+  const transaction = db.transaction(['devices', 'scan_states'])
+  const [device, receipt] = await Promise.all([
+    transaction.objectStore('devices').get(Number(eventId)),
+    transaction.objectStore('scan_states').get([Number(eventId), denialReceiptKey(uuid)]),
+  ])
+  await transaction.done
+  if (owner !== currentScannerOwner() || device?.owner_user_id !== owner || device.id !== deviceId
+    || receipt?.owner_user_id !== owner || receipt.device_id !== deviceId || receipt.denied_ticket_id !== Number(ticketId)) return null
+  return receipt
+}
+
 export async function unacknowledgedScanRejections(eventId, owner = currentScannerOwner()) {
   if (!owner || owner !== currentScannerOwner()) return []
   const records = await (await database()).getAll('rejected_scans',
@@ -748,6 +784,7 @@ export async function applySyncResults(eventId, device, results, owner = current
     if (!['accepted', 'conflict', 'rejected'].includes(result.result)) continue
     const queued = await transaction.objectStore('queue').get(result.action_uuid)
     if (!queued || queued.kind !== result.kind || queued.owner_user_id !== owner || queued.event_id !== Number(eventId) || queued.device_id !== device.id) continue
+    if (result.kind === 'id_denied' && result.ticket_id != null && Number(result.ticket_id) !== Number(queued.ticket_id)) continue
     if (owner !== currentScannerOwner()) {
       transaction.abort()
       await transaction.done.catch(() => {})
@@ -766,7 +803,8 @@ export async function applySyncResults(eventId, device, results, owner = current
     await transaction.objectStore('queue').delete(result.action_uuid)
     acknowledged += 1
     if (!hasAccess) continue
-    let ticketId = result.kind === 'reverse' ? queued.ticket_id || result.ticket_id : result.ticket_id || (result.result === 'rejected' ? queued.ticket_id : null)
+    let ticketId = ['reverse', 'id_denied'].includes(result.kind)
+      ? queued.ticket_id || result.ticket_id : result.ticket_id || (result.result === 'rejected' ? queued.ticket_id : null)
     if (!ticketId && result.kind === 'reverse') {
       // Older journals did not store the reverse target. A null-ticket rejection
       // can restore only the uniquely matching local command, never another receipt.
@@ -777,6 +815,21 @@ export async function applySyncResults(eventId, device, results, owner = current
     if (!ticketId) continue
     const key = [Number(eventId), Number(ticketId)]
     const state = await transaction.objectStore('scan_states').get(key)
+    if (result.kind === 'id_denied') {
+      await transaction.objectStore('scan_states').put({
+        event_id: key[0], ticket_id: denialReceiptKey(result.action_uuid), denied_ticket_id: key[1],
+        owner_user_id: owner, device_id: device.id, kind: result.kind,
+        action_uuid: result.action_uuid, result: result.result, reason_code: result.reason_code,
+      })
+      const pending = state?.pending_id_denial
+      const existingDenial = state?.last_id_denial
+      const denied = result.result === 'accepted' && (result.last_id_denial || (pending?.action_uuid === result.action_uuid && pending))
+      const latest = denied && Date.parse(denied.occurred_at) >= (Date.parse(existingDenial?.occurred_at) || 0)
+      await transaction.objectStore('scan_states').put({ ...state, event_id: key[0], ticket_id: key[1],
+        pending_id_denial: pending?.action_uuid === result.action_uuid ? null : pending,
+        last_id_denial: latest ? { ...denied, action_uuid: result.action_uuid, credential_hash: queued.credential_hash } : existingDenial })
+      continue
+    }
     // An older Undo acknowledgement cannot release a newer pending Undo or
     // erase the protection from a later admission on the same ticket.
     if (result.kind === 'reverse' && state?.reversal_action_uuid !== result.action_uuid) continue
@@ -784,7 +837,10 @@ export async function applySyncResults(eventId, device, results, owner = current
     const matchesTicket = !result.ticket_id || Number(result.ticket_id) === Number(ticketId)
     if (result.kind === 'reverse' && reversesTrackedReceipt && matchesTicket
       && (result.result === 'accepted' || ['already_reversed', 'ticket_not_admitted'].includes(result.reason_code))) {
-      await transaction.objectStore('scan_states').delete(key)
+      if (state?.last_id_denial || state?.pending_id_denial) {
+        await transaction.objectStore('scan_states').put({ event_id: key[0], ticket_id: key[1],
+          last_id_denial: state.last_id_denial, pending_id_denial: state.pending_id_denial })
+      } else await transaction.objectStore('scan_states').delete(key)
     } else if (result.kind === 'reverse') {
       // A refused Undo does not cancel the original admission. Keep that local
       // protection until a verified manifest establishes the current status.
@@ -798,11 +854,18 @@ export async function applySyncResults(eventId, device, results, owner = current
     } else if (result.result === 'rejected') {
       // A refusal supplies no occupancy authority. Retire this command's
       // optimistic state without replacing a newer pending scan.
-      if (state?.action_uuid !== result.action_uuid && ['pending', 'exited_pending'].includes(state?.status)) continue
+      const clearsIdCoverage = state?.id_check_coverage?.action_uuid === result.action_uuid
+      if (state?.action_uuid !== result.action_uuid && ['pending', 'exited_pending'].includes(state?.status)) {
+        if (clearsIdCoverage) await transaction.objectStore('scan_states').put({ ...state, id_check_coverage: null })
+        continue
+      }
       await transaction.objectStore('scan_states').put({
         event_id: key[0],
         ticket_id: key[1],
         status: 'rejected',
+        last_id_denial: state?.last_id_denial,
+        pending_id_denial: state?.pending_id_denial,
+        id_check_coverage: clearsIdCoverage ? null : state?.id_check_coverage,
         reason_code: result.reason_code,
         action_uuid: result.action_uuid,
         occurred_at: result.occurred_at,
@@ -833,6 +896,8 @@ export async function applySyncResults(eventId, device, results, owner = current
         action_uuid: result.action_uuid,
         occurred_at: result.occurred_at,
         details: result.details,
+        id_check_coverage: result.id_check_coverage ? { ...result.id_check_coverage, action_uuid: result.action_uuid }
+          : state?.id_check_coverage?.action_uuid === result.action_uuid ? null : state?.id_check_coverage,
         ...(result.result === 'accepted'
           ? { occupancy_state: 'inside', last_entry_at: result.occurred_at }
           : {}),

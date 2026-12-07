@@ -69,8 +69,8 @@ module Admissions
         raise SyncError, "Review window must be within the last 48 hours and at most 24 hours long"
       end
       normalized_actions.each do |input|
-        unless input[:kind] == "admit" && input[:source] == "offline"
-          raise SyncError, "Recovery only accepts reviewed offline admissions; reversals require normal manager controls"
+        unless %w[admit id_denied].include?(input[:kind]) && input[:source] == "offline"
+          raise SyncError, "Recovery only accepts reviewed offline admissions and ID denials; reversals require normal manager controls"
         end
         validate_evidence!(input)
       end
@@ -115,6 +115,8 @@ module Admissions
 
       # Only immutable download/lease evidence is cached for this batch. Each
       # action still checks its own clock, authority interval and ticket state.
+      # Each audited version identifies an immutable signed row. Its digest
+      # is checked against the submitted ID evidence during reconciliation.
       downloads = AuditLog.where(auditable: device, action: "scanner_device.manifest_downloaded")
         .where("after_data ->> 'manifest_version' = ?", manifest.version.to_s).order(:id)
       @evidence[manifest.id] = downloads.filter_map do |download|
@@ -142,6 +144,10 @@ module Admissions
 
     # JournalRecovery already proves the immutable download/lease window and
     # HistoricalScanAuthority in validate_evidence! before entering reconcile.
+    def device_lease_allows_scan?(_scan_time)
+      true
+    end
+
     def authorized_for_scan_at?(_scan_time, **)
       true
     end

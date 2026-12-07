@@ -42,7 +42,7 @@ export default function JournalRecovery({ eventId, onRecovered }) {
 
   return <details className="mt-4 border-t border-neutral-200 pt-2">
     <summary className="flex min-h-11 cursor-pointer items-center font-semibold">Manager: recover an offline journal</summary>
-    <p className="mt-2 text-sm text-neutral-700">Use this after independently checking the gate log and staff handover. A client timestamp alone does not prove entry. Only offline admissions from a known downloaded list, within its original lease and before revocation, can be recovered. Review within 48 hours; use a window of at most 24 hours. Recovery never restores scanner access.</p>
+    <p className="mt-2 text-sm text-neutral-700">Use this after independently checking the gate log and staff handover. A client timestamp alone does not prove entry. Recover offline admissions and ID denials from a known downloaded list, within its original lease and before revocation. Review within 48 hours; use a window of at most 24 hours. Recovery never restores scanner access.</p>
     <form onSubmit={recover} className="mt-3 space-y-3">
       <label className="block text-sm font-medium">Saved journal file<input type="file" accept="application/json,.json" onChange={chooseFile} disabled={busy} className="mt-1 block min-h-11 w-full text-base" /></label>
       {journal && <p className="text-sm">Device {journal.device_id} · {journal.actions.length} saved scans. Online scans and Undo requests need separate investigation.</p>}

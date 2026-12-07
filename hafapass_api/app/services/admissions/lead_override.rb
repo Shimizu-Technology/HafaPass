@@ -15,7 +15,7 @@ module Admissions
       AuditContext.set(fail_open: false) { new(**).call }
     end
 
-    def initialize(event:, actor:, ticket_id:, override_action:, reason:, action_uuid: nil, device: nil, request: nil)
+    def initialize(event:, actor:, ticket_id:, override_action:, reason:, action_uuid: nil, device: nil, request: nil, id_evidence: {})
       @event = event
       @actor = actor
       @ticket_id = Integer(ticket_id, exception: false)
@@ -24,6 +24,7 @@ module Admissions
       @action_uuid = action_uuid.to_s.strip.presence || SecureRandom.uuid
       @device = device
       @request = request
+      @id_evidence = id_evidence
     end
 
     def call
@@ -53,10 +54,13 @@ module Admissions
         at = Time.current
         scan_day = @event.occupancy_day_for(at)
         prior_state = ticket.effective_occupancy_state(day: scan_day)
+        checked = @override_action == "admit" ? IdEvidence.require_ok!(@id_evidence,
+          IdEvidence.scope(ticket, event: @event, at: at)) : {}
+
 
         reason_code = if @override_action == "admit"
           if !ticket.checked_in?
-            ticket.check_in!(occurred_at: at, device: @device)
+            ticket.check_in!(occurred_at: at, device: @device, context_locked: true)
           else
             ticket.record_re_entry!(occurred_at: at, device: @device, day: scan_day, clear_conflict: true)
           end
@@ -67,6 +71,7 @@ module Admissions
         end
 
         action = AdmissionAction.create!(
+          **checked,
           organization: @event.organization,
           event: @event,
           ticket: ticket,
@@ -90,7 +95,8 @@ module Admissions
             reason: @reason,
             prior_occupancy_state: prior_state,
             gate_name: @device&.name,
-            scanner_device_id: @device&.id
+            scanner_device_id: @device&.id,
+            submitted_id_evidence: IdEvidence.fingerprint(@id_evidence)
           }.compact
         )
 
@@ -110,6 +116,7 @@ module Admissions
           request: @request
         )
 
+        @event.increment!(:admission_manifest_generation) if action.id_check_outcome
         Admissions::Counts.expire_headcount_cache!(@event)
         Reconciler::Result.new(action: action, ticket: ticket)
       end
@@ -158,7 +165,9 @@ module Admissions
 
     def validate_replay!(existing)
       unless existing.event_id == @event.id && existing.kind_override? &&
-          existing.ticket_id == @ticket_id && existing.metadata["override_action"] == @override_action
+          existing.ticket_id == @ticket_id && existing.metadata["override_action"] == @override_action &&
+          existing.actor_user_id == @actor.id && existing.metadata["scanner_device_id"] == @device&.id &&
+          existing.metadata["submitted_id_evidence"] == IdEvidence.fingerprint(@id_evidence)
         raise OverrideError, "action_uuid was already used for a different override"
       end
 

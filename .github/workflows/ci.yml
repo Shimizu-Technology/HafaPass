@@ -46,6 +46,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     name: Backend / RSpec
     runs-on: ubuntu-latest
+    # Both RSpec workers must finish before the coverage check runs.
     # Two isolated processes share this runner; required check name stays stable.
     timeout-minutes: 30
     services:
