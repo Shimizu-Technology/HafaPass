@@ -125,19 +125,24 @@ module Api
           paid = state == "paid" && tickets_available?(order)
 
           order_type_ids = order.order_items.pluck(:ticket_type_id).uniq
-          context_rows = Admissions::BoxOfficeContext.call(event: @event)
-          relevant_restricted = context_rows.select { |r| r[:restricted] && order_type_ids.include?(r[:ticket_type_id]) }
-
           scan_now = nil
-          if paid && relevant_restricted.any?
-            scan_now = {
-              message: "Scan now · check ID",
-              restricted_types: relevant_restricted.map { |r| { ticket_type_id: r[:ticket_type_id], name: r[:ticket_type_name], min_age: r[:min_age] } }.uniq,
-              admission_event_id: @event.id
-            }
+          age_alerts = nil
+          if order_type_ids.any?
+            context_rows = Admissions::BoxOfficeContext.call(event: @event)
+            relevant_restricted = context_rows.select { |r| r[:restricted] && order_type_ids.include?(r[:ticket_type_id]) }
+            if relevant_restricted.any?
+              age_alerts = relevant_restricted.map { |r| r[:door_alert_label] }.compact.uniq
+              if paid
+                scan_now = {
+                  message: "Scan now · check ID",
+                  restricted_types: relevant_restricted.map { |r|
+                    { ticket_type_id: r[:ticket_type_id], name: r[:ticket_type_name], min_age: r[:min_age],
+                      admission_event_id: r[:admission_event_id] }
+                  }.uniq { |r| [r[:ticket_type_id], r[:admission_event_id]] }
+                }
+              end
+            end
           end
-
-          age_alerts = relevant_restricted.map { |r| r[:door_alert_label] }.compact.uniq if relevant_restricted.any?
 
           json = {
             id: order.id,

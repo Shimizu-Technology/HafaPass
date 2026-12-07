@@ -20,14 +20,12 @@ module Admissions
     end
 
     def call
-      types = @event.ticket_types.includes(:ticket_type_included_events).to_a
+      types = @event.ticket_types.includes(ticket_type_included_events: :included_event).to_a
       rows = []
 
       types.each do |type|
         admission_events = if type.pass?
-          type.ticket_type_included_events.filter_map do |link|
-            link.included_event
-          end
+          type.ticket_type_included_events.filter_map(&:included_event)
         else
           [@event]
         end
@@ -42,7 +40,7 @@ module Admissions
           effective_mode = restricted ? "verify" : type.door_check_mode
           effective_alert = if restricted
             age_prefix = "CHECK ID · #{min_age}+"
-            type.door_alert_label.present? ? "#{age_prefix} — #{type.door_alert_label}" : age_prefix
+            [age_prefix, type.door_alert_label.presence].compact.join(" · ")
           else
             type.door_alert_label
           end
@@ -59,12 +57,13 @@ module Admissions
             door_check_mode: effective_mode,
             door_alert_label: effective_alert,
             stored_door_check_mode: type.door_check_mode,
-            id_check_capable: restricted
+            stored_door_alert_label: type.door_alert_label,
+            admissions_per_night: type.admissions_for_pass
           }
         end
       end
 
-      rows
+      rows.sort_by! { |r| [r[:ticket_type_id], r[:admission_event_id]] }
     end
   end
 end

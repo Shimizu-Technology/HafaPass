@@ -392,4 +392,29 @@ describe('organizer ticket setup', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(onRefresh).toHaveBeenCalledTimes(1)
   })
+
+  it('preserves stored door_check_mode instant and door_alert_label through an unrelated ticket-type edit', async () => {
+    render(<MemoryRouter><TicketTypeCRUD eventId={42} onRefresh={vi.fn()} ticketTypes={[{
+      id: 7, name: 'VIP Admission', description: 'Restricted ticket', price_cents: 2500, quantity_available: 50,
+      quantity_sold: 5, door_allocation: null, max_per_order: null, max_per_buyer: null, attendee_info_mode: 'none',
+      door_check_mode: 'instant', door_alert_label: 'VIP section', door_instructions: null, scanner_show_buyer: false,
+      visibility: 'public', sales_start_at: null, sales_end_at: null,
+    }]} /></MemoryRouter>)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Edit VIP Admission' }))
+    await user.clear(screen.getByRole('spinbutton', { name: 'Tickets available', exact: true }))
+    await user.type(screen.getByRole('spinbutton', { name: 'Tickets available', exact: true }), '60')
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await waitFor(() => expect(apiClient.put).toHaveBeenCalledWith('/organizer/events/42/ticket_types/7',
+      expect.objectContaining({
+        door_check_mode: 'instant',
+        door_alert_label: 'VIP section',
+      }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    ))
+    const payload = apiClient.put.mock.calls[0][1]
+    expect(payload.door_check_mode).toBe('instant')
+    expect(payload.door_alert_label).toBe('VIP section')
+    expect(payload.door_alert_label).not.toMatch(/CHECK ID/)
+  })
 })
