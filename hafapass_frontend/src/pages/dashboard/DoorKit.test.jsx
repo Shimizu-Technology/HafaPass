@@ -192,6 +192,9 @@ describe('UndoLastSale', () => {
     const panel = await screen.findByTestId('undo-last-sale')
     expect(panel).toHaveTextContent('HP-77 · 2 × Adult · $34.00 · 2 admitted')
     expect(panel).toHaveTextContent('Undo available for 4:00')
+    // Only Owner and Finance hold refund permission; a Manager cannot, so the help never sends anyone to "a manager".
+    expect(panel).toHaveTextContent('An Owner or Finance user can refund other sales.')
+    expect(panel).not.toHaveTextContent(/Managers can refund/)
 
     await userEvent.click(screen.getByRole('button', { name: 'Undo last sale' }))
     // The confirmation never tells the cashier to hand back cash before the undo is saved.
