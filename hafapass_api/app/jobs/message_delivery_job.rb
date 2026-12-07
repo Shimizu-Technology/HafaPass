@@ -160,7 +160,7 @@ class MessageDeliveryJob < ApplicationJob
           send_lease_expires_at: nil
         }
         attrs[:replay_requested_at] = nil unless effective_unknown
-        delivery.update_with_finalization!(attrs, now: now, ignore_current_job: true)
+        delivery.update_with_finalization!(attrs, now: now)
       end
       delivery.communication_campaign&.with_lock do
         campaign = delivery.communication_campaign
@@ -195,6 +195,7 @@ class MessageDeliveryJob < ApplicationJob
     end
     delivery = MessageDelivery.find(delivery_id)
     @current_delivery = delivery
+    delivery.dispatch_current_job_ids = { current_active_job_id: job_id, current_provider_job_id: provider_job_id }
     delivery.dispatch_provider_io_started = false
     # Pace before taking any domain lock or starting the bounded send lease.
     paced_transport = false
@@ -562,8 +563,7 @@ class MessageDeliveryJob < ApplicationJob
           send_lease_token: nil, send_lease_expires_at: nil,
           replay_requested_at: nil
         },
-        now: now,
-        ignore_current_job: true
+        now: now
       )
       mark_reminder_sent!(delivery)
     end
@@ -602,7 +602,7 @@ class MessageDeliveryJob < ApplicationJob
           send_lease_token: nil, send_lease_expires_at: nil
         }
         attrs[:replay_requested_at] = nil if invalid_recipient && !unknown
-        delivery.update_with_finalization!(attrs, now: now, ignore_current_job: true)
+        delivery.update_with_finalization!(attrs, now: now)
       end
     end if delivery
     WaitlistDelivery.reconcile_failure!(delivery) if delivery
@@ -615,6 +615,7 @@ class MessageDeliveryJob < ApplicationJob
       delivery.dispatch_previously_unknown = nil
       delivery.dispatch_expected_attempts = nil
       delivery.dispatch_provider_io_started = nil
+      delivery.dispatch_current_job_ids = nil
     end
   end
 
@@ -869,7 +870,7 @@ class MessageDeliveryJob < ApplicationJob
       attrs[:provider_outcome_unknown] = true
     end
     attrs[:replay_requested_at] = nil unless previously_unknown == true
-    delivery.update_with_finalization!(attrs, now: now, ignore_current_job: true)
+    delivery.update_with_finalization!(attrs, now: now)
   end
 
   def evaluate_dispatch_gate(delivery)
@@ -1039,7 +1040,7 @@ class MessageDeliveryJob < ApplicationJob
       attrs[:provider_outcome_unknown] = true
     end
     attrs[:replay_requested_at] = nil unless previously_unknown == true
-    delivery.update_with_finalization!(attrs, now: now, ignore_current_job: true)
+    delivery.update_with_finalization!(attrs, now: now)
 
     offer = WaitlistOffer.find_by(id: delivery.metadata["waitlist_offer_id"])
     return unless offer&.offered? && offer.order_id.nil?

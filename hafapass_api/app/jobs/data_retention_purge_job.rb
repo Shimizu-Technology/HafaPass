@@ -12,6 +12,11 @@ class DataRetentionPurgeJob < ApplicationJob
     payments refunds disputes
     payment_events fee_components fee_changes fee_change_notices reconciliation_exceptions
     card_present_payment_attempts webhook_events].freeze
+  # Durable (Postgres-backed) resume point for the legacy finalization backfill.
+  # It holds only a delivery row ID; an expired cursor just restarts a pass.
+  FINALIZATION_BACKFILL_CURSOR = "message_deliveries/finalization_backfill/after_id"
+  FINALIZATION_BACKFILL_CURSOR_TTL = 30.days
+  FINALIZATION_BACKFILL_MAX_SCAN = MessageDeliveries::FinalizationBackfill::DEFAULT_MAX_SCAN
 
   def perform(at: Time.current)
     dry_run = DataRetention.dry_run?
@@ -106,18 +111,38 @@ class DataRetentionPurgeJob < ApplicationJob
           end
         end
       end
-    backfill_result = MessageDeliveries::FinalizationBackfill.call(now: at, dry_run: DataRetention.dry_run?)
-    counts["message_delivery_finalizations"] += backfill_result[:finalized] if backfill_result[:finalized].positive?
-    counts["message_delivery_finalization_errors"] += backfill_result[:errors] if backfill_result[:errors].positive?
-    purge_finalized_delivery_content(at: at, counts: counts)
+    backfill_result = backfill_delivery_finalizations(now: [at, Time.current].min, counts: counts)
+    purge_finalized_delivery_content(at: at, counts: counts, projected: backfill_result.fetch(:projected, {}))
     Rails.logger.info("[DataRetention] dry_run=#{DataRetention.dry_run?} counts=#{counts.sort.to_h.to_json}")
     counts
   end
 
   private
 
-  def purge_finalized_delivery_content(at:, counts:)
-    cutoff = DataRetention.cutoff(MessageDelivery::CONTENT_PURGE_RETENTION_PERIOD, at: at)
+  # Resumes from the persisted cursor so low-ID rows that are always skipped
+  # cannot use up every run's scan allowance. A pass that reaches the end
+  # clears the cursor, so the next run rescans rows skipped only temporarily.
+  def backfill_delivery_finalizations(now:, counts:)
+    dry_run = DataRetention.dry_run?
+    cursor_store = Operations::PostgresThrottleStore.new
+    result = MessageDeliveries::FinalizationBackfill.call(
+      after_id: cursor_store.read(FINALIZATION_BACKFILL_CURSOR).to_i,
+      max_scan: FINALIZATION_BACKFILL_MAX_SCAN, now: now, dry_run: dry_run
+    )
+    unless dry_run
+      if result[:exhausted]
+        cursor_store.delete(FINALIZATION_BACKFILL_CURSOR)
+      else
+        cursor_store.write(FINALIZATION_BACKFILL_CURSOR, result[:last_id], expires_in: FINALIZATION_BACKFILL_CURSOR_TTL)
+      end
+    end
+    counts["message_delivery_finalizations"] += result[:finalized] if result[:finalized].positive?
+    counts["message_delivery_finalization_errors"] += result[:errors] if result[:errors].positive?
+    result
+  end
+
+  def purge_finalized_delivery_content(at:, counts:, projected: {})
+    cutoff = DataRetention.delivery_content_purge_cutoff(at: at)
     return unless cutoff
 
     last_finalized_at = nil
@@ -154,6 +179,25 @@ class DataRetentionPurgeJob < ApplicationJob
       last_finalized_at = batch.last.content_finalized_at
       last_id = batch.last.id
       break if batch.size < DataRetention::BATCH_SIZE
+    end
+    preview_projected_delivery_content_purges(projected, at: at, cutoff: cutoff, counts: counts) if DataRetention.dry_run?
+  end
+
+  # Dry run: a live run would stamp these backfill rows and could purge them
+  # in the same run. Apply each projected stamp in memory only (never saved)
+  # and run the same purge guards, including legal holds.
+  def preview_projected_delivery_content_purges(projected, at:, cutoff:, counts:)
+    projected.each_slice(DataRetention::BATCH_SIZE) do |slice|
+      stamps = slice.to_h
+      MessageDelivery.where(id: stamps.keys, content_finalized_at: nil).find_each do |delivery|
+        delivery.content_finalized_at = stamps.fetch(delivery.id)
+        if DataRetention.delivery_content_purge_eligible?(delivery, at: at, cutoff: cutoff)
+          counts["message_delivery_content_purges"] += 1
+        end
+      rescue StandardError => error
+        counts["message_delivery_content_purge_errors"] += 1
+        Rails.logger.warn("[DataRetention] message_delivery_content_purge_error error_class=#{error.class.name}")
+      end
     end
   end
 

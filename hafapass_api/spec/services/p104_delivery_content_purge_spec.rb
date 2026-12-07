@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require Rails.root.join("db/migrate/20261204021000_add_encrypted_delivery_content_and_replay_block")
 
 RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge (p1.04)", type: :request do
   include ActiveSupport::Testing::TimeHelpers
@@ -63,6 +64,20 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
     end
   end
 
+  def enqueued_delivery_jobs(delivery)
+    MessageDeliveryJob.queue_adapter.enqueued_jobs.select do |entry|
+      entry["job_class"] == "MessageDeliveryJob" && entry["arguments"].first == delivery.id
+    end
+  end
+
+  # Runs the queued executions themselves (same job IDs), as a worker would.
+  def perform_enqueued_delivery_jobs(delivery)
+    enqueued_delivery_jobs(delivery).each do |entry|
+      MessageDeliveryJob.queue_adapter.enqueued_jobs.delete(entry)
+      ActiveJob::Base.execute(entry)
+    end
+  end
+
   describe "durable finalization (content_finalized_at)" do
     it "stamps content_finalized_at when MessageDeliveryJob durably settles a sent delivery and keeps it stable across late webhooks" do
       allow(EmailService).to receive(:configured?).and_return(true)
@@ -74,7 +89,7 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
         delivery = EmailService.send_order_confirmation_async(order)
         expect(delivery.content_finalized_at).to be_nil
 
-        MessageDeliveryJob.perform_now(delivery.id)
+        perform_enqueued_delivery_jobs(delivery)
       end
 
       delivery.reload
@@ -243,7 +258,7 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
 
       # Revoke the marketer's permission before MessageDeliveryJob runs while campaign is still `sent`
       membership.update!(expires_at: 1.second.ago)
-      MessageDeliveryJob.perform_now(delivery.id)
+      perform_enqueued_delivery_jobs(delivery)
 
       # (a) Delivery is cancelled for authorization failure and NOT prematurely finalized
       delivery.reload
@@ -264,13 +279,77 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
       expect(delivery.reload).to have_attributes(status: "queued", requested_by_id: owner.id, last_error: nil)
 
       CommunicationCampaignDispatchJob.perform_now(campaign.id)
-      MessageDeliveryJob.perform_now(delivery.id)
+      perform_enqueued_delivery_jobs(delivery)
 
       delivery.reload
       expect(sent_calls.size).to eq(1)
       expect(delivery.status).to eq("sent")
       expect(delivery.provider_id).to eq("re_p104_campaign_recovered_1")
       expect(delivery.content_finalized_at).to be_present
+    end
+
+    it "excludes only the executing MessageDeliveryJob from the pending replay check so a sibling queued replay defers finalization" do
+      allow(EmailService).to receive(:configured?).and_return(true)
+      allow(Resend::Emails).to receive(:send).and_return({ id: "re_p104_with_sibling" }, { id: "re_p104_lone" })
+
+      with_sibling = EmailService.send_order_confirmation_async(order)
+      MessageDeliveryJob.perform_later(with_sibling.id)
+      current, sibling = enqueued_delivery_jobs(with_sibling)
+      expect(sibling).to be_present
+
+      # The executing job stays visible in the queue: only its own job ID is excluded.
+      ActiveJob::Base.execute(current)
+      with_sibling.reload
+      expect(with_sibling).to have_attributes(status: "sent", provider_id: "re_p104_with_sibling", replay_requested_at: nil)
+      expect(with_sibling.content_finalized_at).to be_nil
+      expect(with_sibling.eligible_for_content_finalization?(current_active_job_id: current["job_id"])).to be(false)
+
+      # Once no sibling execution remains, the legacy backfill stamps the settled row.
+      MessageDeliveryJob.queue_adapter.enqueued_jobs.delete(current)
+      MessageDeliveryJob.queue_adapter.enqueued_jobs.delete(sibling)
+      expect(MessageDeliveries::FinalizationBackfill.call[:finalized]).to eq(1)
+      expect(with_sibling.reload.content_finalized_at).to be_within(1.second).of(with_sibling.sent_at)
+
+      lone_order = create(:order, buyer_email: "lone@example.test", event: create(:event, :past))
+      lone = EmailService.send_order_confirmation_async(lone_order)
+      ActiveJob::Base.execute(enqueued_delivery_jobs(lone).sole)
+      lone.reload
+      expect(lone).to have_attributes(status: "sent", provider_id: "re_p104_lone")
+      expect(lone.content_finalized_at).to be_within(1.second).of(lone.sent_at)
+    end
+
+    it "excludes only the claimed SolidQueue execution and still treats a sibling ready job as a pending replay" do
+      delivery = create(:message_delivery, order: order, event: order.event, status: :sent,
+        provider: "resend", provider_id: "re_p104_sq_sibling", sent_at: Time.current)
+      allow(PrivacyRequestProcessor).to receive(:solid_queue_message_delivery_adapter?).and_return(true)
+
+      worker = SolidQueue::Process.create!(kind: "Worker", last_heartbeat_at: Time.current, pid: Process.pid,
+        hostname: "test-worker", name: "worker-p104-sibling")
+      current = SolidQueue::Job.create!(queue_name: "emails", class_name: "MessageDeliveryJob",
+        arguments: { "arguments" => [delivery.id] }, active_job_id: SecureRandom.uuid)
+      current.ready_execution&.destroy!
+      SolidQueue::ClaimedExecution.create!(job: current, process: worker)
+      current_job = { current_active_job_id: current.active_job_id, current_provider_job_id: current.id }
+
+      expect(delivery.pending_replay?).to be(true)
+      expect(delivery.pending_replay?(**current_job)).to be(false)
+      expect(delivery.eligible_for_content_finalization?(**current_job)).to be(true)
+
+      sibling = SolidQueue::Job.create!(queue_name: "emails", class_name: "MessageDeliveryJob",
+        arguments: { "arguments" => [delivery.id] }, active_job_id: SecureRandom.uuid)
+      expect(SolidQueue::ReadyExecution.where(job_id: sibling.id)).to exist
+      expect(delivery.pending_replay?(**current_job)).to be(true)
+      expect(delivery.eligible_for_content_finalization?(**current_job)).to be(false)
+
+      delivery.dispatch_current_job_ids = current_job
+      delivery.update_with_finalization!({ last_error: nil })
+      expect(delivery.reload.content_finalized_at).to be_nil
+
+      SolidQueue::ReadyExecution.where(job_id: sibling.id).delete_all
+      sibling.update!(finished_at: Time.current)
+      delivery.dispatch_current_job_ids = current_job
+      delivery.update_with_finalization!({ last_error: nil })
+      expect(delivery.reload.content_finalized_at).to be_present
     end
 
     it "allows late provider webhooks on an already-purged row without reopening content or moving timestamps" do
@@ -298,6 +377,72 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
       expect(delivery.content_finalized_at).to be_within(1.second).of(finalized_at)
       expect(delivery.content_purged_at).to eq(purged_at)
       expect(delivery.prepared_request?).to be(false)
+    end
+  end
+
+  describe "guest challenge failure finalization (EmailService.send_guest_privacy_challenge_now writer)" do
+    def guest_challenge_request(email)
+      guest_order = create(:order, user: nil, buyer_email: email)
+      PrivacyRequest.create!(kind: "access", order: guest_order, requester_email: guest_order.buyer_email)
+    end
+
+    def credential_for(privacy_request)
+      GuestOrderAccess.challenge_credential(GuestOrderAccess.issue!(privacy_request.order))
+    end
+
+    before do
+      allow(EmailService).to receive(:configured?).and_return(true)
+      allow(Resend).to receive(:api_key).and_return("re_p104_guest_key")
+    end
+
+    it "stamps content_finalized_at on an owned, known pre-I/O failure" do
+      req = guest_challenge_request("p104-gc-pre-io@example.test")
+      expect(Resend::Emails).not_to receive(:send)
+      allow(EmailService).to receive(:guest_challenge_dispatch_deadline!).and_wrap_original do |original, request, delivery, payload, **kwargs|
+        delivery.update_columns(send_lease_expires_at: 1.second.ago)
+        original.call(request, delivery, payload, **kwargs)
+      end
+
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      travel_to(now) do
+        expect do
+          EmailService.send_guest_privacy_challenge_now(req, "246810", credential: credential_for(req))
+        end.to raise_error(MessageDeliveryJob::UnknownProviderResult, /expired before transport/)
+      end
+
+      delivery = MessageDelivery.find_by!(privacy_request: req)
+      expect(delivery).to have_attributes(status: "failed", provider_outcome_unknown: false, send_lease_token: nil)
+      expect(delivery.content_finalized_at).to be_within(1.second).of(now)
+    end
+
+    it "does not stamp content_finalized_at when the provider outcome is unknown" do
+      req = guest_challenge_request("p104-gc-unknown@example.test")
+      allow(Resend::Emails).to receive(:send).and_raise(Timeout::Error.new("provider read timeout"))
+
+      expect do
+        EmailService.send_guest_privacy_challenge_now(req, "135790", credential: credential_for(req))
+      end.to raise_error(Timeout::Error)
+
+      delivery = MessageDelivery.find_by!(privacy_request: req)
+      expect(delivery).to have_attributes(status: "failed", provider_outcome_unknown: true)
+      expect(delivery.content_finalized_at).to be_nil
+    end
+
+    it "does not stamp content_finalized_at when the send lease was lost to another owner" do
+      req = guest_challenge_request("p104-gc-lost-lease@example.test")
+      expect(Resend::Emails).not_to receive(:send)
+      allow(EmailService).to receive(:guest_challenge_dispatch_deadline!).and_wrap_original do |original, request, delivery, payload, **kwargs|
+        delivery.update_columns(send_lease_token: "newer-owner-token", send_lease_expires_at: 3.minutes.from_now)
+        original.call(request, delivery, payload, **kwargs)
+      end
+
+      expect do
+        EmailService.send_guest_privacy_challenge_now(req, "975310", credential: credential_for(req))
+      end.to raise_error(MessageDeliveryJob::UnknownProviderResult, /lease changed/)
+
+      delivery = MessageDelivery.find_by!(privacy_request: req)
+      expect(delivery).to have_attributes(status: "queued", send_lease_token: "newer-owner-token")
+      expect(delivery.content_finalized_at).to be_nil
     end
   end
 
@@ -465,6 +610,146 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
         expect(good_legacy.reload.content_finalized_at).to be_within(1.second).of(45.days.ago)
         expect(good_legacy.content_purged_at).to be_within(1.second).of(now)
         expect(good_legacy.prepared_request?).to be(false)
+      end
+    end
+    it "uses delivered_at, not an earlier sent_at, as the settlement timestamp for delivered rows" do
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      travel_to(now) do
+        delayed_then_delivered = create(:message_delivery, order: order, event: order.event, status: :delivered,
+          provider: "resend", provider_id: "re_bf_delayed_delivery", sent_at: 60.days.ago, delivered_at: 20.days.ago,
+          content_finalized_at: nil, **build_prepared_attrs(encrypted: true))
+
+        expect(delayed_then_delivered.historical_finalization_timestamp(now: now)).to be_within(1.second).of(20.days.ago)
+        counts = DataRetentionPurgeJob.perform_now(at: now)
+        expect(counts["message_delivery_finalizations"]).to eq(1)
+        expect(counts.fetch("message_delivery_content_purges", 0)).to eq(0)
+
+        delayed_then_delivered.reload
+        expect(delayed_then_delivered.content_finalized_at).to be_within(1.second).of(20.days.ago)
+        expect(delayed_then_delivered.content_purged_at).to be_nil
+        expect(delayed_then_delivered.prepared_request?).to be(true)
+      end
+    end
+
+    it "keeps cancelled campaign deliveries with a NULL last_error eligible while excluding reauthorizable authorization cancellations" do
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      travel_to(now) do
+        campaign = create(:communication_campaign, event: order.event, status: :sent, sent_at: 40.days.ago)
+        null_error = create(:message_delivery, order: order, event: order.event, communication_campaign: campaign,
+          template: "communication_campaign", recipient: "null-error@example.test", status: :cancelled,
+          last_error: nil, reconciled_at: 35.days.ago, content_finalized_at: nil)
+        reauthorizable = create(:message_delivery, order: order, event: order.event, communication_campaign: campaign,
+          template: "communication_campaign", recipient: "reauth@example.test", status: :cancelled,
+          last_error: CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR, content_finalized_at: nil)
+
+        result = MessageDeliveries::FinalizationBackfill.call(now: now)
+        expect(result).to include(examined: 1, finalized: 1, errors: 0, exhausted: true)
+        expect(null_error.reload.content_finalized_at).to be_within(1.second).of(35.days.ago)
+        expect(reauthorizable.reload.content_finalized_at).to be_nil
+      end
+    end
+
+    it "rechecks the destructive switch under each row lock and propagates DestructiveDisabled instead of counting a row error" do
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      travel_to(now) do
+        first = create(:message_delivery, order: order, event: order.event, status: :sent, provider: "resend",
+          provider_id: "re_bf_switch_1", sent_at: 45.days.ago, content_finalized_at: nil)
+        second = create(:message_delivery, order: order, event: order.event, status: :sent, provider: "resend",
+          provider_id: "re_bf_switch_2", sent_at: 44.days.ago, content_finalized_at: nil)
+
+        # An admin disables destructive retention right after the first stamp commits.
+        allow(DataRetention).to receive(:dry_run?).and_wrap_original do |original|
+          MessageDelivery.where.not(content_finalized_at: nil).exists? || original.call
+        end
+
+        expect { MessageDeliveries::FinalizationBackfill.call(now: now) }
+          .to raise_error(DataRetention::DestructiveDisabled)
+        expect(first.reload.content_finalized_at).to be_within(1.second).of(45.days.ago)
+        expect(second.reload.content_finalized_at).to be_nil
+
+        dry = MessageDeliveries::FinalizationBackfill.call(now: now, dry_run: true)
+        expect(dry).to include(finalized: 1, errors: 0)
+        expect(second.reload.content_finalized_at).to be_nil
+      end
+    end
+
+    it "persists the scheduled backfill scan cursor across runs and restarts a pass after exhausting it" do
+      stub_const("DataRetentionPurgeJob::FINALIZATION_BACKFILL_MAX_SCAN", 3)
+      cursor_store = Operations::PostgresThrottleStore.new
+      cursor_key = DataRetentionPurgeJob::FINALIZATION_BACKFILL_CURSOR
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      leased = nil
+      stuck = nil
+      eligible = nil
+
+      travel_to(now) do
+        # Temporarily skipped while its send lease is active.
+        leased = create(:message_delivery, order: order, event: order.event, status: :sent, provider: "resend",
+          provider_id: "re_bf_cursor_leased", sent_at: 45.days.ago, send_lease_token: "tok",
+          send_lease_expires_at: 5.minutes.from_now, content_finalized_at: nil)
+        # Permanently skipped: unaccepted transient bounces, more than one scan allowance.
+        stuck = 5.times.map do |i|
+          create(:message_delivery, order: order, event: order.event, recipient: "stuck-#{i}@example.test",
+            status: :bounced, provider: "resend", provider_id: nil, sent_at: nil, bounced_at: 40.days.ago,
+            metadata: { "bounce_classification" => "transient" }, content_finalized_at: nil)
+        end
+        eligible = create(:message_delivery, order: order, event: order.event, status: :sent, provider: "resend",
+          provider_id: "re_bf_cursor_high", sent_at: 45.days.ago, content_finalized_at: nil)
+
+        first = DataRetentionPurgeJob.perform_now(at: now)
+        expect(first.fetch("message_delivery_finalizations", 0)).to eq(0)
+        expect(cursor_store.read(cursor_key)).to eq(stuck[2].id)
+
+        second = DataRetentionPurgeJob.perform_now(at: now)
+        expect(second["message_delivery_finalizations"]).to eq(1)
+        expect(eligible.reload.content_finalized_at).to be_within(1.second).of(45.days.ago)
+        expect(cursor_store.read(cursor_key)).to be_nil
+      end
+
+      travel_to(now + 10.minutes) do
+        third = DataRetentionPurgeJob.perform_now(at: Time.current)
+        expect(third["message_delivery_finalizations"]).to eq(1)
+        expect(leased.reload.content_finalized_at).to be_within(1.second).of(now - 45.days)
+        expect(cursor_store.read(cursor_key)).to eq(stuck[1].id)
+        expect(stuck.map { |row| row.reload.content_finalized_at }).to all(be_nil)
+      end
+    end
+
+    it "projects same-run backfill stamps into the dry-run purge preview without persisting them and applies purge guards" do
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      travel_to(now) do
+        legacy = create(:message_delivery, order: order, event: order.event, status: :sent, provider: "resend",
+          provider_id: "re_preview_old", sent_at: 45.days.ago, content_finalized_at: nil,
+          **build_prepared_attrs(encrypted: true))
+        recent = create(:message_delivery, order: order, event: order.event, status: :sent, provider: "resend",
+          provider_id: "re_preview_recent", sent_at: 10.days.ago, content_finalized_at: nil,
+          **build_prepared_attrs(encrypted: false))
+        held_order = create(:order, buyer_email: "held-preview@example.test", event: create(:event, :past))
+        held = create(:message_delivery, order: held_order, event: held_order.event, status: :sent,
+          provider: "resend", provider_id: "re_preview_held", sent_at: 45.days.ago, content_finalized_at: nil,
+          **build_prepared_attrs(recipient: held_order.buyer_email, encrypted: true))
+        LegalHold.place!(scope_type: "order", scope_value: held_order.id.to_s,
+          reason: "Preserve projected delivery content", actor: admin)
+
+        allow(ENV).to receive(:[]).with("DATA_RETENTION_DESTRUCTIVE_ENABLED").and_return(nil)
+        dry = DataRetentionPurgeJob.perform_now(at: now)
+        expect(dry["message_delivery_finalizations"]).to eq(3)
+        expect(dry["message_delivery_content_purges"]).to eq(1)
+        [legacy, recent, held].each do |row|
+          row.reload
+          expect(row.content_finalized_at).to be_nil
+          expect(row.content_purged_at).to be_nil
+          expect(row.prepared_request?).to be(true)
+        end
+
+        allow(ENV).to receive(:[]).with("DATA_RETENTION_DESTRUCTIVE_ENABLED").and_return("true")
+        live = DataRetentionPurgeJob.perform_now(at: now)
+        expect(live["message_delivery_finalizations"]).to eq(3)
+        expect(live["message_delivery_content_purges"]).to eq(dry["message_delivery_content_purges"])
+        expect(legacy.reload.content_purged_at).to be_present
+        expect(recent.reload.content_purged_at).to be_nil
+        expect(held.reload.content_purged_at).to be_nil
+        expect(held.prepared_request?).to be(true)
       end
     end
   end
@@ -661,7 +946,13 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
       end
     end
 
-    it "proves p1.03 rollback-floor jobs and replay entry points cannot resend purged content" do
+    # Post-purge rollback floor: p1.03 (795e1638). Before the first destructive
+    # purge, the expand-only p1.04 migrations still run under a9548f19. After
+    # purge, a9548f19 is not a supported application rollback target: it
+    # predates the replay-block columns, and its retryable? is
+    # `failed? && provider_id.blank? && !provider_replay_expired?`, so Support
+    # resend would accept and enqueue a replay for a purged failed row.
+    it "proves the p1.03 (795e1638) post-purge rollback floor and current replay entry points cannot resend purged content" do
       allow(EmailService).to receive(:configured?).and_return(true)
       expect(Resend::Emails).not_to receive(:send)
 
@@ -681,7 +972,32 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
         expect(DataRetention.purge_delivery_content!(sent_purged)).to be(true)
         expect(DataRetention.purge_delivery_content!(failed_non_retryable_purged)).to be(true)
 
-        [sent_purged.reload, failed_non_retryable_purged.reload].each do |row|
+        # Frozen copies of the replay gates at each release (models/message_delivery.rb
+        # retryable?/provider_replay_expired? and the Support resend gate that calls it).
+        replay_expired = lambda do |row|
+          unknown = row.provider_outcome_unknown? ||
+            (row.provider == "resend" && row.provider_attempted_at.nil? && row.attempts.positive?)
+          unknown && (row.provider_attempted_at || row.created_at) <= Time.current - MessageDelivery::PROVIDER_REPLAY_WINDOW
+        end
+        p103_retryable = lambda do |row|
+          row.failed? && row.template != "guest_privacy_challenge" && row.provider_id.blank? &&
+            !row.content_replay_blocked? && !replay_expired.call(row)
+        end
+        a9548f19_retryable = ->(row) { row.failed? && row.provider_id.blank? && !replay_expired.call(row) }
+        p103_retryable_scope = MessageDelivery.failed.not_content_replay_blocked
+          .where.not(template: "guest_privacy_challenge")
+          .where("provider_id IS NULL OR provider_id ~ '^[[:space:]]*$'")
+
+        failed_non_retryable_purged.reload
+        expect(p103_retryable.call(failed_non_retryable_purged)).to be(false)
+        expect(p103_retryable_scope.where(id: failed_non_retryable_purged.id)).not_to exist
+        # a9548f19 would accept this purged row for a Support replay, so it is
+        # below the post-purge floor.
+        expect(a9548f19_retryable.call(failed_non_retryable_purged)).to be(true)
+
+        [sent_purged.reload, failed_non_retryable_purged].each do |row|
+          expect(p103_retryable.call(row)).to be(false)
+
           # p1.03 rollback-floor markers are set
           expect(row.content_replay_blocked?).to be(true)
           expect(row.content_replay_block_reason).to eq("content_purged")
@@ -720,6 +1036,16 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
         end.not_to have_enqueued_job(MessageDeliveryJob)
         expect(response).to have_http_status(:accepted)
         expect(response.parsed_body).to include("queued" => 0, "skipped" => { "content_replay_blocked" => 1 })
+        expect(p103_retryable.call(forced_failed_purged.reload)).to be(false)
+        expect(p103_retryable_scope.where(id: forced_failed_purged.id)).not_to exist
+        expect(a9548f19_retryable.call(forced_failed_purged)).to be(true)
+
+        # Schema rollback below p1.03 is refused once purged (replay-blocked) rows exist.
+        down_migration = AddEncryptedDeliveryContentAndReplayBlock.new
+        expect(down_migration).not_to receive(:remove_check_constraint)
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) { down_migration.down }
+        end.to raise_error(ActiveRecord::IrreversibleMigration, %r{encrypted/blocked})
 
         # 7-year retention anonymization after 30-day content purge remains valid
         expect(DataRetention.anonymize_message_delivery!(sent_purged.reload, clear_digests: true)).to be(true)
@@ -874,6 +1200,70 @@ RSpec.describe "Delivery content finalization, legacy backfill, and 30-day purge
         expect(org_invite_delivery.reload.content_purged_at).to be_present
         expect(mailing_delivery.reload.content_purged_at).to be_present
         expect(mailing_delivery.metadata).to eq("organizer_name" => org.name)
+      end
+    end
+
+    it "never lets a future at widen the 30-day window to content finalized less than 30 days ago" do
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      travel_to(now) do
+        recent = create(:message_delivery, order: order, event: order.event, status: :delivered,
+          provider: "resend", provider_id: "re_future_at", sent_at: 5.days.ago, delivered_at: 5.days.ago,
+          content_finalized_at: 5.days.ago, **build_prepared_attrs(encrypted: true))
+        future = now + 40.days
+
+        expect(DataRetention.delivery_content_purge_cutoff(at: future)).to eq(now - 30.days)
+        expect(DataRetention.delivery_content_purge_eligible?(recent, at: future)).to be(false)
+        expect(DataRetention.purge_delivery_content!(recent, at: future)).to be(false)
+        counts = DataRetentionPurgeJob.perform_now(at: future)
+        expect(counts.fetch("message_delivery_content_purges", 0)).to eq(0)
+
+        recent.reload
+        expect(recent.content_purged_at).to be_nil
+        expect(recent.prepared_request?).to be(true)
+      end
+    end
+
+    it "scrubs the rendered admin note from decision emails while keeping review IDs and delivery outcome" do
+      now = Time.zone.parse("2026-12-06 12:00:00 UTC")
+      travel_to(now) do
+        payout_decision = create(:message_delivery, order: nil, event: order.event,
+          template: "payout_method_decision", recipient: "owner@example.test", status: :delivered,
+          provider: "resend", provider_id: "re_payout_note", sent_at: 40.days.ago, delivered_at: 40.days.ago,
+          content_finalized_at: 40.days.ago,
+          metadata: {
+            "organization_name" => "Island Events", "decision" => "change_request",
+            "note" => "Bank letter name does not match the W-9", "payout_method" => "bank transfer",
+            "review_by" => "2027-01-31", "payment_readiness_review_id" => 4242
+          },
+          **build_prepared_attrs(recipient: "owner@example.test", encrypted: true))
+        verification_decision = create(:message_delivery, order: nil, event: order.event,
+          template: "verification_decision", recipient: "owner@example.test", status: :sent,
+          provider: "resend", provider_id: "re_verification_note", sent_at: 40.days.ago,
+          content_finalized_at: 40.days.ago,
+          metadata: { "organizer_profile_id" => 77, "status" => "rejected", "note" => "ID photo is unreadable" },
+          **build_prepared_attrs(recipient: "owner@example.test", encrypted: false))
+
+        expect(DataRetention.purge_delivery_content!(payout_decision, at: now)).to be(true)
+        expect(DataRetention.purge_delivery_content!(verification_decision, at: now)).to be(true)
+
+        payout_decision.reload
+        expect(payout_decision.metadata).not_to have_key("note")
+        expect(payout_decision.metadata).to include("payment_readiness_review_id" => 4242, "decision" => "change_request")
+        expect(payout_decision).to have_attributes(status: "delivered", provider_id: "re_payout_note",
+          content_replay_block_reason: "content_purged")
+        expect(payout_decision.delivered_at).to be_within(1.second).of(40.days.ago)
+        expect(payout_decision.attributes.to_json).not_to include("Bank letter")
+
+        verification_decision.reload
+        expect(verification_decision.metadata).to eq("organizer_profile_id" => 77, "status" => "rejected")
+        expect(verification_decision).to have_attributes(status: "sent", provider_id: "re_verification_note")
+        expect(verification_decision.content_purged_at).to be_present
+
+        # The model invariant matches the purge: a purged row cannot regain the note.
+        verification_decision.metadata = verification_decision.metadata.merge("note" => "reintroduced")
+        expect(verification_decision).not_to be_valid
+        expect(verification_decision.errors[:content_purged_at])
+          .to include("requires message content keys to be cleared from metadata")
       end
     end
   end

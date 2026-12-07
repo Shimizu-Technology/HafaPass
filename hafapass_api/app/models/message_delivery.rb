@@ -45,7 +45,9 @@ class MessageDelivery < ApplicationRecord
     encrypted_outbound_wire_body
     wire_body_digest
   ].freeze
-  PURGED_METADATA_CONTENT_KEYS = %w[subject body html html_body text text_body token].freeze
+  # "note" is the admin-written reason rendered into verification and payout
+  # method decision emails; it is never operational metadata on a delivery.
+  PURGED_METADATA_CONTENT_KEYS = %w[subject body html html_body text text_body token note].freeze
 
   validates :channel, :template, :recipient, :provider, :idempotency_key, presence: true
   validates :idempotency_key, uniqueness: true, length: { maximum: 256 }
@@ -62,7 +64,7 @@ class MessageDelivery < ApplicationRecord
 
   attr_accessor :preparing_outbound_payload, :rendering_under_delivery_lock,
     :dispatch_previously_unknown, :dispatch_expected_attempts, :dispatch_provider_io_started,
-    :dispatch_prior_attempt_state
+    :dispatch_prior_attempt_state, :dispatch_current_job_ids
 
   TICKET_EMAIL_TEMPLATES = %w[order_confirmation fulfillment_resend].freeze
   # Keep this classification in sync with docs/EMAIL_COMPLIANCE.md.
@@ -392,10 +394,11 @@ class MessageDelivery < ApplicationRecord
     unconfirmed_provider_result? && (provider_attempted_at || created_at) <= now - PROVIDER_REPLAY_WINDOW
   end
 
-  def pending_replay?(now = Time.current, ignore_current_job: false, current_active_job_id: nil,
-    current_provider_job_id: nil)
+  # Pass the executing job's IDs to exclude only that claimed execution; any
+  # sibling MessageDeliveryJob for this delivery still counts as pending.
+  def pending_replay?(now = Time.current, current_active_job_id: nil, current_provider_job_id: nil)
     return true if replay_requested_at.present? && replay_requested_at > now - REPLAY_COOLDOWN
-    return false if ignore_current_job || id.nil?
+    return false if id.nil?
 
     pending_delivery_job?(
       now: now,
@@ -424,6 +427,7 @@ class MessageDelivery < ApplicationRecord
       return adapter.enqueued_jobs.any? do |entry|
         next false unless entry[:job] == MessageDeliveryJob || entry["job_class"] == "MessageDeliveryJob"
         next false unless Integer(Array(entry[:args] || entry["arguments"]).first, exception: false) == id
+        next false if current_active_job_id.present? && entry["job_id"] == current_active_job_id
 
         raw_scheduled = entry[:at] || entry["at"] || entry["scheduled_at"]
         scheduled_at = if raw_scheduled.is_a?(Numeric)
@@ -468,14 +472,12 @@ class MessageDelivery < ApplicationRecord
       privacy_request&.live_guest_challenge?(at: now) == true
   end
 
-  def eligible_for_content_finalization?(now: Time.current, ignore_current_job: false,
-    current_active_job_id: nil, current_provider_job_id: nil)
+  def eligible_for_content_finalization?(now: Time.current, current_active_job_id: nil, current_provider_job_id: nil)
     return false if queued? || delayed?
     return false if active_send_lease?(now)
     return false if unconfirmed_provider_result?
     return false if pending_replay?(
       now,
-      ignore_current_job: ignore_current_job,
       current_active_job_id: current_active_job_id,
       current_provider_job_id: current_provider_job_id
     )
@@ -501,7 +503,7 @@ class MessageDelivery < ApplicationRecord
     when "sent"
       sent_at
     when "delivered"
-      sent_at || delivered_at || last_event_at
+      delivered_at || last_event_at
     when "bounced"
       if WaitlistDelivery.transient_bounce?(self)
         sent_at
@@ -527,15 +529,17 @@ class MessageDelivery < ApplicationRecord
     evidence.present? ? [evidence, now].min : now
   end
 
-  def update_with_finalization!(attributes, now: Time.current, ignore_current_job: false,
-    current_active_job_id: nil, current_provider_job_id: nil)
+  # Without explicit job IDs, the executing MessageDeliveryJob recorded in
+  # dispatch_current_job_ids (if any) is the only execution excluded.
+  def update_with_finalization!(attributes, now: Time.current, current_active_job_id: nil,
+    current_provider_job_id: nil)
     assign_attributes(attributes)
+    current_job = dispatch_current_job_ids || {}
     if content_finalized_at.nil? &&
         eligible_for_content_finalization?(
           now: now,
-          ignore_current_job: ignore_current_job,
-          current_active_job_id: current_active_job_id,
-          current_provider_job_id: current_provider_job_id
+          current_active_job_id: current_active_job_id || current_job[:current_active_job_id],
+          current_provider_job_id: current_provider_job_id || current_job[:current_provider_job_id]
         )
       self.content_finalized_at = now
     end

@@ -169,6 +169,87 @@ RSpec.describe "Delivery content purge concurrency (two-connection PostgreSQL)",
     stop_threads(job_thread, purge_thread)
   end
 
+  # The two cases above write the replay marker or lease directly to test the
+  # purge guards. This one drives the production Support resend entry point.
+  it "Order 1 (production Support resend first): holds the row lock from its retryable check through the replay intent, so a concurrent finalizer and purge wait and then refuse" do
+    order = create(:order, event: create(:event, :past))
+    support = create(:user, role: :support)
+    delivery, payload, wire, digest = build_prepared_delivery(
+      order: order,
+      status: :failed,
+      content_finalized_at: nil,
+      encrypted: true
+    )
+    expect(delivery.retryable?).to be(true)
+
+    checked = Queue.new
+    finalizer_pid = Queue.new
+    blocked_locks = Queue.new
+    finalizer_backend = nil
+    finalizer_waiting_at_intent = nil
+    gate_calls = 0
+
+    allow_any_instance_of(MessageDelivery).to receive(:retryable?).and_wrap_original do |original, *args|
+      result = original.call(*args)
+      if original.receiver.id == delivery.id && (gate_calls += 1) == 1
+        checked << result
+        finalizer_backend = pop(finalizer_pid)
+        blocked_locks << wait_for_blocked_locks(finalizer_backend)
+      end
+      result
+    end
+    # At the replay intent, PostgreSQL must still show the finalizer blocked by
+    # this request's connection: the lock spans the check and the intent write.
+    allow(MessageDeliveryJob).to receive(:perform_later).and_wrap_original do |original, *args|
+      if args.first == delivery.id
+        finalizer_waiting_at_intent = ActiveRecord::Base.uncached do
+          ActiveRecord::Base.connection.select_value(
+            "SELECT #{Integer(backend_pid)} = ANY(pg_blocking_pids(#{Integer(finalizer_backend)}))"
+          )
+        end
+      end
+      original.call(*args)
+    end
+
+    enqueued_before = enqueued_delivery_job_count(delivery)
+    resend_thread = connected_thread do
+      session = ActionDispatch::Integration::Session.new(Rails.application)
+      session.post "/api/v1/support/message_deliveries/#{delivery.id}/resend", headers: auth_headers(support)
+      session.response
+    end
+
+    # A settling writer races the resend: it stamps finalization under the row
+    # lock, then retention tries to purge the row.
+    finalizer_thread = connected_thread do
+      pop(checked)
+      finalizer_pid << backend_pid
+      replay_seen = MessageDelivery.transaction do
+        row = MessageDelivery.lock("FOR UPDATE").find(delivery.id)
+        row.update_columns(content_finalized_at: 40.days.ago)
+        row.replay_requested_at
+      end
+      [replay_seen, DataRetention.purge_delivery_content!(MessageDelivery.find(delivery.id))]
+    end
+
+    expect(pop(blocked_locks)).not_to be_empty
+    expect(thread_result(resend_thread)).to have_http_status(:accepted)
+    replay_seen, purged = thread_result(finalizer_thread)
+
+    expect(finalizer_waiting_at_intent).to be(true)
+    expect(replay_seen).to be_present
+    expect(purged).to be(false)
+    expect(enqueued_delivery_job_count(delivery)).to eq(enqueued_before + 1)
+
+    reloaded = MessageDelivery.find(delivery.id)
+    expect(reloaded.content_purged_at).to be_nil
+    expect(reloaded.content_replay_blocked?).to be(false)
+    expect(reloaded.effective_outbound_payload).to eq(payload)
+    expect(reloaded.effective_outbound_wire_body).to eq(wire)
+    expect(reloaded.wire_body_digest).to eq(digest)
+  ensure
+    stop_threads(resend_thread, finalizer_thread)
+  end
+
   it "Order 2 (purge lock first): blocks MessageDeliveryJob until purge commits, then job sees content_purged and never sends" do
     order = create(:order, event: create(:event, :past))
     privacy_request = PrivacyRequest.create!(kind: "access", order: order, requester_email: order.buyer_email,
@@ -252,6 +333,7 @@ RSpec.describe "Delivery content purge concurrency (two-connection PostgreSQL)",
       DataRetention.purge_delivery_content!(MessageDelivery.find(delivery.id))
     end
 
+    enqueued_before = enqueued_delivery_job_count(delivery)
     resend_thread = connected_thread do
       pop(purge_locked)
       resend_pid << backend_pid
@@ -264,6 +346,8 @@ RSpec.describe "Delivery content purge concurrency (two-connection PostgreSQL)",
     expect(thread_result(purge_thread)).to be(true)
     response = thread_result(resend_thread)
     expect(response).to have_http_status(:unprocessable_entity)
+    # Nothing was enqueued from the request's initial, pre-purge read.
+    expect(enqueued_delivery_job_count(delivery)).to eq(enqueued_before)
 
     reloaded = MessageDelivery.find(delivery.id)
     expect(reloaded.content_purged_at).to be_present
@@ -371,6 +455,12 @@ RSpec.describe "Delivery content purge concurrency (two-connection PostgreSQL)",
   ensure
     release_lock << true if defined?(release_lock) && release_lock
     stop_threads(holder_thread)
+  end
+
+  def enqueued_delivery_job_count(delivery)
+    MessageDeliveryJob.queue_adapter.enqueued_jobs.count do |entry|
+      entry["job_class"] == "MessageDeliveryJob" && entry["arguments"].first == delivery.id
+    end
   end
 
   def wait_for_blocked_locks(waiter_pid)

@@ -72,12 +72,14 @@ RSpec.describe "Delivery content finalization and purge migrations (p1.04)" do
         )
       end
 
-      # Legacy wire + digest still present
+      # Legacy wire + digest still present with an empty payload: the row passes
+      # the wire digest check, so only the purge check can reject the wire body.
+      empty_wire = "{}"
       expect_check_violation(/message_deliveries_content_purge_clears_content/) do
         delivery.update_columns(
-          outbound_payload: payload,
-          outbound_wire_body: wire,
-          wire_body_digest: digest,
+          outbound_payload: {},
+          outbound_wire_body: empty_wire,
+          wire_body_digest: Digest::SHA256.hexdigest(empty_wire),
           content_purged_at: now,
           content_replay_blocked_at: now,
           content_replay_block_reason: "content_purged"

@@ -31,6 +31,7 @@ module MessageDeliveries
       skipped = 0
       errors = 0
       exhausted = false
+      @projected = {}
 
       while finalized < @max_rows && examined < @max_scan
         limit = [@batch_size, @max_scan - examined].min
@@ -62,7 +63,11 @@ module MessageDeliveries
       end
 
       exhausted = !candidate_scope.where("id > ?", cursor).exists? unless exhausted
-      { examined: examined, finalized: finalized, skipped: skipped, errors: errors, last_id: cursor, exhausted: exhausted }
+      result = { examined: examined, finalized: finalized, skipped: skipped, errors: errors, last_id: cursor,
+        exhausted: exhausted }
+      # Dry run only: the historical stamps a live run would write, by delivery ID.
+      result[:projected] = @projected if @dry_run
+      result
     end
 
     private
@@ -86,7 +91,7 @@ module MessageDeliveries
         .where("replay_requested_at IS NULL OR replay_requested_at <= ?", @now - MessageDelivery::REPLAY_COOLDOWN)
         .without_unconfirmed_provider_result
         .where(
-          "NOT (template = 'communication_campaign' AND status = ? AND last_error = ? " \
+          "NOT (template = 'communication_campaign' AND status = ? AND last_error IS NOT DISTINCT FROM ? " \
           "AND content_replay_blocked_at IS NULL AND content_replay_block_reason IS NULL " \
           "AND communication_campaign_id IS NOT NULL " \
           "AND EXISTS (SELECT 1 FROM communication_campaigns cc " \
@@ -100,7 +105,10 @@ module MessageDeliveries
         delivery = MessageDelivery.find_by(id: id)
         return :skipped unless delivery && delivery.content_finalized_at.nil?
 
-        return delivery.eligible_for_content_finalization?(now: @now) ? :finalized : :skipped
+        return :skipped unless delivery.eligible_for_content_finalization?(now: @now)
+
+        @projected[delivery.id] = delivery.historical_finalization_timestamp(now: @now)
+        return :finalized
       end
 
       MessageDelivery.transaction do
@@ -108,9 +116,14 @@ module MessageDeliveries
         next :skipped unless delivery && delivery.content_finalized_at.nil?
         next :skipped unless delivery.eligible_for_content_finalization?(now: @now)
 
+        # A stamp is permanent, so an admin disabling retention mid-run stops
+        # the next write rather than counting as a row error.
+        DataRetention.ensure_destructive_enabled!
         delivery.update!(content_finalized_at: delivery.historical_finalization_timestamp(now: @now))
         :finalized
       end
+    rescue DataRetention::DestructiveDisabled
+      raise
     rescue StandardError => error
       Rails.logger.warn("[MessageDeliveries::FinalizationBackfill] row_error error_class=#{error.class.name}")
       :error

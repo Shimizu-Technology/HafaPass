@@ -483,8 +483,14 @@ class DataRetention
     record.created_at > eligibility_time - PrivacyRequest::GUEST_CHALLENGE_LIFETIME
   end
 
+  # The content age cutoff never moves past wall time: a future +at+ cannot
+  # widen the window to content finalized less than 30 days ago.
+  def self.delivery_content_purge_cutoff(at: Time.current)
+    cutoff(MessageDelivery::CONTENT_PURGE_RETENTION_PERIOD, at: [at, Time.current].min)
+  end
+
   def self.delivery_content_purge_eligible?(delivery, at: Time.current,
-    cutoff: cutoff(MessageDelivery::CONTENT_PURGE_RETENTION_PERIOD, at: at))
+    cutoff: delivery_content_purge_cutoff(at: at))
     return false unless delivery.is_a?(MessageDelivery)
     return false unless delivery.content_finalized_at.present? && cutoff.present? && delivery.content_finalized_at <= cutoff
     return false if delivery.content_purged_at.present?
@@ -508,7 +514,7 @@ class DataRetention
   # receipt, provider IDs, and audit metadata intact.
   def self.purge_delivery_content!(delivery, at: Time.current, skip_locked: false)
     ensure_destructive_enabled!
-    cutoff_time = cutoff(MessageDelivery::CONTENT_PURGE_RETENTION_PERIOD, at: at)
+    cutoff_time = delivery_content_purge_cutoff(at: at)
     written = false
 
     LegalHold.with_retention_lock do
