@@ -37,6 +37,8 @@ module Api
               .merge(timezone: @package.event&.timezone || "Pacific/Guam", accepts_assignments: @package.accepts_assignments?, cutoff: @package.cutoff?,
                 linking_enabled: linking_enabled?, eligible_holds: eligible_holds,
                 comp_issuance_enabled: Sponsors::PackageManager.linking_enabled? && @package.accepts_assignments?,
+                claim_link_active: @package.sponsor_claim_links.active.exists?,
+                public_claims_enabled: Sponsors::ClaimService.policy_enabled?(@package.organization_id),
                 lines: lines.map { |line| line_json(line, allocations.fetch(line.inventory_allocation_id)) })
           end
           response.headers["Cache-Control"] = "no-store"
@@ -103,6 +105,29 @@ module Api
         def cancel_assignment
           manager.cancel_assignment!(assignment, allocation)
           head :no_content
+        end
+
+        def create_claim_link
+          link = Sponsors::ClaimLinkManager.create!(@package, actor: current_user)
+          response.headers["Cache-Control"] = "no-store"
+          render json: { id: link.id, claim_url: link.claim_url, expires_at: link.expires_at.iso8601 }, status: :created
+        end
+
+        def rotate_claim_link
+          link = Sponsors::ClaimLinkManager.rotate!(@package, actor: current_user)
+          response.headers["Cache-Control"] = "no-store"
+          render json: { id: link.id, claim_url: link.claim_url, expires_at: link.expires_at.iso8601 }, status: :created
+        end
+
+        def revoke_claim_link
+          Sponsors::ClaimLinkManager.revoke!(@package, actor: current_user)
+          head :no_content
+        end
+
+        def reveal_claim_link
+          url = Sponsors::ClaimLinkManager.reveal(@package, actor: current_user)
+          response.headers["Cache-Control"] = "no-store"
+          render json: { claim_url: url }
         end
 
         def issue_comps

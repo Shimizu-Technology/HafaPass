@@ -1768,6 +1768,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.string "age_acknowledgement_status", limit: 32
     t.datetime "age_acknowledged_at"
     t.jsonb "age_acknowledgement_scope", default: [], null: false
+    t.bigint "sponsor_claim_id"
+    t.integer "sponsor_claim_recipient_ordinal"
     t.index "lower((buyer_email)::text), event_id, created_at DESC, id DESC", name: "index_orders_on_event_and_consent_email"
     t.index "lower(btrim((buyer_email)::text))", name: "index_orders_on_normalized_guest_buyer_email", where: "(user_id IS NULL)"
     t.index ["cash_sale_key"], name: "index_orders_on_cash_sale_key", unique: true
@@ -1782,6 +1784,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.index ["retention_anonymized_at"], name: "index_orders_on_retention_anonymized_at"
     t.index ["sold_by_id"], name: "index_orders_on_sold_by_id"
     t.index ["source"], name: "index_orders_on_source"
+    t.index ["sponsor_claim_id", "event_id", "sponsor_claim_recipient_ordinal"], name: "index_orders_on_sponsor_claim_event_ordinal", unique: true, where: "(sponsor_claim_id IS NOT NULL)"
+    t.index ["sponsor_claim_id"], name: "index_orders_on_sponsor_claim_id", where: "(sponsor_claim_id IS NOT NULL)"
     t.index ["stripe_payment_intent_id"], name: "index_orders_on_unique_payment_intent", unique: true, where: "(stripe_payment_intent_id IS NOT NULL)"
     t.index ["user_id"], name: "index_orders_on_user_id"
     t.check_constraint "NOT age_acknowledgement_status::text IS DISTINCT FROM 'acknowledged'::text AND age_acknowledged_at IS NOT NULL OR age_acknowledgement_status::text IS DISTINCT FROM 'acknowledged'::text AND age_acknowledged_at IS NULL", name: "orders_age_acknowledged_at_consistency"
@@ -1800,6 +1804,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.check_constraint "refund_amount_cents <= total_cents", name: "orders_refund_within_total"
     t.check_constraint "refund_amount_cents >= 0", name: "orders_refund_nonnegative"
     t.check_constraint "service_fee_cents >= 0", name: "orders_service_fee_nonnegative"
+    t.check_constraint "sponsor_claim_id IS NULL AND sponsor_claim_recipient_ordinal IS NULL OR sponsor_claim_id IS NOT NULL AND sponsor_claim_recipient_ordinal IS NOT NULL AND sponsor_claim_recipient_ordinal > 0", name: "orders_sponsor_claim_fields_together"
     t.check_constraint "status = ANY (ARRAY[0, 1, 2, 3, 4, 5])", name: "orders_status_valid"
     t.check_constraint "subtotal_cents >= 0", name: "orders_subtotal_nonnegative"
     t.check_constraint "total_cents = GREATEST(subtotal_cents + service_fee_cents - discount_cents, 0)", name: "orders_total_matches_components"
@@ -3349,6 +3354,42 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.index ["key"], name: "index_solid_queue_semaphores_on_key", unique: true
   end
 
+  create_table "sponsor_claim_links", force: :cascade do |t|
+    t.bigint "sponsor_package_id", null: false
+    t.string "token_digest", limit: 64, null: false
+    t.string "token_salt", limit: 64, null: false
+    t.integer "secret_version", null: false
+    t.integer "generation", null: false
+    t.datetime "expires_at", null: false
+    t.datetime "revoked_at"
+    t.bigint "created_by_user_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["created_by_user_id"], name: "index_sponsor_claim_links_on_created_by_user_id"
+    t.index ["sponsor_package_id"], name: "index_sponsor_claim_links_active_per_package", unique: true, where: "(revoked_at IS NULL)"
+    t.index ["token_digest"], name: "index_sponsor_claim_links_on_token_digest", unique: true
+    t.check_constraint "generation > 0", name: "sponsor_claim_links_positive_generation"
+    t.check_constraint "secret_version > 0", name: "sponsor_claim_links_positive_secret_version"
+  end
+
+  create_table "sponsor_claims", force: :cascade do |t|
+    t.bigint "sponsor_package_id", null: false
+    t.bigint "sponsor_claim_link_id", null: false
+    t.string "claim_key_digest", limit: 64, null: false
+    t.string "request_digest", limit: 64, null: false
+    t.integer "status", default: 0, null: false
+    t.string "lease_owner_digest", limit: 64
+    t.datetime "lease_expires_at"
+    t.integer "recipient_count", default: 0, null: false
+    t.jsonb "blind_receipt"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["sponsor_package_id", "claim_key_digest"], name: "index_sponsor_claims_unique_package_key", unique: true
+    t.check_constraint "(lease_owner_digest IS NULL) = (lease_expires_at IS NULL)", name: "sponsor_claims_lease_consistency"
+    t.check_constraint "recipient_count >= 0", name: "sponsor_claims_nonneg_count"
+    t.check_constraint "status = ANY (ARRAY[0, 1, 2])", name: "sponsor_claims_valid_status"
+  end
+
   create_table "sponsor_package_lines", force: :cascade do |t|
     t.bigint "sponsor_package_id", null: false
     t.bigint "event_id", null: false
@@ -4113,6 +4154,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   add_foreign_key "orders", "events"
   add_foreign_key "orders", "payments", column: ["fulfilled_by_payment_id", "id"], primary_key: ["id", "order_id"], name: "fk_orders_fulfilled_by_same_order_payment"
   add_foreign_key "orders", "promo_codes"
+  add_foreign_key "orders", "sponsor_claims"
   add_foreign_key "orders", "users"
   add_foreign_key "orders", "users", column: "sold_by_id"
   add_foreign_key "organization_invitation_dispatches", "organizations"
@@ -4273,6 +4315,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   add_foreign_key "solid_queue_ready_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "solid_queue_recurring_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "solid_queue_scheduled_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
+  add_foreign_key "sponsor_claim_links", "sponsor_packages"
+  add_foreign_key "sponsor_claim_links", "users", column: "created_by_user_id"
+  add_foreign_key "sponsor_claims", "sponsor_claim_links"
+  add_foreign_key "sponsor_claims", "sponsor_packages"
   add_foreign_key "sponsor_package_lines", "events"
   add_foreign_key "sponsor_package_lines", "inventory_allocations"
   add_foreign_key "sponsor_package_lines", "sponsor_packages"

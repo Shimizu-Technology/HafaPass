@@ -2958,5 +2958,28 @@
       "deadline_passed": "Change refunds closed when the event started.",
       "no_tickets": "No active tickets on this order can be refunded."
     }
+  },
+  "sponsorClaim": {
+    "title": "Claim Your Tickets",
+    "loading": "Loading claim details...",
+    "invalidLink": "This claim link is not valid.",
+    "lookupFailed": "Unable to load claim details.",
+    "claimFailed": "Unable to complete claim.",
+    "ageRefreshRequired": "Please refresh to confirm age",
+    "photoIdRequired": "photo ID required",
+    "waiversRequired": "Required waivers will be sent to each recipient by email.",
+    "packageInfo": "Sponsor: {{sponsor}} · {{package}}",
+    "recipientLabel": "Recipient {{n}}",
+    "namePlaceholder": "Full name",
+    "emailPlaceholder": "Email address",
+    "phonePlaceholder": "Phone (optional)",
+    "addRecipient": "Add another recipient",
+    "remove": "Remove",
+    "claimButton": "Claim Tickets",
+    "claiming": "Claiming...",
+    "claimSuccess": "Tickets claimed successfully!",
+    "alreadyClaimed": "Tickets already claimed",
+    "checkEmail": "Each recipient will receive their tickets by email.",
+    "ticketCount": "{{count}} ticket(s)"
   }
 }
