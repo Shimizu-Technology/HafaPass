@@ -44,7 +44,10 @@ class EventNightSummary
         ticket_types: ticket_types,
         refunds: refunds
       }
-      data[:check_ins] = check_ins if counts
+      if counts
+        data[:check_ins] = check_ins
+        data[:id_checks] = id_checks
+      end
       if amounts
         data[:drawer] = drawer
         data[:payout] = payout
@@ -83,6 +86,9 @@ class EventNightSummary
     if data[:check_ins]
       CHECK_IN_LABELS.each { |key, label| rows << ["Check-ins", label, data[:check_ins][key], nil, nil] }
     end
+    if data[:id_checks]
+      ID_CHECK_LABELS.each { |key, label| rows << ["ID checks", label, data[:id_checks][:"#{key}_count"], nil, nil] }
+    end
     refunds = data[:refunds]
     rows << ["Refunds and voids", "Refunds", refunds[:refunds_count], money(refunds[:refunded_cents]), nil]
     rows << ["Refunds and voids", "Undone door sales", refunds[:voids_count], money(refunds[:voided_cents]), nil]
@@ -108,6 +114,13 @@ class EventNightSummary
     online_admitted_count: "Online tickets scanned",
     guest_list_admitted_count: "Guest list admitted",
     re_entry_count: "Re-entries"
+  }.freeze
+  # Order matches the spec fixture report (passed, denied, not recorded, legacy).
+  ID_CHECK_LABELS = {
+    passed: "ID passed",
+    denied: "ID denied",
+    not_recorded: "ID not recorded",
+    legacy: "ID confirmed (legacy scanner)"
   }.freeze
   # The payout statement's own labels, plus where the money physically is:
   # door cash and organizer-terminal card sales are already with the
@@ -265,6 +278,39 @@ class EventNightSummary
       online_admitted_count: total - door - guest,
       guest_list_admitted_count: guest,
       re_entry_count: accepted.where(kind: :admit, reason_code: "re_entered").count
+    }
+  end
+
+  # Door-lead ID accounting for the night summary. Count required ID checks
+  # the scanner recorded, by outcome, across every service day on this event.
+  # The pass-event scoping matches `check_ins` so admissions at included
+  # nights roll up to the pass-selling event's summary too. A redundant
+  # re-stamp on a quiet wristband re-entry — offline or online — collapses
+  # into its earlier first check; a mid-day tightening to a stricter min age
+  # stays visible because its evidence tuple differs. An unrecorded check has
+  # no service day by constraint, so its occupancy day keeps separate days of
+  # a multi-day event apart.
+  ID_CHECK_KEY_COLUMNS = [:ticket_id, :credential_hash,
+    Arel.sql("COALESCE(admission_actions.id_check_service_day, admission_actions.occupancy_day)"),
+    :id_check_min_age, :id_check_outcome].freeze
+
+  def id_checks
+    accepted = AdmissionAction.joins(ticket: :order)
+      .where("admission_actions.event_id = :id OR orders.event_id = :id", id: event.id)
+      .where(result: :accepted).where.not(id_check_outcome: nil)
+      .where.not(id: AdmissionAction.where(kind: :reverse, result: :accepted)
+        .where.not(reverses_action_id: nil).select(:reverses_action_id))
+    counted = accepted.where(kind: [AdmissionAction.kinds.fetch("admit"),
+                                    AdmissionAction.kinds.fetch("id_denied")])
+      .or(accepted.where(kind: AdmissionAction.kinds.fetch("override"),
+            reason_code: "lead_override_admitted"))
+    counts = Hash.new(0)
+    counted.distinct.pluck(*ID_CHECK_KEY_COLUMNS).each { |row| counts[row.last] += 1 }
+    {
+      passed_count: counts["ok"],
+      denied_count: counts["denied"],
+      not_recorded_count: counts["id_check_not_recorded"],
+      legacy_count: counts["legacy_verify"]
     }
   end
 
