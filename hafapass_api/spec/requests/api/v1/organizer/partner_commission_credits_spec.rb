@@ -94,4 +94,17 @@ RSpec.describe "Organizer partner commission credits", type: :request do
     expect(response).to have_http_status(:ok)
     expect(AuditLog.where(action: "commission_credit.approved").last.metadata).to include("order_id" => order.id)
   end
+
+  it "404s a cross-org order even for a finance member on the current organization" do
+    seed_excess!
+    other_profile = create(:organizer_profile)
+    other_event = create(:event, :published, organizer_profile: other_profile)
+    other_type = create(:ticket_type, event: other_event, price_cents: 1000, quantity_available: 10)
+    other_order = Commerce::OrderCreator.call(event: other_event,
+      line_items: [{ ticket_type_id: other_type.id, quantity: 1 }],
+      buyer_email: "o@x", buyer_name: "O", payment_required: false).order
+    post path, params: body.merge(order_id: other_order.id),
+      headers: headers_for(owner), as: :json
+    expect(response).to have_http_status(:not_found)
+  end
 end

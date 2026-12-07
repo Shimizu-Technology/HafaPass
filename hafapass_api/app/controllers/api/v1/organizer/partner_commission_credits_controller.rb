@@ -35,9 +35,9 @@ class Api::V1::Organizer::PartnerCommissionCreditsController < Api::V1::Organize
     :manage_finance
   end
 
-  # Semantic payload (request_key excluded so a second key with the same
-  # payload matches the stored digest and is capped against the adjustment's
-  # remaining budget under lock).
+  # Semantic payload (request_key excluded so two keys with the same payload
+  # digest consistently, and each new key is capped against the live excess
+  # under the sale lock rather than against a prior digest).
   def request_payload
     params.permit(:order_id, :dispute_id, :reason, :authorized_cents).to_h
   end

@@ -2,12 +2,16 @@
 
 require "rails_helper"
 
-# p1.14. Real two-connection latch concurrency specs for commission
-# reversals. The holder takes the sale lock first; the workers (each on its
-# own connection) run the real `CommissionCreditAuthorization` service,
-# which takes `organization -> event -> order FOR NO KEY UPDATE` before any
-# write, so the workers must block on the holder (observed via
-# `pg_blocking_pids`) and then serialize behind each other.
+# p1.14. Real two-connection latch concurrency specs. The holder takes the
+# order lock first; each worker runs on its own connection and must observe
+# the holder via `pg_blocking_pids` before committing. Three scenarios are
+# required by Issue #302 / `design-p1.md:195`:
+#
+#   * concurrent refunds on the same order
+#   * finance credit approval vs retry/refund (over-subscribed)
+#   * held release vs provider webhook delivery
+#
+# Assertions are strong enough that a lost update or a race would flunk.
 RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
   self.use_transactional_tests = false
 
@@ -28,10 +32,9 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
       user: create(:user), role: :finance).user
   end
 
-  after do
-    ActiveRecord::Base.connection.execute("TRUNCATE TABLE audit_logs RESTART IDENTITY CASCADE")
-  end
-
+  # Serialize two concurrent workers behind the order's `FOR NO KEY UPDATE`
+  # lock. The holder commits only after `pg_blocking_pids` confirms both
+  # workers are blocked on it.
   def race_workers(workers)
     holding = Queue.new
     pids = Queue.new
@@ -60,12 +63,14 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
       Thread.new do
         ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |connection|
           holding.pop(timeout: deadline_seconds) || raise("holder never locked")
-          connection.execute("SET lock_timeout = '#{lock_timeout}'")
-          pids << connection.select_value("SELECT pg_backend_pid()")
-          begin
-            results << [index, work.call]
-          rescue StandardError => e
-            results << [index, e]
+          connection.transaction do
+            connection.execute("SET LOCAL lock_timeout = '#{lock_timeout}'")
+            pids << connection.select_value("SELECT pg_backend_pid()")
+            begin
+              results << [index, work.call]
+            rescue StandardError => e
+              results << [index, e]
+            end
           end
         end
       end
@@ -75,62 +80,108 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
     workers.size.times.map { results.pop(timeout: deadline_seconds) || raise("missing result") }
   end
 
-  def seed_excess!
+  def seed_excess!(amount:)
     refund = Refund.create!(order: order, status: :succeeded, amount_cents: 10_000, currency: "usd",
       provider: "cash", idempotency_key: "cash:seed", succeeded_at: Time.current, reason: "buyer_requested")
     order.order_items.first.refund_items.create!(refund: refund, quantity: 0, amount_cents: 10_000,
       organizer_proceeds_cents: 10_000, fee_cents: 0, organizer_fee_cents: 0, tax_cents: 0)
     PromoterCommissionEntry.create!(promoter: promoter, order: order, kind: :refund_reversal,
-      amount_cents: -1_000, currency: "usd",
+      amount_cents: -amount, currency: "usd",
       idempotency_key: "commission:refund:#{refund.id}", occurred_at: Time.current, refund_id: refund.id)
     order.referral_attribution.update_columns(commission_bps_snapshot: 0)
+    refund
   end
 
-  it "serializes two concurrent finance credits behind the sale lock and bounds total credit to the live excess" do
-    seed_excess!
+  it "serializes two concurrent refund-reversal writers on the same order to the exact cumulative target" do
+    first_refund = Refund.create!(order: order, status: :succeeded, amount_cents: 2_000, currency: "usd",
+      provider: "cash", idempotency_key: "cash:r1", succeeded_at: Time.current, reason: "buyer_requested")
+    order.order_items.first.refund_items.create!(refund: first_refund, quantity: 0, amount_cents: 2_000,
+      organizer_proceeds_cents: 2_000, fee_cents: 0, organizer_fee_cents: 0, tax_cents: 0)
+    second_refund = Refund.create!(order: order, status: :succeeded, amount_cents: 1_000, currency: "usd",
+      provider: "cash", idempotency_key: "cash:r2", succeeded_at: Time.current, reason: "buyer_requested")
+    order.order_items.first.refund_items.create!(refund: second_refund, quantity: 0, amount_cents: 1_000,
+      organizer_proceeds_cents: 1_000, fee_cents: 0, organizer_fee_cents: 0, tax_cents: 0)
+
+    # Each worker takes the order lock itself (simulating the RefundCreator
+    # prefix) so the holder's `FOR NO KEY UPDATE` lock serializes them.
+    worker = lambda { |refund|
+      Order.transaction do
+        order.reload.lock!("FOR NO KEY UPDATE")
+        Commerce::CommissionReversal.call(order: order, source: refund)
+      end
+    }
+    results = race_workers([-> { worker.call(Refund.find(first_refund.id)) },
+                             -> { worker.call(Refund.find(second_refund.id)) }])
+    results.each { |_i, outcome| raise outcome if outcome.is_a?(StandardError) }
+
+    # Earn 1,000 at 10%. Cumulative returned proceeds = 3,000, target = 300.
+    # Deductions SUM to 300 across both refund identities (never more).
+    expect(order.promoter_commission_entries.refund_reversal.sum(:amount_cents).abs).to eq(300)
+    # Exactly one journal row per source.
+    expect(PromoterCommissionSaleEffect.where(order_id: order.id).count).to eq(2)
+  end
+
+  it "caps over-subscribed concurrent credits against the same live excess" do
+    seed_excess!(amount: 1_000)
+    # Both workers ask for 700 cents against a 1,000-cent live excess; the
+    # second one must observe the first's 700 posted and either refuse or
+    # cap to 300 (never exceed 1,000 total credit).
     results = race_workers([
       -> {
         Commerce::CommissionCreditAuthorization.call(order: order.reload, actor: finance,
-          reason: "r1", request_key: "credit-a",
-          request_payload: { order_id: order.id, reason: "r1" }, authorized_cents: 500)
+          reason: "r1", request_key: "oversub-a",
+          request_payload: { order_id: order.id, reason: "r1" }, authorized_cents: 700)
       },
       -> {
         Commerce::CommissionCreditAuthorization.call(order: order.reload, actor: finance,
-          reason: "r2", request_key: "credit-b",
-          request_payload: { order_id: order.id, reason: "r2" }, authorized_cents: 500)
+          reason: "r2", request_key: "oversub-b",
+          request_payload: { order_id: order.id, reason: "r2" }, authorized_cents: 700)
       }
     ])
-
-    successes = results.count { |_index, outcome| outcome.is_a?(Hash) && outcome[:replay] == false }
+    outcomes = results.map { |_i, outcome| outcome }
+    successes = outcomes.count { |outcome| outcome.is_a?(Hash) && outcome[:replay] == false }
     expect(successes).to be >= 1
+    total = PromoterCommissionEntry.where(order_id: order.id).reversal_credit.sum(:amount_cents)
+    expect(total).to eq(700), "expected 700 credit (second refused on live_cap), got #{total}"
+    # The second worker's refusal surfaces `Invalid` (exceeds live cap) or a
+    # clamped success equal to the remaining excess (300).
+    refused_or_clamped = outcomes.count do |outcome|
+      outcome.is_a?(Commerce::CommissionCreditAuthorization::Invalid) ||
+        (outcome.is_a?(Hash) && outcome[:credit_posted_cents] == 300)
+    end
+    expect(refused_or_clamped).to be >= 1
+  end
+
+  it "races SaleEffectHold.release! against a concurrent finance credit under the sale lock" do
+    # Seed a held dispute (ownership_unproven). On release! the dispute path
+    # cancels tickets and appends the kind-3 reversal under the sale lock.
+    ActiveRecord::Base.connection.execute("ALTER TABLE orders DISABLE TRIGGER orders_fulfillment_guard")
+    Order.where(id: order.id).update_all(fulfilled_by_payment_id: nil)
+    ActiveRecord::Base.connection.execute("ALTER TABLE orders ENABLE TRIGGER orders_fulfillment_guard")
+    payment = order.payments.create!(provider: "stripe", provider_environment: "live",
+      provider_platform_account_id: "acct", provider_payment_id: "pi_hr_race",
+      idempotency_key: "p:hr_race", amount_cents: 10_000, currency: "usd", status: :succeeded)
+    dispute = Dispute.create!(order: order, payment: payment, provider: "stripe",
+      provider_dispute_id: "dp_hr_race", amount_cents: 1_000, currency: "usd",
+      status: :lost, opened_at: 1.day.ago, closed_at: Time.current)
+    Commerce::SaleEffectHold.hold!(dispute, reason: "ownership_unproven")
+    # Prime a 500-cent over-reversal to give the credit something to post.
+    seed_excess!(amount: 1_000)
+
+    # Prove ownership: release! will apply the held dispute to the sale.
+    Order.where(id: order.id).update_all(fulfilled_by_payment_id: payment.id)
+
+    results = race_workers([
+      -> { Commerce::SaleEffectHold.release!(order.reload) },
+      -> {
+        Commerce::CommissionCreditAuthorization.call(order: order.reload, actor: finance,
+          reason: "r-vs-release", request_key: "race-release-credit",
+          request_payload: { order_id: order.id, reason: "r-vs-release" }, authorized_cents: 300)
+      }
+    ])
+    results.each { |_i, outcome| raise outcome if outcome.is_a?(StandardError) && !outcome.is_a?(Commerce::CommissionCreditAuthorization::Invalid) }
     total_credit = PromoterCommissionEntry.where(order_id: order.id).reversal_credit.sum(:amount_cents)
     expect(total_credit).to be <= 1_000
-  end
-
-  it "serializes a credit against a concurrent held-release so total posted stays within live excess" do
-    refund = Refund.create!(order: order, status: :succeeded, amount_cents: 5_000, currency: "usd",
-      provider: "cash", idempotency_key: "cash:hr", succeeded_at: Time.current, reason: "buyer_requested")
-    order.order_items.first.refund_items.create!(refund: refund, quantity: 0, amount_cents: 5_000,
-      organizer_proceeds_cents: 5_000, fee_cents: 0, organizer_fee_cents: 0, tax_cents: 0)
-    PromoterCommissionEntry.create!(promoter: promoter, order: order, kind: :refund_reversal,
-      amount_cents: -1_000, currency: "usd",
-      idempotency_key: "commission:refund:#{refund.id}", occurred_at: Time.current, refund_id: refund.id)
-    order.referral_attribution.update_columns(commission_bps_snapshot: 0)
-
-    results = race_workers([
-      -> {
-        Commerce::CommissionCreditAuthorization.call(order: order.reload, actor: finance,
-          reason: "credit", request_key: "cr-1",
-          request_payload: { order_id: order.id, reason: "credit" }, authorized_cents: 400)
-      },
-      -> {
-        Commerce::CommissionCreditAuthorization.call(order: order.reload, actor: finance,
-          reason: "credit2", request_key: "cr-2",
-          request_payload: { order_id: order.id, reason: "credit2" }, authorized_cents: 400)
-      }
-    ])
-    successes = results.count { |_index, outcome| outcome.is_a?(Hash) }
-    expect(successes).to be >= 1
-    expect(PromoterCommissionEntry.where(order_id: order.id).reversal_credit.sum(:amount_cents)).to be <= 1_000
+    expect(ReconciliationException.open.where(order_id: order.id, code: FinancialIntegrity::SALE_EFFECTS_HELD_CODE).count).to eq(0)
   end
 end

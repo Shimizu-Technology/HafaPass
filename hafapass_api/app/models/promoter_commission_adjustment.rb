@@ -17,7 +17,10 @@ class PromoterCommissionAdjustment < ApplicationRecord
   has_many :promoter_commission_entries, foreign_key: :commission_adjustment_id, dependent: :restrict_with_error
 
   validates :request_key, :request_digest, :approved_reason, :approved_at, presence: true
-  validates :request_key, uniqueness: true
+  # Scoped per-order to match the DB index. A cross-tenant key reuse raises
+  # a normal 404/422 at the service layer, not a 500 on an unscoped
+  # validation that confirms the key exists elsewhere.
+  validates :request_key, uniqueness: { scope: :order_id }
   validates :authorized_credit_cents, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
 
   def credited_cents

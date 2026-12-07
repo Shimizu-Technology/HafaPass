@@ -5647,13 +5647,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
           RAISE EXCEPTION 'Commission guard: dispute % already has a reversal', NEW.dispute_id
             USING ERRCODE = '23514';
         END IF;
-        -- The held-release path resolves this dispute's own sale-effects hold
-        -- before inserting the deduction; any open hold on the order (for the
-        -- same dispute or any other source) therefore refuses the write and
-        -- forces the hold to resolve first.
+        -- Only an open sale-effects hold for THIS dispute refuses the
+        -- write. `SaleEffectHold.release_one!` resolves this dispute's own
+        -- hold before appending the deduction, so by the time the insert
+        -- runs the matching hold is closed. Unrelated holds on the order
+        -- (e.g., a held refund on a second payment while a webhook posts a
+        -- loss on the owning payment) do not block the deduction. Compared
+        -- with text so a non-numeric `source_id` cannot raise a cast error.
         IF EXISTS (SELECT 1 FROM reconciliation_exceptions held
             WHERE held.order_id = NEW.order_id AND held.status = 0
-              AND held.code = 'never_fulfilled_sale_effects_held') THEN
+              AND held.code = 'never_fulfilled_sale_effects_held'
+              AND held.details->>'source_type' = 'Dispute'
+              AND held.details->>'source_id' = NEW.dispute_id::text) THEN
           RAISE EXCEPTION 'Commission guard: dispute % has an unresolved sale-effects hold', NEW.dispute_id
             USING ERRCODE = '23514';
         END IF;

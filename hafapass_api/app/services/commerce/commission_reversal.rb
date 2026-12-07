@@ -42,7 +42,7 @@ module Commerce
     end
 
     SaleEffectResult = Struct.new(:new_amount_cents, :target_cents, :eligible_base_cents, :net_booked_cents,
-      :excess_cents, :effect, :earned_cents, :bps_snapshot, :legacy_base_cents) do
+      :excess_cents, :effect, :earned_cents, :bps_snapshot, :legacy_base_cents, :eligible_base_rational) do
       def applied? = effect.present?
       def excess? = excess_cents.positive?
     end
@@ -75,18 +75,23 @@ module Commerce
 
     # Pure read-only computation used by `CommissionCreditAuthorization` to
     # recompute `target`/`net_booked`/`excess` without touching the ledger or
-    # the identity journal.
-    def self.evaluate(order:)
-      new(order: order, source: nil, applied_at: Time.current).evaluate
+    # the identity journal. `exclude_dispute_ids:` lets the credit path
+    # compute the post-exclusion state (target_after) before persisting the
+    # adjustment, so the live credit cap `target_before - target_after` is
+    # known at the time the adjustment row is written.
+    def self.evaluate(order:, exclude_dispute_ids: [])
+      new(order: order, source: nil, applied_at: Time.current,
+        exclude_dispute_ids: exclude_dispute_ids).evaluate
     end
 
     attr_reader :order, :source, :attribution
 
-    def initialize(order:, source:, applied_at: Time.current)
+    def initialize(order:, source:, applied_at: Time.current, exclude_dispute_ids: [])
       @order = order
       @source = source
       @applied_at = applied_at
       @attribution = order.referral_attribution
+      @extra_exclude_dispute_ids = Array(exclude_dispute_ids).compact
     end
 
     def call
@@ -99,33 +104,37 @@ module Commerce
       journal = existing_journal_for_source
       return skip_result(effect_journal: journal) if journal
 
-      target, base, legacy_base, earn, bps = compute_target
+      target, base_rational, legacy_base, earn, bps = compute_target
+      base_cents = half_up(base_rational)
       deductions, credits = net_booked_components
       net_booked = deductions - credits
       new_amount = target - net_booked
       excess = new_amount.negative? ? -new_amount : 0
       posted_amount = new_amount.positive? ? new_amount : 0
       effect = post_effect!(posted_amount)
-      SaleEffectResult.new(posted_amount, target, base, net_booked, excess, effect, earn, bps, legacy_base)
+      SaleEffectResult.new(posted_amount, target, base_cents, net_booked, excess, effect,
+        earn, bps, legacy_base, base_rational)
     end
 
     # Pure recompute used by the finance credit path. Never writes.
     def evaluate
       return skip_result unless attribution
 
-      target, base, legacy_base, earn, bps = compute_target
+      target, base_rational, legacy_base, earn, bps = compute_target
+      base_cents = half_up(base_rational)
       deductions, credits = net_booked_components
       net_booked = deductions - credits
       new_amount = target - net_booked
       excess = new_amount.negative? ? -new_amount : 0
       posted_amount = new_amount.positive? ? new_amount : 0
-      SaleEffectResult.new(posted_amount, target, base, net_booked, excess, nil, earn, bps, legacy_base)
+      SaleEffectResult.new(posted_amount, target, base_cents, net_booked, excess, nil,
+        earn, bps, legacy_base, base_rational)
     end
 
     private
 
     def skip_result(effect_journal: nil)
-      SaleEffectResult.new(0, 0, 0, 0, 0, effect_journal, 0, nil, 0)
+      SaleEffectResult.new(0, 0, 0, 0, 0, effect_journal, 0, nil, 0, Rational(0))
     end
 
     # A dispute or refund on a nonlive_stripe test-mode payment never changes
@@ -203,21 +212,21 @@ module Commerce
     # ---------- Target ----------
 
     def compute_target
-      base, legacy_base = eligible_base_components
+      base_rational, legacy_base = eligible_base_components
       earn = earned_cents
       snapshot = attribution.commission_bps_snapshot
       if snapshot
         bps = snapshot
-        target_raw = Rational(base * bps, 10_000)
+        target_raw = base_rational * Rational(bps, 10_000)
       elsif legacy_base.positive? && earn.positive?
         bps = nil
-        target_raw = Rational(earn * base, legacy_base)
+        target_raw = base_rational * Rational(earn, legacy_base)
       else
-        return [0, base, legacy_base, earn, snapshot]
+        return [0, base_rational, legacy_base, earn, snapshot]
       end
       target = half_up(target_raw)
       target = [target, earn].min
-      [target, base, legacy_base, earn, bps]
+      [target, base_rational, legacy_base, earn, bps]
     end
 
     def half_up(rational)
@@ -250,18 +259,27 @@ module Commerce
     # Rounding happens only at the final target (never per-line or per-
     # component), so cumulative calls never accumulate float drift.
 
+    # Returns `[returned_eligible_rational, original_eligible_cents]`. The
+    # returned eligible base stays as an EXACT Rational into `compute_target`
+    # so there is exactly one half-up round at the final target (design-p1
+    # line 191: "Round only the final nonnegative cents target").
     def eligible_base_components
       items = order.order_items.includes(:refund_items).order(:id).to_a
-      return [0, 0] if items.empty?
+      return [Rational(0), 0] if items.empty?
 
       funded_lines = items.map { |item| LineLedger.funded(item) }
       is_ticket = items.map { |item| item.item_kind.to_s != "donation" }
 
       # Allocated-by-RefundItem amounts per line per component (counting only
-      # succeeded sale-owned refunds that count in this calculation).
-      allocated_components = items.map { |item| allocated_components_for(item) }
+      # succeeded sale-owned refunds that count in this calculation), capped
+      # per component at the original funded amount so a legacy over-
+      # allocated refund item never drives remaining negative.
+      allocated_components = items.each_with_index.map do |item, idx|
+        raw = allocated_components_for(item)
+        raw.each_with_index.map { |cents, col| [cents, funded_lines[idx][col]].min }
+      end
 
-      # Remaining = funded - allocated, clamped at zero per component.
+      # Remaining = funded - allocated, clamped per component.
       remaining_components = funded_lines.each_with_index.map do |cells, idx|
         cells.zip(allocated_components[idx]).map { |a, b| [a - b, 0].max }
       end
@@ -272,13 +290,16 @@ module Commerce
       total_remaining = remaining_components.sum { |cells| cells.sum }
       unitemized_pool = [unallocated_refund_residual_cents + eligible_dispute_loss_cents, total_remaining].min
 
-      # Organizer proceeds already allocated by RefundItem on each ticket/catalog line.
-      allocated_proceeds = allocated_components.each_with_index.map { |cells, idx| is_ticket[idx] ? cells[0] : 0 }
+      # Organizer proceeds already allocated by RefundItem on each
+      # non-donation line, capped at the line's funded proceeds.
+      allocated_proceeds = allocated_components.each_with_index.map do |cells, idx|
+        is_ticket[idx] ? [cells[0], funded_lines[idx][0]].min : 0
+      end
 
       # Share of the unitemized pool landing on organizer_proceeds of each
-      # non-donation line, as an exact Rational. Σ over lines is the pool's
-      # organizer_proceeds share; adding allocated_proceeds gives returned
-      # organizer proceeds for commission (all in Rational precision).
+      # non-donation line, as an exact Rational. Donations stay in the
+      # denominator (so a 100% promo cannot leak unfunded organizer proceeds
+      # into the reversal).
       pool_proceeds_share = Rational(0)
       if unitemized_pool.positive? && total_remaining.positive?
         items.each_with_index do |_item, idx|
@@ -292,11 +313,9 @@ module Commerce
       end
 
       returned_proceeds_rational = allocated_proceeds.sum + pool_proceeds_share
-      # Cap at the original eligible organizer proceeds so a legacy over-
-      # allocated refund item never drives returned_base above the base.
       original_eligible = funded_lines.each_with_index.sum { |cells, idx| is_ticket[idx] ? cells[0] : 0 }
       returned_eligible = [returned_proceeds_rational, Rational(original_eligible)].min
-      [half_up(returned_eligible), original_eligible]
+      [returned_eligible, original_eligible]
     end
 
     # The `COMPONENTS` list is a frozen array of symbol column names on
@@ -305,16 +324,26 @@ module Commerce
     COMPONENT_SUM_SQL = LineLedger::COMPONENTS.each_with_object({}) do |column, hash|
       raise "unexpected commission component column" unless column.match?(/\A[a-z_]+\z/)
 
-      hash[column] = Arel.sql("COALESCE(SUM(refund_items.#{column}), 0)")
+      hash[column] = Arel.sql("COALESCE(SUM(refund_items.#{column}), 0) AS #{column}")
     end.freeze
+    COMPONENT_SUM_SELECT = (["order_item_id"] + COMPONENT_SUM_SQL.values).freeze
 
     def allocated_components_for(item)
-      sums = RefundItem.joins(:refund)
-        .where(order_item_id: item.id,
-          refund_id: sale_refund_ids)
-        .pick(*LineLedger::COMPONENTS.map { |column| COMPONENT_SUM_SQL.fetch(column) })
-      row = Array(sums)
-      row.empty? ? Array.new(LineLedger::COMPONENTS.length, 0) : row.map(&:to_i)
+      allocated_components_by_item.fetch(item.id, Array.new(LineLedger::COMPONENTS.length, 0))
+    end
+
+    # One GROUP BY query for every order_item under the order lock.
+    def allocated_components_by_item
+      @allocated_components_by_item ||= begin
+        rows = RefundItem.joins(:refund)
+          .where(refund_id: sale_refund_ids)
+          .group(:order_item_id)
+          .pluck(Arel.sql("refund_items.order_item_id"),
+            *LineLedger::COMPONENTS.map { |column| COMPONENT_SUM_SQL.fetch(column) })
+        rows.each_with_object({}) do |row, hash|
+          hash[row[0]] = row[1..].map(&:to_i)
+        end
+      end
     end
 
     def sale_refund_ids
@@ -341,23 +370,46 @@ module Commerce
 
     # Eligible lost disputes: on-sale, owned, outside the repayment fence,
     # lost, not held, not approved-excluded. A late-won loss (loss_reversed_at
-    # IS NOT NULL) STAYS in the pool until the finance approval persists an
-    # exclusion - design-p1 line 191 ("Keep an applied late-win loss in the
-    # pool until a finance resolution").
+    # IS NOT NULL) stays in the pool only when the loss was actually booked
+    # (kind-3 ledger row OR sale-effects journal row), until the finance
+    # approval persists an exclusion - design-p1 line 191 ("Keep an
+    # **applied** late-win loss in the pool until a finance resolution"). A
+    # never-applied late-win loss (released with "loss_reversed" outcome,
+    # or a late win that arrived before ownership was proven) stays out of
+    # the target pool so no later refund re-collects it.
     def sale_disputes_for_losses
       @sale_disputes_for_losses ||= begin
         scope = order.disputes.lost.on_sale.owned_by_sale.excluding_repayment_fenced
         held_ids = held_source_ids(:dispute) - [current_dispute_id].compact
         scope = scope.where.not(id: held_ids) if held_ids.any?
-        if approved_exclusion_dispute_ids.any?
-          scope = scope.where.not(id: approved_exclusion_dispute_ids)
+        unapplied_late_win = unapplied_late_win_dispute_ids
+        if unapplied_late_win.any?
+          scope = scope.where.not(id: unapplied_late_win)
         end
+        excluded = (approved_exclusion_dispute_ids + @extra_exclude_dispute_ids).uniq
+        scope = scope.where.not(id: excluded) if excluded.any?
         if self.class.live_only?
           scope.where.not(payment_id: Payment.nonlive_stripe.select(:id)).or(scope.where(payment_id: nil))
         else
           scope
         end
       end
+    end
+
+    # Late-won disputes (loss_reversed_at set) whose loss was never booked:
+    # no kind-3 ledger row AND no sale-effects journal row. These are
+    # excluded from the pool so a later refund can't collect them.
+    def unapplied_late_win_dispute_ids
+      late_won = order.disputes.where("disputes.loss_reversed_at IS NOT NULL")
+        .where(status: Dispute.statuses[:lost]).pluck(:id)
+      return [] if late_won.empty?
+
+      booked = PromoterCommissionEntry.where(order_id: order.id,
+        dispute_id: late_won,
+        kind: PromoterCommissionEntry.kinds[:dispute_reversal]).pluck(:dispute_id)
+      journal = PromoterCommissionSaleEffect.where(order_id: order.id,
+        dispute_id: late_won).pluck(:dispute_id)
+      late_won - (booked + journal).uniq
     end
 
     def current_refund_id

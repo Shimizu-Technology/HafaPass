@@ -15,10 +15,11 @@ require_relative "../../lib/financial_integrity"
 #     compatible (and so does a legacy no-payment refund);
 #   - a new dispute reversal (kind 3) whose dispute does not belong to the
 #     same order, has a NULL payment, is not owned by the sale, is not on a
-#     fulfilled order, is not in lost state, is already late-win, or still has
-#     an open `never_fulfilled_sale_effects_held` hold whose source is not
-#     this dispute (the held-release path resolves its own hold in the same
-#     transaction as the deduction);
+#     fulfilled order, is not in lost state, is already late-win, or still
+#     has an open `never_fulfilled_sale_effects_held` hold for this same
+#     dispute (the held-release path resolves that hold in the same
+#     transaction as the deduction; unrelated holds on the order do not
+#     block the write);
 #   - a duplicate dispute reversal: any other kind-3 row on the same dispute;
 #   - a kind-4 credit without a NULL direct `refund_id`/`dispute_id`, without
 #     an adjustment, an authorizer and an authorization reason, and whose
@@ -40,6 +41,9 @@ class InstallCommissionEntryV2Guard < ActiveRecord::Migration[8.1]
     safety_assured do
       execute <<~SQL
         DROP TRIGGER IF EXISTS promoter_commission_entries_v2_guard ON promoter_commission_entries;
+        DROP TRIGGER IF EXISTS promoter_commission_entries_append_only ON promoter_commission_entries;
+        DROP TRIGGER IF EXISTS promoter_commission_sale_effects_append_only ON promoter_commission_sale_effects;
+        DROP TRIGGER IF EXISTS promoter_commission_adjustments_append_only ON promoter_commission_adjustments;
         DROP FUNCTION IF EXISTS hafapass_commission_entry_v2_guard();
       SQL
       # Restore the v1 trigger (refund-only, shared `hafapass_sale_effect_guard`).

@@ -74,27 +74,42 @@ module Commerce
       target_before, excess_before = snapshot_state
       validate_late_win_dispute! if dispute
 
+      # For a late-win approval compute the post-exclusion state up front so
+      # the adjustment's authorized budget reflects the actual reduction
+      # attributable to this approval (the only path that can produce a
+      # positive credit). Append-only rows cannot be rewritten later.
+      target_after, excess_after = if dispute
+        snapshot_state(exclude_dispute_ids: [dispute.id])
+      else
+        [target_before, excess_before]
+      end
+
+      live_cap = if dispute
+        [target_before - target_after, excess_after].min
+      else
+        excess_before
+      end
+      live_cap = [live_cap, 0].max
+
+      # Reject a zero-excess ordinary request up front (no bogus
+      # adjustment/exception/audit rows). A late-win approval may legitimately
+      # resolve with zero credit when the dispute's share equals net booked.
+      raise Invalid, "no over-reversal to credit" if !dispute && live_cap.zero?
+
+      authorized = authorized_credit_budget(live_cap)
+
       # Create the adjustment row. For a late-win the row carries dispute_id,
       # which `CommissionReversal#approved_exclusion_dispute_ids` reads to
-      # drop the resolved loss from the target pool in the recompute below.
+      # drop the resolved loss from the target pool for later refunds.
       adjustment = PromoterCommissionAdjustment.create!(
         order: order, referral_attribution: attribution, authorized_by_user: actor,
         reconciliation_exception: scoped_exception, dispute: dispute,
         request_key: request_key, request_digest: request_digest,
-        approved_reason: reason,
-        authorized_credit_cents: authorized_credit_budget(target_before, excess_before),
+        approved_reason: reason, authorized_credit_cents: authorized,
         approved_at: Time.current
       )
 
-      # Recompute AFTER the adjustment persists. Late-win: target drops by
-      # the reduction attributable to this approval.
-      target_after, excess_after = snapshot_state
-
-      credit_cents = compute_credit_cents(
-        target_before: target_before, target_after: target_after,
-        excess_before: excess_before, excess_after: excess_after,
-        authorized: adjustment.authorized_credit_cents
-      )
+      credit_cents = [live_cap, authorized].min
       post_credit!(adjustment, credit_cents) if credit_cents.positive?
 
       if dispute && late_win_exception
@@ -122,17 +137,13 @@ module Commerce
       build_response(adjustment, replay: false)
     end
 
-    # The adjustment's authorized budget bounds every credit posted against
-    # it across keys. For an explicit request, honor it (capped at the natural
-    # cap for the path); otherwise default to the live cap.
-    def authorized_credit_budget(target_before, excess_before)
-      live_cap = [excess_before, 0].max
-      if authorized_cents.nil?
-        live_cap
-      else
-        raise Invalid, "authorized_cents exceeds live cap" if authorized_cents > live_cap
-        authorized_cents
-      end
+    # Honor an explicit `authorized_cents` capped at the live cap for the
+    # path; default to the live cap otherwise.
+    def authorized_credit_budget(live_cap)
+      return live_cap if authorized_cents.nil?
+      raise Invalid, "authorized_cents exceeds live cap" if authorized_cents > live_cap
+
+      authorized_cents
     end
 
     def recheck_permission!
@@ -153,6 +164,8 @@ module Commerce
     end
 
     def fulfilled_sale?
+      return false unless order.never_fulfilled_at.nil?
+
       order.completed_at.present? || %w[completed refunded partially_refunded].include?(order.status.to_s)
     end
 
@@ -160,9 +173,11 @@ module Commerce
       @attribution ||= order.referral_attribution
     end
 
-    # Pure read-only evaluator (never writes).
-    def snapshot_state
-      result = CommissionReversal.evaluate(order: order)
+    # Pure read-only evaluator (never writes). `exclude_dispute_ids:` lets the
+    # caller preview the post-exclusion state (e.g., `target_after`) without
+    # persisting the adjustment that would normally drive the exclusion.
+    def snapshot_state(exclude_dispute_ids: [])
+      result = CommissionReversal.evaluate(order: order, exclude_dispute_ids: exclude_dispute_ids)
       [result.target_cents, result.excess_cents]
     end
 
@@ -184,18 +199,6 @@ module Commerce
           dispute_id: dispute.id)
     end
 
-    def compute_credit_cents(target_before:, target_after:, excess_before:, excess_after:, authorized:)
-      base_cap = if dispute
-        # Reduction attributable to this approval, bounded by the live excess
-        # after exclusion so a prior over-reversal cannot be swept in.
-        [target_before - target_after, excess_after].min
-      else
-        # The live excess before approval (ordinary over-reversal).
-        excess_before
-      end
-      base_cap = [base_cap, 0].max
-      [authorized, base_cap].min
-    end
 
     # Resolve or update the `commission_over_reversed` finance exception so
     # the organizer report's `open_review_cents` reflects the current state.
