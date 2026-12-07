@@ -72,6 +72,7 @@ class MessageDelivery < ApplicationRecord
     "refund_reconciliation_digest" => :transactional, "guest_list" => :transactional,
     "ticket_transfer" => :transactional, "waiver_sign_link" => :transactional,
     "waiver_reminder" => :transactional, "event_reminder" => :transactional,
+    "ticket_reminder" => :transactional,
     "verification_request" => :transactional, "verification_decision" => :transactional,
     "payout_method_decision" => :transactional,
     "organization_invitation" => :transactional,
