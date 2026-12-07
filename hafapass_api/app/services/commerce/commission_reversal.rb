@@ -42,9 +42,11 @@ module Commerce
     end
 
     SaleEffectResult = Struct.new(:new_amount_cents, :target_cents, :eligible_base_cents, :net_booked_cents,
-      :excess_cents, :effect, :earned_cents, :bps_snapshot, :legacy_base_cents, :eligible_base_rational) do
+      :excess_cents, :effect, :earned_cents, :bps_snapshot, :legacy_base_cents, :eligible_base_rational,
+      :replayed) do
       def applied? = effect.present?
       def excess? = excess_cents.positive?
+      def replayed? = replayed == true
     end
 
     def self.identity_for_refund(refund)
@@ -102,7 +104,10 @@ module Commerce
       return skip_result if source.is_a?(Dispute) && source.payment_id.nil?
 
       journal = existing_journal_for_source
-      return skip_result(effect_journal: journal) if journal
+      # A matching journal row means this source was already evaluated; the
+      # caller sees `replayed? = true` so it never retroactively mutates
+      # finance exceptions.
+      return skip_result(effect_journal: journal, replayed: true) if journal
 
       target, base_rational, legacy_base, earn, bps = compute_target
       base_cents = half_up(base_rational)
@@ -113,7 +118,7 @@ module Commerce
       posted_amount = new_amount.positive? ? new_amount : 0
       effect = post_effect!(posted_amount)
       SaleEffectResult.new(posted_amount, target, base_cents, net_booked, excess, effect,
-        earn, bps, legacy_base, base_rational)
+        earn, bps, legacy_base, base_rational, false)
     end
 
     # Pure recompute used by the finance credit path. Never writes.
@@ -128,13 +133,13 @@ module Commerce
       excess = new_amount.negative? ? -new_amount : 0
       posted_amount = new_amount.positive? ? new_amount : 0
       SaleEffectResult.new(posted_amount, target, base_cents, net_booked, excess, nil,
-        earn, bps, legacy_base, base_rational)
+        earn, bps, legacy_base, base_rational, false)
     end
 
     private
 
-    def skip_result(effect_journal: nil)
-      SaleEffectResult.new(0, 0, 0, 0, 0, effect_journal, 0, nil, 0, Rational(0))
+    def skip_result(effect_journal: nil, replayed: false)
+      SaleEffectResult.new(0, 0, 0, 0, 0, effect_journal, 0, nil, 0, Rational(0), replayed)
     end
 
     # A dispute or refund on a nonlive_stripe test-mode payment never changes

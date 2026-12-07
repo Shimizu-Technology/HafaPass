@@ -3232,6 +3232,7 @@
       "dispute_id": "financial",
       "reversed_cents": "financial",
       "applied_at": "system",
+      "covered_dispute_ids": "financial",
       "created_at": "system",
       "updated_at": "system"
     },

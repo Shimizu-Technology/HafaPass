@@ -1101,6 +1101,12 @@ module Commerce
       return unless refund.order.referral_attribution
 
       result = CommissionReversal.call(order: refund.order, source: refund)
+      # A replayed refund (sale-effect journal row already exists) returns
+      # `applied? == true` because `effect` carries the existing journal
+      # row, but it did NOT evaluate state in this call. Never retroactively
+      # mutate the finance exception on a replay.
+      return result if result.replayed?
+
       if result.applied? && result.excess?
         Commerce::CommissionReversalException.record_excess!(refund.order, result, source: refund)
       elsif result.applied?
