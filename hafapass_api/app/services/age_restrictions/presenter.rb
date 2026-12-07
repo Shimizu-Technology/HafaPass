@@ -10,19 +10,13 @@ module AgeRestrictions
         age = min_age.to_i
         return nil unless Acknowledgement::VALID_MIN_AGES.include?(age)
 
-        I18n.t(
-          "emails.age_disclosure.badge",
-          age: age,
-          locale: AppLocale.enabled_i18n_locale(locale),
-          default: "#{age}+ · photo ID required"
-        )
+        I18nTargetFallback.translate("emails.age_disclosure.badge", locale: AppLocale.enabled_i18n_locale(locale), age: age)
       end
 
       def copy_for(no_refund_disclosed:, locale: AppLocale::DEFAULT)
-        heading = I18n.t(
+        heading = I18nTargetFallback.translate(
           "emails.age_disclosure.heading",
-          locale: AppLocale.enabled_i18n_locale(locale),
-          default: "Age requirement & photo ID"
+          locale: AppLocale.enabled_i18n_locale(locale)
         )
         if no_refund_disclosed
           {
@@ -344,7 +338,7 @@ module AgeRestrictions
           end
           if presented_entries.any?
             {
-              heading: I18n.t("emails.age_disclosure.heading", locale: i18n_locale, default: "Age requirement & photo ID"),
+              heading: I18nTargetFallback.translate("emails.age_disclosure.heading", locale: i18n_locale),
               entries: presented_entries,
               photo_id_notice: disclosure[:photo_id_notice].presence,
               no_refund_notice: all_current_no_refund ? disclosure[:no_refund_notice].presence : nil
@@ -356,26 +350,14 @@ module AgeRestrictions
           presented_historical = historical_entries.filter_map { |entry| historical_entry_label(entry) }
           if presented_historical.any?
             note = if historical[:no_refund_disclosed] && historical[:no_refund_notice].present?
-              I18n.t(
-                "emails.age_disclosure.historical_no_refund_prefix",
-                locale: i18n_locale,
-                notice: historical[:no_refund_notice],
-                default: "Recorded at purchase for the listed item(s): #{historical[:no_refund_notice]}"
-              )
+              I18nTargetFallback.translate("emails.age_disclosure.historical_no_refund_prefix",
+                locale: i18n_locale, notice: historical[:no_refund_notice])
             elsif historical[:photo_id_notice].present?
-              I18n.t(
-                "emails.age_disclosure.historical_photo_id_prefix",
-                locale: i18n_locale,
-                notice: historical[:photo_id_notice],
-                default: "Recorded at purchase for the listed item(s): #{historical[:photo_id_notice]}"
-              )
+              I18nTargetFallback.translate("emails.age_disclosure.historical_photo_id_prefix",
+                locale: i18n_locale, notice: historical[:photo_id_notice])
             end
             {
-              heading: I18n.t(
-                "emails.age_disclosure.historical_heading",
-                locale: i18n_locale,
-                default: "Age disclosure recorded at purchase"
-              ),
+              heading: I18nTargetFallback.translate("emails.age_disclosure.historical_heading", locale: i18n_locale),
               entries: presented_historical,
               note: note
             }
@@ -500,12 +482,7 @@ module AgeRestrictions
         age = min_age.to_i
         return nil unless Acknowledgement::VALID_MIN_AGES.include?(age)
 
-        I18n.t(
-          "ticket_documents.pdf.age_badge",
-          age: age,
-          locale: locale,
-          default: I18n.t("ticket_documents.pdf.age_badge", age: age, locale: :en, default: "#{age}+ · photo ID required")
-        )
+        I18nTargetFallback.translate("ticket_documents.pdf.age_badge", locale: locale, age: age)
       end
 
       def recorded_no_refund_entry?(record)

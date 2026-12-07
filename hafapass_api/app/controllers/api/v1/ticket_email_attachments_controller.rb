@@ -15,8 +15,7 @@ class Api::V1::TicketEmailAttachmentsController < ApplicationController
     # A HEAD probe learns the link is live without rendering a PDF.
     return head :ok, content_type: "application/pdf" if request.head?
 
-    pdf = current ? ticket_pdf(ticket) : notice_pdf("This ticket is no longer valid",
-      "Open HåfaPass and sign in to see its current status.")
+    pdf = current ? ticket_pdf(ticket) : notice_pdf(ticket, :invalid)
     response.headers["Cache-Control"] = "no-store"
     send_data pdf, filename: "hafapass-ticket-#{ticket.id}.pdf", type: "application/pdf", disposition: "attachment"
   end
@@ -26,21 +25,24 @@ class Api::V1::TicketEmailAttachmentsController < ApplicationController
   def ticket_pdf(ticket)
     TicketPdfGenerator.new(ticket).generate
   rescue TicketPdfGenerator::UnsupportedCharacterError
-    notice_pdf("Open your ticket in HåfaPass", "This ticket contains text that cannot be printed. Use the ticket link in this email.")
+    notice_pdf(ticket, :unprintable)
   end
 
-  def notice_pdf(title, body)
+  # Worded in the buyer's saved language when that language is enabled, with
+  # English for anything missing or unusable, and drawn with the same fonts as
+  # the ticket so Japanese, Korean and Chinese text never prints as boxes.
+  def notice_pdf(ticket, kind)
+    persisted_locale = ticket.order&.locale
+    locale = AppLocale.enabled_i18n_locale(persisted_locale)
+    title = I18nTargetFallback.translate("ticket_documents.notice.#{kind}_title", locale: locale)
+    body = I18nTargetFallback.translate("ticket_documents.notice.#{kind}_body", locale: locale)
     Prawn::Document.new(page_size: "A5", margin: 40) do |pdf|
-      pdf.font_families.update("TicketSans" => {
-        normal: TicketPdfGenerator::FONT_DIRECTORY.join("NotoSans-Regular.ttf").to_s,
-        bold: TicketPdfGenerator::FONT_DIRECTORY.join("NotoSans-Bold.ttf").to_s
-      })
-      pdf.font("TicketSans")
+      unsupported = PdfFonts.configure(pdf, texts: ["HåfaPass", title, body], locale: persisted_locale, strict: false)
       pdf.text "HåfaPass", size: 20, style: :bold
       pdf.move_down 24
-      pdf.text title, size: 16, style: :bold
+      pdf.text PdfFonts.replace_unsupported(title, unsupported), size: 16, style: :bold
       pdf.move_down 8
-      pdf.text body, size: 11
+      pdf.text PdfFonts.replace_unsupported(body, unsupported), size: 11
     end.render
   end
 end
