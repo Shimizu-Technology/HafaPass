@@ -180,7 +180,11 @@ Rails.application.routes.draw do
         end
         resources :connected_accounts, only: [:index, :create, :update]
         resources :venue_layouts, only: [:index, :show, :create, :update]
-        resources :sponsors, only: %i[index create update]
+        resources :sponsors, only: %i[index create update] do
+          member do
+            get :report
+          end
+        end
         resources :sponsor_packages, only: %i[show create] do
           member do
             post :open

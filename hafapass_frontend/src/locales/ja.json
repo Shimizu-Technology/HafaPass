@@ -343,6 +343,7 @@
     "noShow": "No-show",
     "recipients": "Recipients",
     "namedComp": "Named comp",
-    "claim": "Claim"
+    "claim": "Claim",
+    "sponsorSummary": "Sponsor summary"
   }
 }

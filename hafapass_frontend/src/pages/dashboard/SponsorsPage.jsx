@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Link, useSearchParams } from 'react-router-dom'
 import apiClient from '../../api/client'
 import { BackLink, PageHeader, WorkspacePage } from '../../components/WorkspacePage'
@@ -391,9 +392,9 @@ function ClaimLinkPanel({ item, busy, mutate }) {
 }
 
 const REPORT_FIELDS = [
-  ['Held', 'held'], ['Assigned', 'assigned'], ['Claimed', 'claimed'],
-  ['Gross issued', 'gross_issued'], ['Corrections', 'corrections'], ['Returned', 'returned'],
-  ['Net issued', 'net_issued'], ['Unclaimed', 'unclaimed'], ['Released', 'released'],
+  ['held', 'held'], ['assigned', 'assigned'], ['claimed', 'claimed'],
+  ['grossIssued', 'gross_issued'], ['corrections', 'corrections'], ['returned', 'returned'],
+  ['netIssued', 'net_issued'], ['unclaimed', 'unclaimed'], ['released', 'released'],
 ]
 
 function formatCents(cents) {
@@ -402,56 +403,61 @@ function formatCents(cents) {
 }
 
 function ReconciliationReport({ packageId }) {
+  const { t } = useTranslation()
   const [report, setReport] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const requestId = useRef(0)
 
   const loadReport = useCallback(() => {
+    const id = ++requestId.current
     setLoading(true)
     setError('')
     apiClient.get(`${PACKAGES}/${packageId}/report`)
-      .then(response => setReport(response.data))
-      .catch(err => setError(err.response?.data?.error || 'Could not load report.'))
-      .finally(() => setLoading(false))
-  }, [packageId])
+      .then(response => { if (requestId.current === id) setReport(response.data) })
+      .catch(err => { if (requestId.current === id) setError(err.response?.data?.error || t('sponsorReport.loadError')) })
+      .finally(() => { if (requestId.current === id) setLoading(false) })
+  }, [packageId, t])
+
+  useEffect(() => () => { requestId.current++ }, [packageId])
 
   if (!report && !loading && !error) {
     return <section className="card p-4 sm:p-5">
-      <button className="btn-secondary" type="button" onClick={loadReport}>Reconciliation report</button>
+      <button className="btn-secondary" type="button" onClick={loadReport}>{t('sponsorReport.loadButton')}</button>
     </section>
   }
 
-  if (loading) return <section className="card p-4 sm:p-5"><p role="status">Loading report…</p></section>
+  if (loading) return <section className="card p-4 sm:p-5"><p role="status">{t('sponsorReport.loading')}</p></section>
   if (error) return <section className="card p-4 sm:p-5">
     <p className="text-sm text-red-700">{error}</p>
-    <button className="btn-secondary mt-2" type="button" onClick={loadReport}>Retry</button>
+    <button className="btn-secondary mt-2" type="button" onClick={loadReport}>{t('sponsorReport.retry')}</button>
   </section>
 
-  const { lines, totals, can_view_recipients: canViewRecipients } = report
+  const { lines, totals } = report
 
   return <section className="card space-y-4 p-4 sm:p-5">
-    <h3 className="font-semibold">Reconciliation report</h3>
+    <h3 className="font-semibold">{t('sponsorReport.title')}</h3>
     <dl className="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-3 lg:grid-cols-5">
-      {REPORT_FIELDS.map(([label, key]) => <div key={key}>
-        <dt className="text-xs text-neutral-600">{label}</dt>
+      {REPORT_FIELDS.map(([labelKey, key]) => <div key={key}>
+        <dt className="text-xs text-neutral-600">{t(`sponsorReport.${labelKey}`)}</dt>
         <dd className="font-semibold tabular-nums">{totals[key]}</dd>
       </div>)}
       <div>
-        <dt className="text-xs text-neutral-600">Face value</dt>
+        <dt className="text-xs text-neutral-600">{t('sponsorReport.faceValue')}</dt>
         <dd className="font-semibold tabular-nums">{formatCents(totals.face_value_cents)}</dd>
       </div>
     </dl>
-    <p className="text-xs text-neutral-500">Face value is the ticket price at issuance. Charges, payouts, and accounting are tracked separately.</p>
+    <p className="text-xs text-neutral-500">{t('sponsorReport.faceValueNote')}</p>
 
     {totals.nights?.length > 0 && <>
-      <h4 className="text-sm font-semibold">Admissions by night (totals)</h4>
+      <h4 className="text-sm font-semibold">{t('sponsorReport.admissionsByNight')}</h4>
       <div className="overflow-x-auto">
         <table className="w-full text-left text-sm">
           <thead><tr className="border-b text-xs text-neutral-600">
-            <th className="py-1 pr-3">Night</th>
-            <th className="py-1 pr-3 text-right">Scannable</th>
-            <th className="py-1 pr-3 text-right">Checked in</th>
-            <th className="py-1 text-right">No-show</th>
+            <th className="py-1 pr-3">{t('sponsorReport.night')}</th>
+            <th className="py-1 pr-3 text-right">{t('sponsorReport.scannable')}</th>
+            <th className="py-1 pr-3 text-right">{t('sponsorReport.checkedIn')}</th>
+            <th className="py-1 text-right">{t('sponsorReport.noShow')}</th>
           </tr></thead>
           <tbody>{totals.nights.map(night => <tr key={night.event_id} className="border-b border-neutral-100">
             <td className="py-1 pr-3">{night.event_name}</td>
@@ -468,22 +474,22 @@ function ReconciliationReport({ packageId }) {
         {line.event_name} · {line.ticket_type_name}
       </summary>
       <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-sm sm:grid-cols-3 lg:grid-cols-5">
-        {REPORT_FIELDS.map(([label, key]) => <div key={key}>
-          <dt className="text-xs text-neutral-500">{label}</dt>
+        {REPORT_FIELDS.map(([labelKey, key]) => <div key={key}>
+          <dt className="text-xs text-neutral-500">{t(`sponsorReport.${labelKey}`)}</dt>
           <dd className="tabular-nums">{line[key]}</dd>
         </div>)}
         <div>
-          <dt className="text-xs text-neutral-500">Face value</dt>
+          <dt className="text-xs text-neutral-500">{t('sponsorReport.faceValue')}</dt>
           <dd className="tabular-nums">{formatCents(line.face_value_cents)}</dd>
         </div>
       </dl>
       {line.nights?.length > 0 && <div className="mt-2 overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead><tr className="border-b text-neutral-500">
-            <th className="py-1 pr-2">Night</th>
-            <th className="py-1 pr-2 text-right">Scannable</th>
-            <th className="py-1 pr-2 text-right">Checked in</th>
-            <th className="py-1 text-right">No-show</th>
+            <th className="py-1 pr-2">{t('sponsorReport.night')}</th>
+            <th className="py-1 pr-2 text-right">{t('sponsorReport.scannable')}</th>
+            <th className="py-1 pr-2 text-right">{t('sponsorReport.checkedIn')}</th>
+            <th className="py-1 text-right">{t('sponsorReport.noShow')}</th>
           </tr></thead>
           <tbody>{line.nights.map(night => <tr key={night.event_id} className="border-b border-neutral-50">
             <td className="py-1 pr-2">{night.event_name}</td>
@@ -493,18 +499,49 @@ function ReconciliationReport({ packageId }) {
           </tr>)}</tbody>
         </table>
       </div>}
-      {canViewRecipients && line.recipients?.length > 0 && <div className="mt-2">
-        <h5 className="text-xs font-semibold text-neutral-600">Recipients</h5>
+      {line.can_view_recipients && line.recipients?.length > 0 && <div className="mt-2">
+        <h5 className="text-xs font-semibold text-neutral-600">{t('sponsorReport.recipients')}</h5>
         <ul className="mt-1 divide-y divide-neutral-100 text-xs">
-          {line.recipients.map((r, i) => <li key={i} className="flex justify-between py-1">
+          {line.recipients.map(r => <li key={r.ticket_id} className="flex justify-between py-1">
             <span>{r.name} {r.email && <span className="text-neutral-500">({r.email})</span>}</span>
-            <span className="capitalize text-neutral-500">{r.source === 'claim' ? 'Claim' : 'Named comp'}</span>
+            <span className="capitalize text-neutral-500">{r.source === 'claim' ? t('sponsorReport.claim') : t('sponsorReport.namedComp')}</span>
           </li>)}
         </ul>
       </div>}
     </details>)}
-    <button className="btn-secondary" type="button" onClick={loadReport}>Refresh report</button>
+    <button className="btn-secondary" type="button" onClick={loadReport}>{t('sponsorReport.refreshButton')}</button>
   </section>
+}
+
+function SponsorReportSummary({ sponsorId }) {
+  const { t } = useTranslation()
+  const [report, setReport] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const requestId = useRef(0)
+
+  const load = useCallback(() => {
+    const id = ++requestId.current
+    setLoading(true)
+    setError('')
+    apiClient.get(`${SPONSORS}/${sponsorId}/report`)
+      .then(response => { if (requestId.current === id) setReport(response.data) })
+      .catch(err => { if (requestId.current === id) setError(err.response?.data?.error || t('sponsorReport.loadError')) })
+      .finally(() => { if (requestId.current === id) setLoading(false) })
+  }, [sponsorId, t])
+
+  useEffect(() => () => { requestId.current++ }, [sponsorId])
+
+  if (!report && !loading && !error) {
+    return <button className="btn-secondary text-xs" type="button" onClick={load}>{t('sponsorReport.sponsorSummary')}</button>
+  }
+  if (loading) return <span className="text-xs text-neutral-500">{t('sponsorReport.loading')}</span>
+  if (error) return <span className="text-xs text-red-600">{error}</span>
+
+  const { totals } = report
+  return <span className="text-xs tabular-nums text-neutral-600">
+    {t('sponsorReport.held')}: {totals.held} · {t('sponsorReport.netIssued')}: {totals.net_issued} · {t('sponsorReport.faceValue')}: {formatCents(totals.face_value_cents)}
+  </span>
 }
 
 function PackageDetails({ item, dashboard, busy, mutate, unresolvedComps, onUnresolvedComps }) {
@@ -554,7 +591,7 @@ function PackageDetails({ item, dashboard, busy, mutate, unresolvedComps, onUnre
       {!item.cutoff && !item.linking_enabled && <p className="text-sm text-neutral-600">New sponsor hold linking is currently unavailable.</p>}
     </section>
     <ClaimLinkPanel item={item} busy={busy} mutate={mutate} />
-    <ReconciliationReport packageId={item.id} />
+    <ReconciliationReport key={item.id} packageId={item.id} />
     {item.lines.map(line => <StockLine key={line.id} line={line} packageData={item} busy={busy} mutate={mutate}
       unresolvedComps={unresolvedComps} onUnresolvedComps={onUnresolvedComps} />)}
   </div>
@@ -672,8 +709,11 @@ function SponsorsSession({ identity }) {
         <ul className="mt-2 divide-y divide-neutral-200">
           {dashboard.sponsors.map(sponsor => <li key={sponsor.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
             <span className="min-w-0 break-words">{sponsor.name}</span>
-            {linkingEnabled && <button className="btn-secondary" type="button" disabled={busy}
-              onClick={() => setEditor({ type: 'sponsor', sponsor })}>Edit sponsor</button>}
+            <span className="flex flex-wrap items-center gap-2">
+              <SponsorReportSummary key={sponsor.id} sponsorId={sponsor.id} />
+              {linkingEnabled && <button className="btn-secondary" type="button" disabled={busy}
+                onClick={() => setEditor({ type: 'sponsor', sponsor })}>Edit sponsor</button>}
+            </span>
           </li>)}
         </ul>
       </details>}

@@ -10,10 +10,10 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
     owner: %i[view create edit publish content cancel clone recurrence inventory prices seating attendees search crm finance_export
       guests waitlist resend door scan undo refunds reports settlements payouts payout_settings tax_settings
       invite remove role transfer staff promo promoters campaigns organization profile verification activity partner_report
-      sponsor_claim_link sponsor_package_report],
+      sponsor_claim_link sponsor_package_report sponsor_report],
     manager: %i[view create edit publish content clone recurrence inventory prices seating attendees search crm finance_export
       guests waitlist resend door scan undo reports staff promo promoters campaigns activity partner_report
-      sponsor_claim_link sponsor_package_report],
+      sponsor_claim_link sponsor_package_report sponsor_report],
     finance: %i[view attendees finance_export refunds reports settlements payouts activity partner_report],
     marketer: %i[view content promo promoters campaigns],
     box_office_assigned: %i[view attendees search crm guests waitlist resend door scan undo],
@@ -115,6 +115,9 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
       Sponsors::PackageManager.new(pkg, actor: owner_user).link!(hold)
       Sponsors::PackageManager.new(SponsorPackage.find(pkg.id), actor: owner_user).open!
       get "/api/v1/organizer/sponsor_packages/#{pkg.id}/report", headers: headers
+    when :sponsor_report
+      sponsor = organization.sponsors.find_or_create_by!(name: "Contract Sponsor")
+      get "/api/v1/organizer/sponsors/#{sponsor.id}/report", headers: headers
     else raise "Unknown contract capability #{capability}"
     end
   end
@@ -169,7 +172,7 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
           elsif allowed.include?(capability)
             status = { create: 201, clone: 201, invite: 201, remove: 204, resend: 202,
               refunds: 422, payouts: 422, publish: 422, recurrence: 422, settlements: 422, verification: 422,
-              sponsor_claim_link: 201, sponsor_package_report: 200 }.fetch(capability, 200)
+              sponsor_claim_link: 201, sponsor_package_report: 200, sponsor_report: 200 }.fetch(capability, 200)
             expect(response.status).to eq(status), "#{capability}: #{response.body}"
             expect(event.reload.max_capacity).to eq(600) if capability == :edit
           else

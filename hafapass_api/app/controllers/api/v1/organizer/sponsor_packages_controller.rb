@@ -46,24 +46,21 @@ module Api
         end
 
         def report
-          report_lines = Sponsors::PackageReport.new(@package).call
-          can_view_recipients = @package.selling_events.all? { |e| allowed?(:view_attendees, e) }
-          report_lines = report_lines.map do |line|
-            if can_view_recipients
-              line.merge(recipients: recipients_for(line[:allocation_id]))
-            else
-              line
-            end
-          end
+          selling = @package.selling_events.to_a
+          selling.each { |e| return unless authorize_organization!(:manage_inventory, event: e) }
 
-          totals = build_totals(report_lines)
-          response.headers["Cache-Control"] = "no-store"
+          report_lines = Sponsors::PackageReport.new(@package).call
+          report_lines = enrich_report_lines(report_lines, selling.index_by(&:id))
+          totals = Sponsors::PackageReport.build_totals(report_lines)
+          all_can_view = report_lines.any? && report_lines.all? { |l| l[:can_view_recipients] }
+
+          response.headers["Cache-Control"] = "private, no-store"
           render json: {
             package: @package.as_json(only: %i[id sponsor_id name state claim_deadline_at event_id event_series_id closed_at]),
             sponsor: @package.sponsor.as_json(only: %i[id name]),
             lines: report_lines,
             totals: totals,
-            can_view_recipients: can_view_recipients
+            can_view_recipients: all_can_view
           }
         end
 
@@ -263,36 +260,17 @@ module Api
           data
         end
 
-        def recipients_for(allocation_id)
-          Ticket.joins(:order).where(inventory_allocation_id: allocation_id, parent_ticket_id: nil)
-            .where.not(status: :cancelled)
-            .where(orders: { source: Order::COMP_SOURCES })
-            .includes(:order).order(:id)
-            .map do |t|
-              source = t.order.sponsor_claim_id? ? "claim" : "named_comp"
-              { name: t.order.buyer_name, email: t.order.buyer_email, ticket_id: t.id, source: source }
-            end
-        end
+        def enrich_report_lines(report_lines, events_by_id)
+          all_alloc_ids = report_lines.map { |l| l[:allocation_id] }
+          recipients_by_alloc = Sponsors::PackageReport.batch_recipients(all_alloc_ids)
 
-        REPORT_SUM_FIELDS = %i[held assigned claimed gross_issued corrections returned net_issued unclaimed released face_value_cents].freeze
-
-        def build_totals(lines)
-          totals = REPORT_SUM_FIELDS.index_with { 0 }
-          lines.each do |line|
-            REPORT_SUM_FIELDS.each { |f| totals[f] += line[f].to_i }
+          report_lines.map do |line|
+            evt = events_by_id[line[:event_id]]
+            can_view = evt ? allowed?(:view_attendees, evt) : false
+            enriched = line.merge(can_view_recipients: can_view)
+            enriched[:recipients] = recipients_by_alloc.fetch(line[:allocation_id], []) if can_view
+            enriched
           end
-          all_nights = {}
-          lines.each do |line|
-            (line[:nights] || []).each do |night|
-              eid = night[:event_id]
-              entry = (all_nights[eid] ||= { event_id: eid, event_name: night[:event_name], scannable_count: 0, checked_in: 0, no_show: 0 })
-              entry[:scannable_count] += night[:scannable_count]
-              entry[:checked_in] += night[:checked_in]
-              entry[:no_show] += night[:no_show]
-            end
-          end
-          totals[:nights] = all_nights.values
-          totals
         end
 
         def allowed?(permission, event)

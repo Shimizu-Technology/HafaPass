@@ -546,7 +546,7 @@ describe('Sponsors workspace', () => {
       lines: [{
         allocation_id: 7, event_id: 12, event_name: 'Opening night', ticket_type_name: 'Admission',
         held: 10, assigned: 4, claimed: 2, gross_issued: 5, corrections: 1, returned: 0,
-        net_issued: 4, unclaimed: 3, released: 0, face_value_cents: 20000,
+        net_issued: 4, unclaimed: 3, released: 0, face_value_cents: 20000, can_view_recipients: true,
         nights: [
           { event_id: 12, event_name: 'Opening night', scannable_count: 4, checked_in: 3, no_show: 1 },
         ],
@@ -586,7 +586,7 @@ describe('Sponsors workspace', () => {
         public_claims_enabled: false,
       }
       apiClient.get.mockImplementation(async url => {
-        if (url.endsWith('/report')) return { data: { ...reportData, can_view_recipients: false } }
+        if (url.endsWith('/report')) return { data: { ...reportData, can_view_recipients: false, lines: [{ ...reportData.lines[0], can_view_recipients: false }] } }
         return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
       })
       mount()
@@ -594,13 +594,13 @@ describe('Sponsors workspace', () => {
       await waitFor(() => expect(screen.getByRole('heading', { name: 'Reconciliation report' })).toBeVisible())
     })
 
-    it('hides recipients when can_view_recipients is false', async () => {
+    it('hides recipients when line can_view_recipients is false', async () => {
       const user = userEvent.setup()
       detail = { ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [line] }
       const noRecipients = {
         ...reportData,
         can_view_recipients: false,
-        lines: [{ ...reportData.lines[0], recipients: undefined }],
+        lines: [{ ...reportData.lines[0], can_view_recipients: false, recipients: undefined }],
       }
       apiClient.get.mockImplementation(async url => {
         if (url.endsWith('/report')) return { data: noRecipients }
@@ -610,6 +610,43 @@ describe('Sponsors workspace', () => {
       await user.click(await screen.findByRole('button', { name: 'Reconciliation report' }))
       await waitFor(() => expect(screen.getByRole('heading', { name: 'Reconciliation report' })).toBeVisible())
       expect(screen.queryByText('Recipients')).not.toBeInTheDocument()
+    })
+
+    it('clears package A report when switching to package B', async () => {
+      const user = userEvent.setup()
+      const pkgBDetail = {
+        id: 9, name: 'Package B', sponsor_id: 3, event_id: 12, state: 'open',
+        claim_deadline_at: '2099-01-02T04:00:00Z', timezone: 'Pacific/Guam', eligible_holds: [],
+        linking_enabled: true, accepts_assignments: true, cutoff: false, lines: [line],
+      }
+      const pkgBReport = {
+        ...reportData,
+        package: { id: 9, name: 'Package B' },
+        lines: [{ ...reportData.lines[0], held: 99, face_value_cents: 0 }],
+        totals: { ...reportData.totals, held: 99, face_value_cents: 0 },
+      }
+      const dirWithTwo = { ...directory, packages: [
+        { id: 5, sponsor_id: 3, name: 'Two-night package' },
+        { id: 9, sponsor_id: 3, name: 'Package B' },
+      ] }
+
+      detail = { ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [line] }
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsor_packages/5/report') return { data: reportData }
+        if (url === '/organizer/sponsor_packages/9/report') return { data: pkgBReport }
+        if (url === '/organizer/sponsor_packages/9') return { data: pkgBDetail }
+        if (url === '/organizer/sponsor_packages/5') return { data: detail }
+        return { data: dirWithTwo }
+      })
+
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Reconciliation report' }))
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Reconciliation report' })).toBeVisible())
+      expect(screen.getAllByText('$200.00').length).toBeGreaterThanOrEqual(1)
+
+      await user.selectOptions(screen.getByLabelText('Sponsor package'), '9')
+      await waitFor(() => expect(screen.queryByRole('heading', { name: 'Reconciliation report' })).not.toBeInTheDocument())
+      expect(screen.queryByText('$200.00')).not.toBeInTheDocument()
     })
   })
 })

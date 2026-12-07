@@ -41,6 +41,43 @@ module Api
           render json: sponsor_json(sponsor)
         end
 
+        def report
+          sponsor = current_organization.sponsors.find(params[:id])
+          packages = current_organization.sponsor_packages.where(sponsor: sponsor)
+            .includes(lines: [:event, :ticket_type]).order(:name, :id)
+
+          all_lines = []
+          package_reports = packages.filter_map do |pkg|
+            selling = pkg.selling_events.to_a
+            next unless selling.all? { |e| allowed?(:manage_inventory, e) }
+
+            report_lines = Sponsors::PackageReport.new(pkg).call
+            alloc_ids = report_lines.map { |l| l[:allocation_id] }
+            recipients_by_alloc = Sponsors::PackageReport.batch_recipients(alloc_ids)
+            events_by_id = selling.index_by(&:id)
+
+            report_lines = report_lines.map do |line|
+              evt = events_by_id[line[:event_id]]
+              can_view = evt ? allowed?(:view_attendees, evt) : false
+              enriched = line.merge(can_view_recipients: can_view)
+              enriched[:recipients] = recipients_by_alloc.fetch(line[:allocation_id], []) if can_view
+              enriched
+            end
+            all_lines.concat(report_lines)
+
+            { package: pkg.as_json(only: %i[id name state claim_deadline_at event_id event_series_id]),
+              lines: report_lines }
+          end
+
+          totals = Sponsors::PackageReport.build_totals(all_lines)
+          response.headers["Cache-Control"] = "private, no-store"
+          render json: {
+            sponsor: sponsor.as_json(only: %i[id name]),
+            packages: package_reports,
+            totals: totals
+          }
+        end
+
         private
 
         def sponsor_attributes
@@ -49,6 +86,10 @@ module Api
 
         def sponsor_json(sponsor)
           sponsor.as_json(only: %i[id name contact_name contact_email contact_phone tier agreement_reference archived_at])
+        end
+
+        def allowed?(permission, event)
+          OrganizationAuthorization.allowed?(user: current_user, organization: current_organization, permission: permission, event: event)
         end
       end
     end
