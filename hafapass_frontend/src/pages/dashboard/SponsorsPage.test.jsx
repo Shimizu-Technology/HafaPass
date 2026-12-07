@@ -177,35 +177,83 @@ describe('Sponsors workspace', () => {
       expect(config).toMatchObject({
         url: `${path}/comps`, method: 'post', organizationId: '1',
         data: { recipients: [
-          { name: 'Ana Cruz', email: 'ana@example.test', lines: [{ allocation_id: 7, quantity: '2' }] },
-          { name: 'Ben Reyes', email: 'ben@example.test', lines: [{ allocation_id: 7, quantity: '1' }] },
+          { name: 'Ana Cruz', email: 'ana@example.test', lines: [{ allocation_id: 7, quantity: 2 }] },
+          { name: 'Ben Reyes', email: 'ben@example.test', lines: [{ allocation_id: 7, quantity: 1 }] },
         ] },
       })
       expect(config.headers['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/)
       expect(await screen.findByText(/Issued 3 comp tickets to Ana Cruz, Ben Reyes/)).toBeVisible()
     })
 
-    it('reuses the key after a lost response and starts a new one after a refusal', async () => {
-      const user = userEvent.setup()
-      openPackage({ comp_issuance_enabled: true })
-      apiClient.request
-        .mockRejectedValueOnce(new Error('Network Error'))
-        .mockRejectedValueOnce({ response: { status: 422, data: { error: 'There are not enough unassigned tickets in Opening night block.' } } })
-        .mockResolvedValueOnce({ data: { replayed: false, issued_order_count: 1, orders: [{ id: 1, recipient_name: 'Ana Cruz', ticket_count: 1 }] } })
+    const httpError = (status, data = {}) => ({ response: { status, data: { error: `Refused ${status}`, ...data } } })
+    const success = { data: { replayed: false, issued_order_count: 1, orders: [{ id: 1, recipient_name: 'Ana Cruz', ticket_count: 1 }] } }
+
+    async function submitAttempts(user, outcomes, between) {
+      outcomes.forEach(outcome => {
+        if (outcome === success) apiClient.request.mockResolvedValueOnce(outcome)
+        else apiClient.request.mockRejectedValueOnce(outcome)
+      })
       mount()
       await user.click(await screen.findByRole('button', { name: 'Issue named comps' }))
       await fillGuest(user, 1, 'Ana Cruz', 'ana@example.test', '1')
-      const submit = screen.getByRole('button', { name: 'Issue comps' })
-      await user.click(submit)
-      expect(await screen.findByRole('alert')).toHaveTextContent('Could not save your changes.')
-      await user.click(submit)
-      expect(await screen.findByText(/not enough unassigned tickets/)).toBeVisible()
-      await user.click(submit)
-      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(3))
+      for (const [index, outcome] of outcomes.entries()) {
+        await user.click(screen.getByRole('button', { name: 'Issue comps' }))
+        await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(index + 1))
+        // A success closes the form; every refusal leaves it open for a retry.
+        if (outcome === success) break
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Issue comps' })).toBeEnabled())
+        await between?.(index)
+      }
+      return apiClient.request.mock.calls.map(([config]) => config.headers['Idempotency-Key'])
+    }
 
-      const keys = apiClient.request.mock.calls.map(([config]) => config.headers['Idempotency-Key'])
-      expect(keys[1]).toBe(keys[0])
-      expect(keys[2]).not.toBe(keys[1])
+    it('keeps the key through uncertain outcomes so a retry replays instead of issuing twice', async () => {
+      const user = userEvent.setup()
+      openPackage({ comp_issuance_enabled: true })
+      const keys = await submitAttempts(user, [
+        new Error('Network Error'), httpError(502), httpError(504), httpError(503), httpError(408), httpError(429),
+        httpError(409, { recovery_required: true }), success,
+      ])
+
+      expect(new Set(keys).size).toBe(1)
+      expect(await screen.findByText('Issued 1 comp ticket to Ana Cruz. Each guest will get an email.')).toBeVisible()
+    })
+
+    it('starts a new key after a definitive refusal or a fenced 409', async () => {
+      const user = userEvent.setup()
+      openPackage({ comp_issuance_enabled: true })
+      const keys = await submitAttempts(user, [
+        httpError(422), httpError(400), httpError(403), httpError(404), httpError(409, { recovery_required: false }), success,
+      ])
+
+      expect(new Set(keys).size).toBe(6)
+    })
+
+    it('starts a new key when the guest rows change after an uncertain outcome', async () => {
+      const user = userEvent.setup()
+      openPackage({ comp_issuance_enabled: true })
+      const keys = await submitAttempts(user, [httpError(502), success], async index => {
+        if (index === 0) await user.type(screen.getByLabelText('Guest name'), ' Jr.')
+      })
+
+      expect(keys[1]).not.toBe(keys[0])
+      expect(apiClient.request.mock.calls[1][0].data.recipients[0].name).toBe('Ana Cruz Jr.')
+    })
+
+    it('needs at least one ticket and sends quantities as base-10 numbers', async () => {
+      const user = userEvent.setup()
+      openPackage({ comp_issuance_enabled: true })
+      apiClient.request.mockResolvedValueOnce(success)
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Issue named comps' }))
+      await fillGuest(user, 1, 'Ana Cruz', 'ana@example.test', '0')
+      expect(screen.getByRole('button', { name: 'Issue comps' })).toBeDisabled()
+      const tickets = screen.getByLabelText('Tickets')
+      await user.clear(tickets)
+      await user.type(tickets, '04')
+      await user.click(screen.getByRole('button', { name: 'Issue comps' }))
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(1))
+      expect(apiClient.request.mock.calls[0][0].data.recipients[0].lines).toEqual([{ allocation_id: 7, quantity: 4 }])
     })
   })
 })

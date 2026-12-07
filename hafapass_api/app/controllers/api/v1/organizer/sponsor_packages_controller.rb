@@ -15,8 +15,12 @@ module Api
           render json: { error: error.message }, status: :unprocessable_entity
         end
 
+        # recovery_required is false for a key the server has fenced or bound to
+        # another payload, so the client starts a new key. An in-progress or
+        # ownership conflict keeps the key for a retry.
         rescue_from CheckoutAttempt::Conflict do |error|
-          render json: { error: error.message }, status: :conflict
+          recovery_required = error.recovery_required && !error.is_a?(CheckoutAttempt::RequestMismatch)
+          render json: { error: error.message, recovery_required: recovery_required }, status: :conflict
         end
 
         rescue_from Sponsors::PackageManager::Forbidden do |error|

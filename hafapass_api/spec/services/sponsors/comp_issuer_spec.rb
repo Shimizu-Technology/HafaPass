@@ -2,6 +2,8 @@
 
 require "rails_helper"
 
+RSpec::Matchers.define_negated_matcher :not_have_enqueued_job, :have_enqueued_job
+
 RSpec.describe Sponsors::CompIssuer do
   include ActiveSupport::Testing::TimeHelpers
 
@@ -82,6 +84,53 @@ RSpec.describe Sponsors::CompIssuer do
 
       expect(order.order_items.sole.face_value_cents).to eq(5000)
       expect(order.tickets.sole.face_value_cents).to eq(5000)
+    end
+
+    it "refuses switched-off, paused and ended types like sales do" do
+      hold = hold_for
+      link_and_open!(hold)
+
+      { "switched off" => { visibility: "off" }, "paused" => { sales_paused_at: 1.minute.ago },
+        "ended" => { sales_end_at: 1.minute.ago } }.each do |label, attributes|
+        type.update_columns(visibility: "public", sales_paused_at: nil, sales_end_at: nil, **attributes)
+        expect { issue([recipient("Ana Cruz", "ana@example.test", [hold, 1])], key: "closed-#{label}") }
+          .to raise_error(Commerce::OrderCreator::CheckoutError, /not currently on sale/), label
+      end
+      expect(hold.reload.issued_quantity).to eq(0)
+    end
+
+    it "stamps the active tier chosen from the locked tier rows" do
+      create(:pricing_tier, ticket_type: type, name: "Early", price_cents: 2000, quantity_limit: 5, quantity_sold: 5, position: 0)
+      create(:pricing_tier, ticket_type: type, name: "Regular", price_cents: 3000, quantity_limit: 50, position: 1)
+      hold = hold_for
+      link_and_open!(hold)
+
+      order = issue([recipient("Ana Cruz", "ana@example.test", [hold, 1])]).orders.sole
+
+      expect(order.order_items.sole.face_value_cents).to eq(3000)
+      expect(PricingTier.pluck(:quantity_sold)).to contain_exactly(5, 0)
+    end
+
+    it "parses quantities and hold IDs in base 10" do
+      hold = hold_for(quantity: 20)
+      link_and_open!(hold)
+      lines = ->(quantity) { [{ allocation_id: "0#{hold.id}", quantity: quantity }] }
+
+      orders = issue([{ name: "Ana", email: "ana@example.test", lines: lines.call("010") },
+        { name: "Ben", email: "ben@example.test", lines: lines.call("08") }]).orders
+
+      expect(orders.map { |order| order.tickets.count }).to eq([10, 8])
+    end
+
+    it "does not invalidate the public event cache for a draw the hold already removed from sale" do
+      hold = hold_for(quantity: 1)
+      link_and_open!(hold)
+      # The hold's own issued-counter callback is the only bump; OrderCreator
+      # adds none for a comp draw.
+      expect(PublicEventCache).to receive(:bump_after_commit!).once.and_call_original
+
+      issue([recipient("Ana Cruz", "ana@example.test", [hold, 1])])
+      expect(hold.reload.issued_quantity).to eq(1)
     end
 
     it "creates one order per selling event for a recipient across a series package" do
@@ -177,6 +226,25 @@ RSpec.describe Sponsors::CompIssuer do
       expect(hold.reload.issued_quantity).to eq(1)
     end
 
+    it "replays only for an actor with the same inventory and attendee authority as issuance" do
+      hold = hold_for
+      link_and_open!(hold)
+      recipients = [recipient("Ana Cruz", "ana@example.test", [hold, 1])]
+      issue(recipients)
+      allow(OrganizationAuthorization).to receive(:allowed?).and_call_original
+
+      allow(OrganizationAuthorization).to receive(:allowed?)
+        .with(hash_including(user: actor, permission: :manage_inventory, event: event)).and_return(false)
+      expect { issue(recipients) }.to raise_error(Sponsors::PackageManager::Forbidden)
+
+      allow(OrganizationAuthorization).to receive(:allowed?)
+        .with(hash_including(user: actor, permission: :manage_inventory, event: event)).and_call_original
+      allow(OrganizationAuthorization).to receive(:allowed?)
+        .with(hash_including(user: actor, permission: :manage_attendees)).and_return(false)
+      expect { issue(recipients) }.to raise_error(Sponsors::PackageManager::Forbidden)
+      expect(Order.where(source: "sponsor_comp").count).to eq(1)
+    end
+
     it "fences a rejected key so a corrected request needs a new key" do
       hold = hold_for(quantity: 1)
       link_and_open!(hold)
@@ -266,6 +334,7 @@ RSpec.describe Sponsors::CompIssuer do
       expect do
         issue([recipient("Ana", "ana@example.test", [hold, 1]), recipient("Ben", "ben@example.test", [hold, 1])])
       end.to raise_error(Commerce::OrderCreator::CheckoutError, "Final recipient refused")
+        .and not_have_enqueued_job(MessageDeliveryJob)
       expect(Order.count).to eq(0)
       expect(Ticket.count).to eq(0)
       expect(MessageDelivery.count).to eq(0)
@@ -353,7 +422,26 @@ RSpec.describe Sponsors::CompIssuer do
       expect { Commerce::OrderCreator.call(**base, source: "sponsor_comp", sponsor_comp_context: stale, inventory_allocation_id: hold.id) }
         .to raise_error(ArgumentError)
       expect { Sponsors::CompContext.new(transaction: nil) }.to raise_error(NoMethodError)
+      expect(stale.events_by_id).to be_frozen
+      expect { stale.events_by_id[0] = event }.to raise_error(FrozenError)
       expect(Order.count).to eq(0)
+    end
+
+    it "refuses a comp context combined with fees, payment, referral or attribution input" do
+      hold = hold_for
+      link_and_open!(hold)
+      base = { event: event, line_items: [{ ticket_type_id: type.id, quantity: 1 }], buyer_email: "ana@example.test",
+        buyer_name: "Ana", payment_required: false, service_fee: false, complimentary: true, source: "sponsor_comp" }
+      SponsorPackage.transaction do
+        context = Sponsors::CompContext.build(package: package, events_by_id: { event.id => event },
+          ticket_types_by_id: { type.id => type }, allocations_by_type_id: { type.id => hold.reload },
+          tiers_by_type_id: {}, order_key_digest: "a" * 64, request_digest: "b" * 64)
+        [{ service_fee: true }, { payment_required: true }, { payment_required: nil }, { referral_code: "PARTNER" },
+          { attribution: { "distribution_code" => "LINK" } }].each do |override|
+          expect { Commerce::OrderCreator.new(**base, **override, sponsor_comp_context: context) }
+            .to raise_error(ArgumentError, /trusted complimentary package order/), override.inspect
+        end
+      end
     end
 
     it "keeps guest-list redemption, ordinary allocation comps and public checkout on their existing paths" do

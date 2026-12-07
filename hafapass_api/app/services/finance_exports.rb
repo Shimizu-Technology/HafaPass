@@ -29,8 +29,7 @@ module FinanceExports
   def channel(order)
     case order.source
     when "box_office" then "box_office"
-    when "guest_list" then "guest_list"
-    when "sponsor_comp" then "sponsor_comp"
+    when *Order::COMP_SOURCES then "guest_list"
     else "online"
     end
   end

@@ -108,12 +108,17 @@ module Sponsors
       orders
     end
 
-    # docs/LOCKING.md: tiers follow the package. A comp carries no tier, so
-    # its issue reads the active public price without consuming tier stock.
+    # docs/LOCKING.md: tiers follow the package. Every tier of the issued
+    # types is locked first and the active one is chosen from those locked
+    # rows, so no checkout can move a tier between the read and the stamp. A
+    # comp carries no tier, so it reads the public price without using stock.
     def lock_active_tiers!(ticket_types, at:)
-      active = ticket_types.to_h { |type| [type.id, type.active_pricing_tier(at: at)] }
-      locked = PricingTier.where(id: active.values.compact.map(&:id)).order(:id).lock("FOR SHARE").index_by(&:id)
-      active.transform_values { |tier| tier && locked.fetch(tier.id) }
+      locked = PricingTier.where(ticket_type_id: ticket_types.map(&:id)).order(:id).lock("FOR SHARE").to_a
+      by_type = locked.group_by(&:ticket_type_id)
+      ticket_types.to_h do |type|
+        tiers = by_type.fetch(type.id, []).sort_by { |tier| [tier.position, tier.id] }
+        [type.id, tiers.find { |tier| tier.active?(at: at) }]
+      end
     end
 
     def replay(entries, key_digest)
@@ -125,9 +130,14 @@ module Sponsors
           .map { |event_id| self.class.order_key_digest(key_digest, entry[:ordinal], event_id) }
       end
       orders = Order.where(checkout_key_digest: digests).includes(:event).order(:id).to_a
-      orders.map(&:event).uniq(&:id).each do |event|
+      # The same authority fresh issuance needs: inventory on the organization
+      # and both inventory and attendees on every issued event.
+      checks = [[:manage_inventory, nil]] + orders.map(&:event).uniq(&:id).flat_map do |event|
+        [[:manage_inventory, event], [:manage_attendees, event]]
+      end
+      checks.each do |permission, event|
         unless OrganizationAuthorization.allowed?(user: @actor, organization: @package.organization,
-            permission: :manage_attendees, event: event)
+            permission: permission, event: event)
           raise PackageManager::Forbidden, "You do not have permission to manage this sponsor package."
         end
       end
@@ -163,8 +173,8 @@ module Sponsors
       normalized = lines.map do |line|
         raise PackageManager::Invalid, "#{label} has an invalid ticket line." unless line.respond_to?(:key?)
 
-        allocation_id = Integer(param(line, :allocation_id).to_s, exception: false)
-        quantity = Integer(param(line, :quantity).to_s, exception: false)
+        allocation_id = Integer(param(line, :allocation_id).to_s, 10, exception: false)
+        quantity = Integer(param(line, :quantity).to_s, 10, exception: false)
         raise PackageManager::Invalid, "#{label} has an invalid hold." unless allocation_id&.positive?
         unless quantity&.between?(1, MAX_TICKETS_PER_LINE)
           raise PackageManager::Invalid, "Enter a whole number of tickets between 1 and #{MAX_TICKETS_PER_LINE}."

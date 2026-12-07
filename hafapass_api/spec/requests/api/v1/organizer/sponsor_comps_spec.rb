@@ -77,11 +77,47 @@ RSpec.describe "Organizer named sponsor comps (p1.17)", type: :request, webmock:
 
     comps([recipient("Ana Cruz", "ana@example.test")])
     expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("recovery_required" => false)
     expect(hold.reload.issued_quantity).to eq(3)
 
     get path, headers: headers
     expect(response.parsed_body).to include("comp_issuance_enabled" => true)
     expect(response.parsed_body.fetch("lines").sole).to include("issued_quantity" => 3, "remaining_quantity" => 1)
+  end
+
+  it "tells the client whether a 409 keeps or replaces its key" do
+    comps([recipient("Ana", "ana@example.test", 5)], key: "fenced")
+    expect(response).to have_http_status(:unprocessable_entity)
+    comps([recipient("Ana", "ana@example.test", 5)], key: "fenced")
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("recovery_required" => false)
+
+    allow(Sponsors::CompIssuer).to receive(:call)
+      .and_raise(CheckoutAttempt::InProgress, "Checkout is still in progress; retry the original checkout request")
+    comps([recipient("Ana", "ana@example.test")], key: "busy")
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("recovery_required" => true)
+  end
+
+  it "hides another organization's package and refuses roles without inventory and attendee authority" do
+    other = create(:event, :published)
+    foreign = other.organization.sponsor_packages.create!(sponsor: other.organization.sponsors.create!(name: "Outside"),
+      name: "Outside", event: other, claim_deadline_at: 1.day.from_now)
+    post "/api/v1/organizer/sponsor_packages/#{foreign.id}/comps", headers: headers.merge("Idempotency-Key" => "foreign"),
+      params: { recipients: [recipient("Ana", "ana@example.test")] }, as: :json
+    expect(response).to have_http_status(:not_found)
+
+    allow(ClerkIdentity).to receive(:verified_email_addresses).and_return([])
+    %w[marketer box_office scanner].each do |role|
+      member = create(:user)
+      create(:organization_membership, organization: organization, user: member, role: role)
+      create(:event_staff_assignment, event: event, user: member, role: role) unless role == "marketer"
+      comps([recipient("Ana", "ana@example.test")], key: "role-#{role}",
+        as: auth_headers(member).merge("X-Organization-Id" => organization.id.to_s))
+      expect(response).to have_http_status(:forbidden), role
+    end
+    expect(hold.reload.issued_quantity).to eq(0)
+    expect(CheckoutAttempt.count).to eq(0)
   end
 
   it "refuses unauthorized, closed and switched-off issuance" do
@@ -129,7 +165,7 @@ RSpec.describe "Organizer named sponsor comps (p1.17)", type: :request, webmock:
     expect(PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")).to include("21+ · photo ID required")
 
     get "/api/v1/orders/#{ben.id}", headers: guest_headers(ana)
-    expect(response).to have_http_status(:not_found).or have_http_status(:forbidden).or have_http_status(:unauthorized)
+    expect(response).to have_http_status(:not_found)
 
     delivery = MessageDelivery.find_by!(order: ana, template: "order_confirmation")
     html = EmailService.prepare_delivery_payload(delivery).fetch("html")
@@ -137,6 +173,60 @@ RSpec.describe "Organizer named sponsor comps (p1.17)", type: :request, webmock:
     expect(html).not_to include("Ben Reyes", "ben@example.test")
     expect(WaiverSigningLink.where(order: ana).pluck(:recipient_email)).to eq(["ana@example.test"])
     expect(WaiverSigningLink.where(order: ben).pluck(:recipient_email)).to eq(["ben@example.test"])
+  end
+
+  it "still issues an exempt comp while checkout age enforcement is on" do
+    ENV["HAFAPASS_ENFORCE_AGE_ACKNOWLEDGEMENT"] = "true"
+    expect(AgeRestrictions::Resolver.enforcement_enabled?).to be(true)
+
+    comps([recipient("Ana Cruz", "ana@example.test")])
+
+    expect(response).to have_http_status(:created)
+    order = Order.find_by!(source: "sponsor_comp")
+    expect(order).to have_attributes(age_acknowledgement_status: "exempt", age_acknowledged_at: nil)
+    expect(order.age_acknowledgement_scope).to contain_exactly(include("admission_event_id" => event.id, "min_age" => 21))
+  end
+
+  it "discloses each restricted night of a multi-night pass comp across order, tickets, PDF and email" do
+    pass_event = create(:event, :published, organizer_profile: profile, organization: organization, title: "Weekend",
+      age_restriction: :all_ages, timezone: "Pacific/Guam")
+    night_one = create(:event, :published, organizer_profile: profile, organization: organization, title: "Night 1: Family",
+      age_restriction: :all_ages, starts_at: 3.days.from_now, ends_at: 3.days.from_now + 3.hours)
+    night_two = create(:event, :published, organizer_profile: profile, organization: organization, title: "Night 2: Lounge",
+      age_restriction: :twenty_one_plus, starts_at: 4.days.from_now, ends_at: 4.days.from_now + 3.hours)
+    pass = create(:ticket_type, event: pass_event, name: "Weekend Pass", price_cents: 9000, is_pass: true, quantity_available: 10)
+    TicketTypeIncludedEvent.create!(ticket_type: pass, included_event: night_one, position: 0)
+    TicketTypeIncludedEvent.create!(ticket_type: pass, included_event: night_two, position: 1)
+    pass_hold = pass.inventory_allocations.build
+    InventoryAllocationManager.new(pass_hold).save!(name: "Pass block", purpose: "sponsor", quantity: 2)
+    pass_package = organization.sponsor_packages.create!(name: "Weekend", sponsor: sponsor, event: pass_event,
+      claim_deadline_at: 2.days.from_now)
+    Sponsors::PackageManager.new(pass_package, actor: user).link!(pass_hold)
+    Sponsors::PackageManager.new(pass_package.reload, actor: user).open!
+
+    post "/api/v1/organizer/sponsor_packages/#{pass_package.id}/comps", headers: headers.merge("Idempotency-Key" => "pass"),
+      params: { recipients: [{ name: "Ana Cruz", email: "ana@example.test", lines: [{ allocation_id: pass_hold.id, quantity: 1 }] }] },
+      as: :json
+    expect(response).to have_http_status(:created)
+    order = Order.find_by!(source: "sponsor_comp", event: pass_event)
+    expect(order).to have_attributes(age_acknowledgement_status: "exempt")
+    expect(order.age_acknowledgement_scope).to contain_exactly(include("admission_event_id" => night_two.id, "min_age" => 21))
+
+    get "/api/v1/orders/#{order.id}", headers: guest_headers(order)
+    expect(response).to have_http_status(:ok)
+    parent = response.parsed_body.fetch("tickets").sole
+    children = parent.fetch("child_tickets")
+    restricted = children.find { |child| child.dig("event", "id") == night_two.id }
+    family = children.find { |child| child.dig("event", "id") == night_one.id }
+    expect(restricted["age_disclosure"]).to include("min_age" => 21, "badge" => "21+ · photo ID required")
+    expect(family["age_disclosure"]).to be_nil
+
+    child_ticket = order.tickets.find_by!(event: night_two)
+    pdf = PDF::Reader.new(StringIO.new(TicketPdfGenerator.new(child_ticket).generate)).pages.map(&:text).join("\n")
+    expect(pdf).to include("21+ · photo ID required")
+    html = EmailService.prepare_delivery_payload(MessageDelivery.find_by!(order: order, template: "order_confirmation")).fetch("html")
+    expect(html).to include("Weekend Pass — Night 2: Lounge (21+ · photo ID required)")
+    expect(html).not_to include("Night 1: Family (21+")
   end
 
   describe "p1.03 encrypted delivery and p1.04 purge" do

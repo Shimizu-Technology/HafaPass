@@ -17,10 +17,10 @@ module Sponsors
       order_key_digest:, request_digest:)
       @transaction = transaction
       @package = package
-      @events_by_id = events_by_id
-      @ticket_types_by_id = ticket_types_by_id
-      @allocations_by_type_id = allocations_by_type_id
-      @tiers_by_type_id = tiers_by_type_id
+      @events_by_id = events_by_id.dup.freeze
+      @ticket_types_by_id = ticket_types_by_id.dup.freeze
+      @allocations_by_type_id = allocations_by_type_id.dup.freeze
+      @tiers_by_type_id = tiers_by_type_id.dup.freeze
       @order_key_digest = order_key_digest
       @request_digest = request_digest
       freeze

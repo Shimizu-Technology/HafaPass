@@ -9,6 +9,8 @@ const PAGE = '/dashboard/sponsors'
 const SPONSORS = '/organizer/sponsors'
 const PACKAGES = '/organizer/sponsor_packages'
 const MAX_COMP_RECIPIENTS = 50
+// Definitive refusals: the server issued nothing and this key is spent.
+const FINAL_REFUSAL_STATUSES = [400, 403, 404, 422]
 const STOCK_FIELDS = [
   ['Held', 'quantity'], ['Assigned', 'guest_quantity'], ['Unassigned', 'remaining_quantity'],
   ['Issued', 'issued_quantity'], ['Returned', 'returned_quantity'], ['Net issued', 'net_issued_quantity'],
@@ -118,23 +120,36 @@ function blankRecipient() {
   return { name: '', email: '', quantity: '1' }
 }
 
+function ticketCount(value) {
+  return Number.parseInt(value, 10) || 0
+}
+
+// Any outcome that might have committed (no response, timeout, rate limit,
+// 5xx or a 409 still in progress) keeps the key so a retry replays it.
+function keyIsSpent(error) {
+  const status = error.response?.status
+  if (FINAL_REFUSAL_STATUSES.includes(status)) return true
+  return status === 409 && error.response.data?.recovery_required === false
+}
+
 function CompIssuer({ line, packageData, busy, mutate, onDone }) {
   const [rows, setRowsState] = useState([blankRecipient()])
-  // One key per payload: a lost response retries with it and the server replays
-  // the committed issue. Editing the rows or any final answer starts a new key.
+  // One key per payload: an uncertain outcome retries with it and the server
+  // replays the committed issue. Editing the rows or a definitive refusal
+  // starts a new key.
   const requestKey = useRef(null)
   const setRows = next => {
     requestKey.current = null
     setRowsState(next)
   }
   const update = (index, field, value) => setRows(rows.map((row, current) => current === index ? { ...row, [field]: value } : row))
-  const total = rows.reduce((sum, row) => sum + (Number.parseInt(row.quantity, 10) || 0), 0)
+  const total = rows.reduce((sum, row) => sum + ticketCount(row.quantity), 0)
 
   return <form className="space-y-3 rounded-lg bg-neutral-50 p-3" onSubmit={event => {
     event.preventDefault()
     requestKey.current ||= crypto.randomUUID()
     const recipients = rows.map(row => ({
-      name: row.name, email: row.email, lines: [{ allocation_id: line.id, quantity: row.quantity }],
+      name: row.name, email: row.email, lines: [{ allocation_id: line.id, quantity: ticketCount(row.quantity) }],
     }))
     mutate('post', `${PACKAGES}/${packageData.id}/comps`, { recipients }, response => {
       requestKey.current = null
@@ -143,7 +158,7 @@ function CompIssuer({ line, packageData, busy, mutate, onDone }) {
     }, {
       headers: { 'Idempotency-Key': requestKey.current },
       onError: error => {
-        if (error.response && error.response.status !== 409) requestKey.current = null
+        if (keyIsSpent(error)) requestKey.current = null
       },
     })
   }}>
@@ -162,10 +177,18 @@ function CompIssuer({ line, packageData, busy, mutate, onDone }) {
     <div className="flex flex-wrap items-center gap-2">
       {rows.length < MAX_COMP_RECIPIENTS && <button type="button" className="btn-secondary" disabled={busy}
         onClick={() => setRows([...rows, blankRecipient()])}>Add another guest</button>}
-      <button type="submit" className="btn-primary" disabled={busy || total > line.remaining_quantity}>Issue comps</button>
+      <button type="submit" className="btn-primary" disabled={busy || total <= 0 || total > line.remaining_quantity}>Issue comps</button>
       <span className="text-sm text-neutral-600">{total} of {line.remaining_quantity} unassigned tickets</span>
     </div>
   </form>
+}
+
+function IssuedComps({ orders }) {
+  const tickets = orders.reduce((sum, order) => sum + order.ticket_count, 0)
+  return <p role="status" className="text-sm text-neutral-800">
+    Issued {tickets} comp {tickets === 1 ? 'ticket' : 'tickets'} to {orders.map(order => order.recipient_name).join(', ')}.
+    {' '}Each guest will get an email.
+  </p>
 }
 
 function StockLine({ line, packageData, busy, mutate }) {
@@ -227,10 +250,7 @@ function StockLine({ line, packageData, busy, mutate }) {
       {editing === 'comps' && <CompIssuer line={line} packageData={packageData} busy={busy} mutate={mutate}
         onDone={data => { setIssued(data); setEditing(null) }} />}
     </>}
-    {issued && <p role="status" className="text-sm text-neutral-800">
-      Issued {issued.orders.reduce((sum, order) => sum + order.ticket_count, 0)} comp tickets to{' '}
-      {issued.orders.map(order => order.recipient_name).join(', ')}. Each guest will get an email.
-    </p>}
+    {issued && <IssuedComps orders={issued.orders} />}
   </section>
 }
 
