@@ -151,8 +151,16 @@ class MessageDeliveryJob < ApplicationJob
         next if terminal?(delivery)
 
         effective_unknown = previously_unknown.nil? ? delivery.unconfirmed_provider_result? : (previously_unknown == true)
-        delivery.update!(status: :cancelled, last_error: CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR,
-          provider_outcome_unknown: effective_unknown, send_lease_token: nil, send_lease_expires_at: nil)
+        now = Time.current
+        attrs = {
+          status: :cancelled,
+          last_error: CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR,
+          provider_outcome_unknown: effective_unknown,
+          send_lease_token: nil,
+          send_lease_expires_at: nil
+        }
+        attrs[:replay_requested_at] = nil unless effective_unknown
+        delivery.update_with_finalization!(attrs, now: now)
       end
       delivery.communication_campaign&.with_lock do
         campaign = delivery.communication_campaign
@@ -187,6 +195,7 @@ class MessageDeliveryJob < ApplicationJob
     end
     delivery = MessageDelivery.find(delivery_id)
     @current_delivery = delivery
+    delivery.dispatch_current_job_ids = { current_active_job_id: job_id, current_provider_job_id: provider_job_id }
     delivery.dispatch_provider_io_started = false
     # Pace before taking any domain lock or starting the bounded send lease.
     paced_transport = false
@@ -225,6 +234,12 @@ class MessageDeliveryJob < ApplicationJob
       if delivery.content_replay_blocked?
         block_delivery!(delivery, status: :cancelled,
           reason: "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}",
+          previously_unknown: previously_unknown, clear_lease: false)
+        next :done
+      end
+      if delivery.content_finalized?
+        block_delivery!(delivery, status: :cancelled,
+          reason: "Delivery content is already finalized and cannot be replayed",
           previously_unknown: previously_unknown, clear_lease: false)
         next :done
       end
@@ -540,9 +555,16 @@ class MessageDeliveryJob < ApplicationJob
       unless delivery.send_lease_token == lease_token
         raise UnknownProviderResult, "Provider request lease changed; reconcile acceptance before replay"
       end
-      delivery.update!(status: :sent, provider_id: id, sent_at: Time.current,
-        failed_at: nil, last_error: nil, provider_outcome_unknown: false,
-        send_lease_token: nil, send_lease_expires_at: nil)
+      now = Time.current
+      delivery.update_with_finalization!(
+        {
+          status: :sent, provider_id: id, sent_at: now,
+          failed_at: nil, last_error: nil, provider_outcome_unknown: false,
+          send_lease_token: nil, send_lease_expires_at: nil,
+          replay_requested_at: nil
+        },
+        now: now
+      )
       mark_reminder_sent!(delivery)
     end
     MessageProviderEventProcessor.reconcile_for!(delivery)
@@ -569,13 +591,18 @@ class MessageDeliveryJob < ApplicationJob
         no_provider_io = lease_claimed && delivery.send_lease_token == lease_token && delivery.dispatch_provider_io_started == false
         unknown = false if !previously_unknown && (known_rejection?(error) || no_provider_io)
         invalid_recipient = MessageAddressFailure.synchronous?(error)
-        delivery.update!(status: invalid_recipient ? :suppressed : :failed,
-          failed_at: invalid_recipient ? nil : Time.current,
-          suppressed_at: invalid_recipient ? Time.current : delivery.suppressed_at,
+        now = Time.current
+        attrs = {
+          status: invalid_recipient ? :suppressed : :failed,
+          failed_at: invalid_recipient ? nil : now,
+          suppressed_at: invalid_recipient ? now : delivery.suppressed_at,
           provider_outcome_unknown: unknown, last_error: "#{error.class}: #{error.message}".first(1000),
           metadata: invalid_recipient ? delivery.metadata.merge("provider_address_invalid" => true) : delivery.metadata,
           reconciled_at: nil,
-          send_lease_token: nil, send_lease_expires_at: nil)
+          send_lease_token: nil, send_lease_expires_at: nil
+        }
+        attrs[:replay_requested_at] = nil if invalid_recipient && !unknown
+        delivery.update_with_finalization!(attrs, now: now)
       end
     end if delivery
     WaitlistDelivery.reconcile_failure!(delivery) if delivery
@@ -588,6 +615,7 @@ class MessageDeliveryJob < ApplicationJob
       delivery.dispatch_previously_unknown = nil
       delivery.dispatch_expected_attempts = nil
       delivery.dispatch_provider_io_started = nil
+      delivery.dispatch_current_job_ids = nil
     end
   end
 
@@ -833,14 +861,16 @@ class MessageDeliveryJob < ApplicationJob
   end
 
   def block_delivery!(delivery, status:, reason:, previously_unknown:, clear_lease:)
+    now = Time.current
     attrs = { status: status, last_error: reason }
-    attrs[:suppressed_at] = Time.current if status == :suppressed
+    attrs[:suppressed_at] = now if status == :suppressed
     if clear_lease
       attrs.merge!(provider_outcome_unknown: previously_unknown == true, send_lease_token: nil, send_lease_expires_at: nil)
     elsif previously_unknown
       attrs[:provider_outcome_unknown] = true
     end
-    delivery.update!(attrs)
+    attrs[:replay_requested_at] = nil unless previously_unknown == true
+    delivery.update_with_finalization!(attrs, now: now)
   end
 
   def evaluate_dispatch_gate(delivery)
@@ -1002,13 +1032,15 @@ class MessageDeliveryJob < ApplicationJob
   end
 
   def release_closed_waitlist_offer!(delivery, reason:, clear_lease: false, previously_unknown: nil)
-    attrs = { status: :cancelled, last_error: reason, reconciled_at: Time.current }
+    now = Time.current
+    attrs = { status: :cancelled, last_error: reason, reconciled_at: now }
     if clear_lease
       attrs.merge!(provider_outcome_unknown: previously_unknown == true, send_lease_token: nil, send_lease_expires_at: nil)
     elsif previously_unknown
       attrs[:provider_outcome_unknown] = true
     end
-    delivery.update!(attrs)
+    attrs[:replay_requested_at] = nil unless previously_unknown == true
+    delivery.update_with_finalization!(attrs, now: now)
 
     offer = WaitlistOffer.find_by(id: delivery.metadata["waitlist_offer_id"])
     return unless offer&.offered? && offer.order_id.nil?

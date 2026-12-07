@@ -32,9 +32,10 @@ class RuntimeRecoveryJob < ApplicationJob
         .where(superseded_at: nil)
         .where.not(template: "guest_privacy_challenge")
         .not_content_replay_blocked
+        .not_content_finalized
+        .where(content_purged_at: nil)
         .where("attempts < 5 AND (send_lease_expires_at IS NULL OR send_lease_expires_at <= ?)", now)
-        .where("NOT ((provider_outcome_unknown OR (provider = 'resend' AND provider_attempted_at IS NULL AND attempts > 0)) " \
-          "AND COALESCE(provider_attempted_at, created_at) <= ?)", now - MessageDelivery::PROVIDER_REPLAY_WINDOW)
+        .without_expired_provider_replay(now)
         .where(no_pending_job_sql("MessageDeliveryJob", "jsonb_build_array(message_deliveries.id)"))
     end
 
@@ -358,12 +359,7 @@ class RuntimeRecoveryJob < ApplicationJob
       .where("message_deliveries.provider_id IS NULL OR message_deliveries.provider_id = ''")
       .where(content_replay_blocked_at: nil, content_replay_block_reason: nil)
       .where("message_deliveries.attempts < 5")
-      .where(
-        "NOT ((message_deliveries.provider_outcome_unknown OR " \
-        "(message_deliveries.provider = 'resend' AND message_deliveries.provider_attempted_at IS NULL AND message_deliveries.attempts > 0)) " \
-        "AND COALESCE(message_deliveries.provider_attempted_at, message_deliveries.created_at) <= ?)",
-        now - MessageDelivery::PROVIDER_REPLAY_WINDOW
-      )
+      .without_expired_provider_replay(now)
 
     scope = active_lease.or(eligible_base.where(status: :queued))
     failed_deliveries = pending_failed_confirmation_deliveries_scope(eligible_base, now: now)
@@ -578,7 +574,8 @@ class RuntimeRecoveryJob < ApplicationJob
       batches += 1
       batch.each do |delivery|
         cursor = delivery.id
-        next if delivery.content_replay_blocked? || delivery.provider_replay_expired? || delivery.superseded?
+        next if delivery.content_replay_blocked? || delivery.content_finalized? || delivery.content_purged? ||
+          delivery.provider_replay_expired? || delivery.superseded?
 
         if RosterImports::MailReleaser.delivery_ineligibility_reason(delivery).present?
           cancel_ineligible_roster_delivery!(delivery)
@@ -604,11 +601,15 @@ class RuntimeRecoveryJob < ApplicationJob
       current_reason = RosterImports::MailReleaser.delivery_ineligibility_reason(delivery)
       next unless current_reason.present?
 
-      delivery.update!(
-        status: :cancelled,
-        last_error: current_reason,
-        send_lease_token: nil,
-        send_lease_expires_at: nil
+      now = Time.current
+      delivery.update_with_finalization!(
+        {
+          status: :cancelled,
+          last_error: current_reason,
+          send_lease_token: nil,
+          send_lease_expires_at: nil
+        },
+        now: now
       )
     end
   end

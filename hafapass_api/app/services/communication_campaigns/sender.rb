@@ -68,6 +68,7 @@ module CommunicationCampaigns
             campaign.message_deliveries.find_each do |delivery|
               authorization_cancelled = delivery.cancelled? && delivery.last_error == CommunicationCampaign::DELIVERY_AUTHORIZATION_ERROR
               next if delivery.provider_id.present? || %w[sent delivered bounced complained suppressed].include?(delivery.status)
+              next if delivery.content_replay_blocked? || delivery.content_finalized? || delivery.content_purged?
               next if delivery.cancelled? && !authorization_cancelled
 
               attributes = { requested_by: sender }
