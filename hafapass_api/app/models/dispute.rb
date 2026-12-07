@@ -11,6 +11,9 @@ class Dispute < ApplicationRecord
     excluding_isolated_payments.joins(:order).where("orders.fulfilled_by_payment_id IS NULL OR disputes.payment_id IS NULL " \
       "OR disputes.payment_id = orders.fulfilled_by_payment_id")
   }
+  # Disputes on the payment that owns the sale (or on no payment), the rule
+  # Refund.owned_by_sale and the database's sale-effect guard share.
+  scope :owned_by_sale, -> { where("disputes.payment_id IS NULL OR hafapass_sale_owner_payment(disputes.payment_id)") }
   scope :excluding_repayment_fenced, -> { where("disputes.payment_id IS NULL OR NOT hafapass_fenced_payment(disputes.payment_id)") }
 
   enum :status, { open: 0, won: 1, lost: 2 }
