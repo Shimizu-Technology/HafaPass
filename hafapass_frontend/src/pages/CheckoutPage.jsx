@@ -479,6 +479,16 @@ function CheckoutContent({ buyerId }) {
   const reselectPath = waitlistOfferToken
     ? `${eventPath}${eventPath.includes('?') ? '&' : '?'}waitlist_offer=${encodeURIComponent(waitlistOfferToken)}`
     : eventPath
+  // Read at conflict time by the event-sync callbacks, which must stay stable.
+  const conflictRouteRef = useRef(null)
+  conflictRouteRef.current = {
+    search: location.search,
+    state: location.state,
+    carriedCode,
+    waitlistOfferToken,
+    getLatestRefValidation,
+    getActiveRefHandoff,
+  }
   const seededEventId = useRef(initialEvent?.id ?? null)
   const eventSyncRef = useRef({
     appliedSeq: 0,
@@ -663,6 +673,12 @@ function CheckoutContent({ buyerId }) {
       return { status: 'malformed' }
     }
     const freshEvent = classified.data
+    // Every API event read confirms partner identity before any conflict
+    // decision, so a reassigned slug (new event id) or new aliases are known
+    // to the partner target and the identity gate even when the read redirects.
+    const confirmedFresh = freshEvent.slug === slug || freshEvent.redirected_from === slug
+      ? updateConfirmedPartnerEvent(freshEvent)
+      : null
     const idConflict = seededEventId.current != null && freshEvent.id != null
       && String(freshEvent.id) !== String(seededEventId.current)
     const activeCatalogSelections = catalogSelectionsRef.current
@@ -675,7 +691,42 @@ function CheckoutContent({ buyerId }) {
         recordEventRequestFailure(requestToken)
         return { status: 'needs_reselection' }
       }
-      navigate(reselectPath, eventPathNavOptionsRef.current)
+      let conflictPath = reselectPath
+      let conflictOptions = eventPathNavOptionsRef.current
+      if (confirmedFresh) {
+        // Resolve the partner carry against the event the API just confirmed,
+        // not the identity this render still holds.
+        const target = {
+          slug: confirmedFresh.slug || slug,
+          eventId: confirmedFresh.eventId,
+          previousSlugs: confirmedFresh.previousSlugs ?? null,
+          redirectedFrom: confirmedFresh.redirectedFrom ?? null,
+        }
+        const route = conflictRouteRef.current
+        const partnerNav = resolvePartnerNavigation(
+          route.search,
+          target,
+          route.getLatestRefValidation(),
+          { eventId: confirmedFresh.eventId, carried: route.state?.partnerRefCarry, handoff: route.state?.partnerRefHandoff },
+        )
+        const partnerHandoff = !partnerNav.carry && !partnerNav.dropInvalidRef && partnerNav.ref
+          ? route.getActiveRefHandoff(target, partnerNav.ref)
+          : null
+        const confirmedEventPath = `/events/${slug}${checkoutCarrySearch({ code: route.carriedCode, ref: partnerNav.ref })}`
+        conflictPath = route.waitlistOfferToken
+          ? `${confirmedEventPath}${confirmedEventPath.includes('?') ? '&' : '?'}waitlist_offer=${encodeURIComponent(route.waitlistOfferToken)}`
+          : confirmedEventPath
+        const conflictState = {
+          ...(route.state?.browseFrom ? { browseFrom: route.state.browseFrom } : {}),
+          ...(partnerNav.carry
+            ? { partnerRefCarry: partnerNav.carry }
+            : partnerHandoff
+              ? { partnerRefHandoff: partnerHandoff }
+              : {}),
+        }
+        conflictOptions = Object.keys(conflictState).length > 0 ? { replace: true, state: conflictState } : { replace: true }
+      }
+      navigate(conflictPath, conflictOptions)
       return { status: 'conflict' }
     }
 
@@ -705,7 +756,7 @@ function CheckoutContent({ buyerId }) {
       setAgeRefreshNotice(translation.current('ageDisclosure.newlyRequiredRefreshNotice'))
     }
     return { status: 'ok', event: nextEvent, entries: nextEntries, scopeKey: nextScopeKey }
-  }, [slug, lineItems, hasInitialCatalogSelection, navigate, reselectPath, contextCurrent, applyEventAndPricing, recordEventRequestFailure])
+  }, [slug, lineItems, hasInitialCatalogSelection, navigate, reselectPath, contextCurrent, applyEventAndPricing, recordEventRequestFailure, updateConfirmedPartnerEvent])
 
   const startPricingRefresh = useCallback(() => {
     if (eventSyncRef.current.inFlight || stepRef.current !== 'info' || getCheckoutAttempt(slug) || getActiveCheckout(slug)) return false
@@ -954,7 +1005,7 @@ function CheckoutContent({ buyerId }) {
       return
     }
     if (confirmedEventIdMismatch) {
-      navigate(eventPath, eventPathNavOptionsRef.current)
+      navigate(reselectPath, eventPathNavOptionsRef.current)
       return
     }
     if (event && !selectionMatchesEvent(event, lineItems, slug, catalogSelections) && !(lineItems.length === 0 && hasInitialCatalogSelection)) {
@@ -1029,6 +1080,9 @@ function CheckoutContent({ buyerId }) {
   // partner attribution on direct checkout with staged route selection state.
   useEffect(() => {
     if (!location.pathname.startsWith('/checkout/')) return undefined
+    // Without a loaded event there is nothing to attribute yet. Wait for the
+    // event read to confirm identity instead of settling on an unconfirmed one.
+    if (!event && !orderData && !getActiveCheckout(slug) && !getCheckoutAttempt(slug) && !confirmedPartnerEventRef.current) return undefined
     if (confirmedPartnerEventRef.current || !event || orderData || getActiveCheckout(slug) || getCheckoutAttempt(slug)) {
       setIdentitySettledForSlug(slug)
       return undefined
@@ -1046,7 +1100,7 @@ function CheckoutContent({ buyerId }) {
     let active = true
     const context = captureContext()
     const current = () => active && contextCurrent(context)
-    const promise = apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
+    const lookupIdentity = () => apiClient.get(`/events/${slug}`, { params: eventRequestParams(liveMoneyProof, carriedCode) })
       .then(res => {
         const data = res?.data
         if (!data || data.id == null || (data.slug !== slug && data.redirected_from !== slug)) return null
@@ -1057,6 +1111,12 @@ function CheckoutContent({ buyerId }) {
         }
         return confirmed
       })
+    // A seeded-cart recheck already in flight reads the same event and confirms
+    // identity when it applies; reuse it and only look up again if it did not.
+    const syncPending = eventSyncRef.current.inFlight
+    const promise = (syncPending
+      ? syncPending.promise.catch(() => null).then(() => confirmedPartnerEventRef.current || lookupIdentity())
+      : lookupIdentity())
       .catch(() => null)
       .finally(() => {
         if (pendingIdentityRef.current?.promise === promise) pendingIdentityRef.current = null

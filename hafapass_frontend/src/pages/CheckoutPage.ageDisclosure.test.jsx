@@ -10,6 +10,7 @@ import en from '../locales/en.json'
 import { configureEnabledLanguages, setActiveLanguage } from '../utils/locale'
 import CheckoutPage from './CheckoutPage'
 import CheckoutWaitingRoomPage from './CheckoutWaitingRoomPage'
+import { resetMemoryAttribution } from '../utils/marketplaceAttribution'
 import apiClient from '../api/client'
 import { getCheckoutAttempt } from '../utils/orderAccess'
 
@@ -167,6 +168,7 @@ describe('CheckoutPage age disclosure (p1.05)', () => {
     vi.clearAllMocks()
     window.sessionStorage.clear()
     window.localStorage.clear()
+    resetMemoryAttribution()
     apiClient.get.mockImplementation((url) => {
       if (url === '/config') return Promise.resolve({ data: configResponse })
       return Promise.resolve({ data: buildMixedPassEvent() })
