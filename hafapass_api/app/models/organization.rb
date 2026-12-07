@@ -7,6 +7,8 @@ class Organization < ApplicationRecord
   has_many :organization_memberships, dependent: :restrict_with_error
   has_many :members, through: :organization_memberships, source: :user
   has_many :events, dependent: :restrict_with_error
+  has_many :sponsors, dependent: :restrict_with_error
+  has_many :sponsor_packages, dependent: :restrict_with_error
   has_many :event_series, dependent: :restrict_with_error
   has_many :event_staff_assignments, dependent: :restrict_with_error
   has_many :event_scanner_invite_links, dependent: :restrict_with_error

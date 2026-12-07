@@ -16,6 +16,7 @@ class EventSeries < ApplicationRecord
     observe: %w[name slug description revenue_share_label primary_share_label]
 
   belongs_to :organization
+  has_many :sponsor_packages, dependent: :restrict_with_error
   has_many :event_series_memberships, -> { order(:position, :id) }, dependent: :destroy
   has_many :events, through: :event_series_memberships
 

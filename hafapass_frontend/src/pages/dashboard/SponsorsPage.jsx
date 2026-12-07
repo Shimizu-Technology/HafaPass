@@ -1,0 +1,347 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import apiClient from '../../api/client'
+import { BackLink, PageHeader, WorkspacePage } from '../../components/WorkspacePage'
+import { useOrganizerIdentity, useOrganizerPageVisit, useOrganizerRequests } from '../../hooks/useOrganizerContext'
+import { DEFAULT_EVENT_TIME_ZONE, formatEventDateTime, toEventLocalInput } from '../../utils/eventTime'
+
+const PAGE = '/dashboard/sponsors'
+const SPONSORS = '/organizer/sponsors'
+const PACKAGES = '/organizer/sponsor_packages'
+const STOCK_FIELDS = [
+  ['Held', 'quantity'], ['Assigned', 'guest_quantity'], ['Unassigned', 'remaining_quantity'],
+  ['Issued', 'issued_quantity'], ['Returned', 'returned_quantity'], ['Net issued', 'net_issued_quantity'],
+  ['Released', 'released_quantity'],
+]
+
+function values(event) {
+  event.preventDefault()
+  return Object.fromEntries(new FormData(event.currentTarget))
+}
+
+function Field({ label, children }) {
+  return <label className="block min-w-0 text-sm font-medium text-neutral-800">
+    <span className="mb-1 block">{label}</span>
+    {children}
+  </label>
+}
+
+function StockCounts({ lines }) {
+  return <dl className="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-4 lg:grid-cols-7">
+    {STOCK_FIELDS.map(([label, key]) => <div key={key}>
+      <dt className="text-xs text-neutral-600">{label}</dt>
+      <dd className="font-semibold tabular-nums">{lines.reduce((sum, line) => sum + line[key], 0)}</dd>
+    </div>)}
+  </dl>
+}
+
+function SponsorForm({ sponsor, busy, mutate, onDone }) {
+  const fields = [
+    ['name', 'Sponsor name', 160], ['contact_name', 'Contact name', 160],
+    ['contact_email', 'Contact email', 255], ['contact_phone', 'Contact phone', 40],
+    ['tier', 'Tier', 80], ['agreement_reference', 'Agreement reference', 160],
+  ]
+  return <form className="card space-y-4 p-4 sm:p-5" onSubmit={event => {
+    const data = values(event)
+    mutate(sponsor ? 'patch' : 'post', sponsor ? `${SPONSORS}/${sponsor.id}` : SPONSORS, data, response => onDone(response.data))
+  }}>
+    <h2 className="font-semibold">{sponsor ? 'Edit sponsor' : 'Add sponsor'}</h2>
+    <div className="grid gap-3 sm:grid-cols-2">
+      {fields.map(([name, label, maxLength]) => <Field key={name} label={label}>
+        <input className="input" name={name} defaultValue={sponsor?.[name] ?? ''} maxLength={maxLength}
+          type={name === 'contact_email' ? 'email' : name === 'contact_phone' ? 'tel' : 'text'} required={name === 'name'} />
+      </Field>)}
+    </div>
+    <button type="submit" className="btn-primary" disabled={busy}>Save sponsor</button>
+  </form>
+}
+
+function PackageForm({ data, busy, mutate, onDone }) {
+  const [scope, setScope] = useState('')
+  const [kind, id] = scope.split('/')
+  const zone = data.events.find(event => kind === 'event_id' && String(event.id) === id)?.timezone || DEFAULT_EVENT_TIME_ZONE
+
+  return <form className="card space-y-4 p-4 sm:p-5" onSubmit={event => {
+    const { sponsor_id, name, claim_deadline_at, per_claim_cap } = values(event)
+    mutate('post', PACKAGES, { sponsor_id, name, claim_deadline_at, per_claim_cap, [kind]: id }, response => onDone(response.data.id))
+  }}>
+    <h2 className="font-semibold">Create package</h2>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <Field label="Sponsor">
+        <select className="input" name="sponsor_id" required defaultValue="">
+          <option value="" disabled>Select a sponsor</option>
+          {data.sponsors.filter(sponsor => !sponsor.archived_at).map(sponsor =>
+            <option key={sponsor.id} value={sponsor.id}>{sponsor.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Package name"><input name="name" className="input" maxLength={160} required /></Field>
+      <Field label="Selling scope">
+        <select className="input" value={scope} onChange={event => setScope(event.target.value)} required>
+          <option value="" disabled>Select an event or series</option>
+          <optgroup label="Standalone event">
+            {data.events.map(event => <option key={event.id} value={`event_id/${event.id}`}>{event.name}</option>)}
+          </optgroup>
+          <optgroup label="Series">
+            {data.series.map(series => <option key={series.id} value={`event_series_id/${series.id}`}>{series.name}</option>)}
+          </optgroup>
+        </select>
+      </Field>
+      <Field label={`Deadline (${zone})`}><input type="datetime-local" name="claim_deadline_at" className="input" required /></Field>
+      <Field label="Per-claim limit (optional)"><input type="number" name="per_claim_cap" className="input" min="1" /></Field>
+    </div>
+    <button type="submit" className="btn-primary" disabled={busy}>Save package</button>
+  </form>
+}
+
+function AssignmentEditor({ entry, available, busy, onSave, onCancel }) {
+  return <form className="space-y-3 rounded-lg bg-neutral-50 p-3" onSubmit={event => onSave(values(event))}>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <Field label="Guest name"><input name="guest_name" className="input" defaultValue={entry?.guest_name} required /></Field>
+      <Field label="Guest email (optional)"><input type="email" name="guest_email" className="input" defaultValue={entry?.guest_email ?? ''} /></Field>
+      <Field label="Guest phone (optional)"><input type="tel" name="guest_phone" className="input" defaultValue={entry?.guest_phone ?? ''} /></Field>
+      <Field label="Tickets">
+        <input type="number" name="quantity" className="input" min="1" max={Math.min(10, (entry?.quantity ?? 0) + available)}
+          defaultValue={entry?.quantity ?? 1} required />
+      </Field>
+    </div>
+    <Field label="Notes (optional)"><input name="notes" className="input" defaultValue={entry?.notes ?? ''} /></Field>
+    <div className="flex flex-wrap items-center gap-2">
+      <button className="btn-primary" type="submit" disabled={busy}>{entry ? 'Save assignment' : 'Assign tickets'}</button>
+      {onCancel && <button className="btn-secondary text-red-700" type="button" disabled={busy}
+        onClick={onCancel}>Cancel assignment</button>}
+    </div>
+  </form>
+}
+
+function StockLine({ line, packageData, busy, mutate }) {
+  const [editing, setEditing] = useState(null)
+  const path = `${PACKAGES}/${packageData.id}/lines/${line.id}`
+  const available = packageData.accepts_assignments ? line.remaining_quantity : 0
+  const allowUnlink = !(packageData.state === 'open' && packageData.lines.length === 1) &&
+    !(packageData.cutoff && line.quantity > line.issued_quantity + line.released_quantity)
+
+  return <section className="card space-y-4 break-words p-4 sm:p-5">
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <div className="min-w-0">
+        <h3 className="font-semibold">{line.name}</h3>
+        <p className="text-sm text-neutral-600">{line.event_name} · {line.ticket_type_name}</p>
+      </div>
+      {allowUnlink && <button className="btn-secondary" type="button" disabled={busy}
+        onClick={() => mutate('delete', path)}>Unlink hold</button>}
+    </div>
+    <StockCounts lines={[line]} />
+    {line.remaining_quantity > 0 && <form className="flex flex-wrap items-end gap-2"
+      onSubmit={event => mutate('post', `${path}/release`, values(event))}>
+      <Field label="Unassigned tickets to release">
+        <input className="input w-28" name="quantity" type="number" min="1" max={line.remaining_quantity}
+          key={line.remaining_quantity} defaultValue={line.remaining_quantity} required />
+      </Field>
+      <button className="btn-secondary" type="submit" disabled={busy}>Release to sale</button>
+    </form>}
+    {!!line.assignments?.length && <div className="space-y-2 border-t border-neutral-200 pt-3">
+      <h4 className="text-sm font-semibold">Guest assignments</h4>
+      <ul className="space-y-2">
+        {line.assignments.map(entry => <li key={entry.id} className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="min-w-0 text-sm">{entry.guest_name} · {entry.quantity} {entry.quantity === 1 ? 'ticket' : 'tickets'}
+              {entry.redeemed ? ' · Redeemed' : ''}</p>
+            {line.can_manage_assignments && !entry.redeemed && <button type="button" className="btn-secondary"
+              disabled={busy} aria-expanded={editing === entry.id}
+              onClick={() => setEditing(editing === entry.id ? null : entry.id)}>Edit assignment</button>}
+          </div>
+          {editing === entry.id && !entry.redeemed && <AssignmentEditor entry={entry} available={available} busy={busy}
+            onSave={data => mutate('patch', `${path}/assignments/${entry.id}`, data, () => setEditing(null))}
+            onCancel={() => mutate('delete', `${path}/assignments/${entry.id}`, undefined, () => setEditing(null))} />}
+        </li>)}
+      </ul>
+      {line.can_manage_assignments && line.guest_quantity > 0 && <Link
+        className="inline-flex min-h-11 items-center font-medium text-brand-700 underline"
+        to={`/dashboard/events/${line.event_id}/guest-list`}>Redeem from event guest list</Link>}
+    </div>}
+    {line.can_manage_assignments && available > 0 && <>
+      <button className="btn-secondary" type="button" disabled={busy} aria-expanded={editing === 'new'}
+        onClick={() => setEditing(editing === 'new' ? null : 'new')}>Add guest assignment</button>
+      {editing === 'new' && <AssignmentEditor available={available} busy={busy}
+        onSave={data => mutate('post', `${path}/assignments`, data, () => setEditing(null))} />}
+    </>}
+  </section>
+}
+
+function PackageDetails({ item, dashboard, busy, mutate }) {
+  const path = `${PACKAGES}/${item.id}`
+  const sponsor = dashboard.sponsors.find(sponsor => sponsor.id === item.sponsor_id)
+  const scope = (item.event_id ? dashboard.events : dashboard.series)
+    .find(scope => scope.id === (item.event_id ?? item.event_series_id))
+  const openingDisabled = !item.lines.length || (item.state === 'closed' && !item.lines.some(line => line.quantity > line.issued_quantity + line.released_quantity))
+    || Date.parse(item.claim_deadline_at) <= Date.now()
+
+  return <div className="space-y-4">
+    <section className="card space-y-4 p-4 sm:p-5">
+      <div>
+        <h2 className="break-words text-lg font-semibold">{item.name}</h2>
+        <p className="break-words text-sm text-neutral-600">{sponsor?.name} · {scope?.name} · <span className="capitalize">{item.cutoff && item.state === 'open' ? 'Deadline passed' : item.state}</span></p>
+        <p className="mt-1 text-sm">Deadline {formatEventDateTime(item.claim_deadline_at, item.timezone)}</p>
+      </div>
+      <StockCounts lines={item.lines} />
+      {item.cutoff && <p className="text-sm text-neutral-700">Named guests can still redeem. Reducing or cancelling an assignment releases those tickets to sale.</p>}
+      <div className="flex flex-wrap items-end gap-3">
+        {item.state === 'open' ? <button className="btn-secondary" type="button" disabled={busy}
+          onClick={() => mutate('post', `${path}/close`)}>Close package</button> :
+          <button className="btn-primary" type="button" disabled={busy || openingDisabled}
+            onClick={() => mutate('post', `${path}/open`)}>{item.state === 'closed' ? 'Reopen package' : 'Open package'}</button>}
+        <form className="flex flex-wrap items-end gap-2" onSubmit={event => mutate('patch', `${path}/deadline`, values(event))}>
+          <Field label={`New deadline (${item.timezone})`}>
+            <input type="datetime-local" className="input" name="claim_deadline_at"
+              min={toEventLocalInput(item.claim_deadline_at, item.timezone)} required />
+          </Field>
+          <button className="btn-secondary" type="submit" disabled={busy}>Extend deadline</button>
+        </form>
+      </div>
+      {item.linking_enabled && item.eligible_holds.length > 0 && <form className="flex flex-wrap items-end gap-2"
+        onSubmit={event => mutate('post', `${path}/lines`, values(event))}>
+        <Field label="Sponsor hold">
+          <select className="input" name="allocation_id" required defaultValue="">
+            <option value="" disabled>Select an eligible hold</option>
+            {item.eligible_holds.map(hold => <option key={hold.id} value={hold.id}>
+              {hold.name} · {hold.event_name} · {hold.ticket_type_name}
+            </option>)}
+          </select>
+        </Field>
+        <button className="btn-secondary" type="submit" disabled={busy}>Link hold</button>
+      </form>}
+      {item.linking_enabled && !item.eligible_holds.length && !item.lines.length &&
+        <p className="text-sm text-neutral-600">Create a sponsor hold under the selling event’s ticket types, then link it here.</p>}
+      {!item.cutoff && !item.linking_enabled && <p className="text-sm text-neutral-600">New sponsor hold linking is currently unavailable.</p>}
+    </section>
+    {item.lines.map(line => <StockLine key={line.id} line={line} packageData={item} busy={busy} mutate={mutate} />)}
+  </div>
+}
+
+function SponsorsSession({ identity }) {
+  const { beginRequest } = useOrganizerRequests(identity, PAGE)
+  const [search, setSearch] = useSearchParams()
+  const packageId = search.get('package')
+  const [dashboard, setDashboard] = useState(null)
+  const [detail, setDetail] = useState(null)
+  const [editor, setEditor] = useState(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [revision, setRevision] = useState(0)
+  const pending = useRef(false)
+
+  useEffect(() => {
+    const request = beginRequest()
+    if (!request) return
+    apiClient.get(SPONSORS, request.config)
+      .then(response => { if (request.current()) setDashboard(response.data) })
+      .catch(error => {
+        if (request.current()) setError(error.response?.data?.error || 'Could not load sponsors.')
+      }).finally(request.release)
+    return () => request.controller.abort()
+  }, [beginRequest, revision])
+
+  useEffect(() => {
+    if (!packageId) return
+    const request = beginRequest()
+    if (!request) return
+    apiClient.get(`${PACKAGES}/${encodeURIComponent(packageId)}`, request.config)
+      .then(response => { if (request.current()) setDetail(response.data) })
+      .catch(error => {
+        if (request.current()) setError(error.response?.data?.error || 'Could not load this package.')
+      }).finally(request.release)
+    return () => request.controller.abort()
+  }, [beginRequest, packageId, revision])
+
+  const selectPackage = id => {
+    setError('')
+    setEditor(null)
+    setSearch(id ? { package: id } : {})
+  }
+
+  const mutate = useCallback(async (method, url, data, onDone) => {
+    if (pending.current) return
+    const request = beginRequest()
+    if (!request) return
+    pending.current = true
+    setBusy(true)
+    setError('')
+    try {
+      const response = await apiClient.request({ ...request.config, method, url, data })
+      if (request.current()) {
+        onDone?.(response)
+        setRevision(value => value + 1)
+      }
+    } catch (error) {
+      if (request.current()) setError(error.response?.data?.error || 'Could not save your changes.')
+    } finally {
+      if (request.current()) setBusy(false)
+      pending.current = false
+      request.release()
+    }
+  }, [beginRequest])
+
+  const current = String(detail?.id) === packageId ? detail : null
+  const selectedSponsor = editor?.sponsor
+  const linkingEnabled = dashboard?.linking_enabled === true
+
+  return <WorkspacePage width="wide">
+    <PageHeader title="Sponsors" back={<BackLink />} />
+    {error && <div role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-900">
+      {error}{!dashboard && <button className="ml-2 underline" type="button"
+        onClick={() => { setError(''); setRevision(value => value + 1) }}>Retry</button>}
+    </div>}
+    {!dashboard && !error && <p role="status">Loading sponsors…</p>}
+    {dashboard && <div className="space-y-4">
+      {!linkingEnabled && (
+        <section className="card p-4 sm:p-5" aria-label="Sponsor packages unavailable">
+          <h2 className="font-semibold text-neutral-900">Sponsor packages are currently unavailable</h2>
+          <p className="mt-1 text-sm text-neutral-600">
+            {dashboard.packages.length > 0
+              ? 'Creating new sponsors, creating new packages, and linking new sponsor holds are currently unavailable. Existing packages remain available to manage below.'
+              : 'New sponsor packages and hold linking are not enabled right now.'}
+          </p>
+        </section>
+      )}
+      {linkingEnabled && (
+        <div className="flex flex-wrap gap-2">
+          <button className="btn-secondary" type="button" disabled={busy}
+            onClick={() => setEditor(editor?.type === 'sponsor' ? null : { type: 'sponsor' })}>Add sponsor</button>
+          <button className="btn-secondary" type="button" disabled={busy || !dashboard.sponsors.some(sponsor => !sponsor.archived_at)}
+            onClick={() => setEditor(editor?.type === 'package' ? null : { type: 'package' })}>Create package</button>
+        </div>
+      )}
+      {!!dashboard.sponsors.length && <details className="card p-4">
+        <summary className="cursor-pointer text-sm font-semibold">Sponsor directory</summary>
+        <ul className="mt-2 divide-y divide-neutral-200">
+          {dashboard.sponsors.map(sponsor => <li key={sponsor.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+            <span className="min-w-0 break-words">{sponsor.name}</span>
+            {linkingEnabled && <button className="btn-secondary" type="button" disabled={busy}
+              onClick={() => setEditor({ type: 'sponsor', sponsor })}>Edit sponsor</button>}
+          </li>)}
+        </ul>
+      </details>}
+      {linkingEnabled && editor?.type === 'sponsor' && <SponsorForm key={selectedSponsor?.id ?? 'new'} sponsor={selectedSponsor}
+        busy={busy} mutate={mutate} onDone={() => setEditor(null)} />}
+      {linkingEnabled && editor?.type === 'package' && <PackageForm data={dashboard} busy={busy} mutate={mutate} onDone={selectPackage} />}
+      {(linkingEnabled || dashboard.packages.length > 0) && (
+        <Field label="Sponsor package">
+          <select className="input max-w-xl" value={packageId ?? ''} disabled={busy}
+            onChange={event => selectPackage(event.target.value)}>
+            <option value="">{dashboard.packages.length ? 'Select a package' : 'No sponsor packages yet'}</option>
+            {dashboard.packages.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </Field>
+      )}
+      {packageId && !current && !error && <p role="status">Loading package…</p>}
+      {current && <PackageDetails key={current.id} item={current} dashboard={dashboard} busy={busy} mutate={mutate} />}
+    </div>}
+  </WorkspacePage>
+}
+
+export default function SponsorsPage() {
+  const identity = useOrganizerIdentity()
+  const visit = useOrganizerPageVisit(PAGE)
+  if (!visit.active) return null
+  if (!identity.ready) return <p role="status" className="p-6">Preparing your account…</p>
+  return <SponsorsSession key={`${identity.accountKey}:${identity.organizationId}:${visit.generation}`} identity={identity} />
+}

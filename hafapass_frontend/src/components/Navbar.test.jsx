@@ -432,4 +432,23 @@ describe('account-bound navbar with the real API authentication interceptor', ()
       expect(within(primary).queryByRole('link', { name: 'Series' })).not.toBeInTheDocument()
     }
   })
+
+  it.each([
+    { label: 'manager with linking on', org: { id: 7, role: 'manager', sponsor_package_linking_enabled: true, permissions: { view_events: true, manage_inventory: true } }, visible: true },
+    { label: 'manager with linking off', org: { id: 7, role: 'manager', sponsor_package_linking_enabled: false, permissions: { view_events: true, manage_inventory: true } }, visible: false },
+    { label: 'manager with linking omitted', org: { id: 7, role: 'manager', permissions: { view_events: true, manage_inventory: true } }, visible: false },
+    { label: 'box_office with linking on', org: { id: 7, role: 'box_office', sponsor_package_linking_enabled: true, permissions: { view_events: true, manage_attendees: true, box_office: true } }, visible: false },
+  ])('gates the Sponsors nav link for $label', async ({ org, visible }) => {
+    window.localStorage.setItem('hafapass_organization_id', '7')
+    serve([org], 'attendee')
+    render(view(true, '/dashboard'))
+    await waitFor(() => expect(organizationCalls()).toHaveLength(1))
+    await waitFor(() => expect(workspace.getAccountRole().role).toBe('attendee'))
+    const primary = screen.getByRole('navigation', { name: 'Primary navigation' })
+    if (visible) {
+      expect(within(primary).getByRole('link', { name: 'Sponsors' })).toHaveAttribute('href', '/dashboard/sponsors')
+    } else {
+      expect(within(primary).queryByRole('link', { name: 'Sponsors' })).not.toBeInTheDocument()
+    }
+  })
 })

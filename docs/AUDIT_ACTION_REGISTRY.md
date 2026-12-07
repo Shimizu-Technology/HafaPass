@@ -261,11 +261,11 @@ entries are described above and defined in the registry's audience variants.
 | `live_pilot_run.paused` | yes | platform | A | yes | yes | — | — | Paused a live pilot run. |
 | `live_pilot_run.resumed` | yes | platform | A | yes | yes | — | — | Resumed a live pilot run. |
 | `live_pilot_run.started` | yes | platform | A | yes | yes | — | — | Started a live pilot run. |
-| `inventory_allocation.created` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity` | `event_title` | Created an inventory hold. |
-| `inventory_allocation.deleted` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity` | `event_title` | Deleted an inventory hold. |
-| `inventory_allocation.issued` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity` | `event_title` | Issued tickets from an inventory hold. |
-| `inventory_allocation.released` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity` | `event_title` | Released tickets from an inventory hold. |
-| `inventory_allocation.updated` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity` | `event_title` | Updated an inventory hold. |
+| `inventory_allocation.created` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity`, `sponsor_package_id` | `event_title` | Created an inventory hold. |
+| `inventory_allocation.deleted` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity`, `sponsor_package_id` | `event_title` | Deleted an inventory hold. |
+| `inventory_allocation.issued` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity`, `sponsor_package_id` | `event_title` | Issued tickets from an inventory hold. |
+| `inventory_allocation.released` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity`, `sponsor_package_id` | `event_title` | Released tickets from an inventory hold. |
+| `inventory_allocation.updated` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity`, `sponsor_package_id` | `event_title` | Updated an inventory hold. |
 | `message_delivery.replayed` | yes | messaging | A | no | no | — | — | Replayed a message delivery. |
 | `message_provider_event.external_confirmed` | yes | messaging | A | no | no | — | — | Confirmed an external email receipt using reviewed evidence. |
 | `message_provider_event.external_source_confirmed` | yes | messaging | A | no | no | — | — | Confirmed an external email receipt from signed application provenance. |
@@ -458,6 +458,15 @@ entries are described above and defined in the registry's audience variants.
 | `site_settings.payment_mode_changed` | yes | platform | A | no | no | — | — | Changed the platform payment mode. |
 | `site_settings.retention_purge_changed` | yes | platform | A | no | no | — | — | Changed platform retention purge settings. |
 | `site_settings.updated` | yes | platform | A | no | no | — | — | Updated platform settings. |
+| `sponsor.created` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | `event_title` | Created a sponsor. |
+| `sponsor.deleted` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | `event_title` | Deleted a sponsor. |
+| `sponsor.updated` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | `event_title` | Updated a sponsor. |
+| `sponsor_package.created` | yes | tickets | O/M | yes | no | `sponsor_id`, `organization_id`, `event_id`, `event_series_id`, `state`, `claim_deadline_at`, `per_claim_cap`, `closed_at` | `event_title` | Created a sponsor package. |
+| `sponsor_package.deleted` | yes | tickets | O/M | yes | no | `sponsor_id`, `organization_id`, `event_id`, `event_series_id`, `state`, `claim_deadline_at`, `per_claim_cap`, `closed_at` | `event_title` | Deleted a sponsor package. |
+| `sponsor_package.updated` | yes | tickets | O/M | yes | no | `sponsor_id`, `organization_id`, `event_id`, `event_series_id`, `state`, `claim_deadline_at`, `per_claim_cap`, `closed_at` | `event_title` | Updated a sponsor package. |
+| `sponsor_package_line.created` | yes | tickets | O/M | yes | yes | `sponsor_package_id`, `event_id`, `ticket_type_id`, `inventory_allocation_id`, `per_type_cap` | `event_title` | Linked a sponsor hold. |
+| `sponsor_package_line.deleted` | yes | tickets | O/M | yes | yes | `sponsor_package_id`, `event_id`, `ticket_type_id`, `inventory_allocation_id`, `per_type_cap` | `event_title` | Unlinked a sponsor hold. |
+| `sponsor_package_line.updated` | yes | tickets | O/M | yes | yes | `sponsor_package_id`, `event_id`, `ticket_type_id`, `inventory_allocation_id`, `per_type_cap` | `event_title` | Updated a sponsor hold link. |
 | `support.lookup` | yes | platform | A | no | no | — | — | Looked up a support subject. |
 | `support.note_created` | yes | platform | A | yes | no | — | — | Added an internal support note. |
 | `tax_information.b_notice_generated` | yes | tax | A | yes | no | — | — | Generated a tax B notice. |

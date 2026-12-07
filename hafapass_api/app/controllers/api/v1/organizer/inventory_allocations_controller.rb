@@ -46,6 +46,9 @@ module Api
         end
 
         def issue_comp
+          if @allocation.sponsor_package_id
+            raise InventoryAllocationManager::Invalid, InventoryAllocation::LINKED_WRITE_ERROR
+          end
           if @allocation.roster_reserved? || @allocation.ticket_type.roster_reserved?
             return render json: { error: "Reserved participant roster holds cannot issue generic comps." }, status: :unprocessable_entity
           end

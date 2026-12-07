@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import apiClient from '../api/client'
@@ -39,7 +40,9 @@ export default function InventoryHolds({ event, ticketTypes, beginRequest, onRef
               {t('inventoryHolds.releaseScheduled', { date: formatEventDateTime(hold.auto_release_at, event.timezone) })}
             </p>}
             <div className="mt-3 flex flex-wrap gap-2">
-              {['edit', 'release', 'issue', ...(hold.deletable ? ['delete'] : [])].map(action => (
+              {hold.sponsor_package_id && <Link className="btn-secondary text-sm"
+                to={`/dashboard/sponsors?package=${hold.sponsor_package_id}`}>Manage sponsor hold</Link>}
+              {!hold.sponsor_package_id && ['edit', 'release', 'issue', ...(hold.deletable ? ['delete'] : [])].map(action => (
                 <button key={action} type="button" className="btn-secondary min-h-11"
                   disabled={(action === 'release' && (hold.manually_releasable_quantity ?? hold.remaining_quantity) <= 0)
                     || (action === 'issue' && hold.remaining_quantity <= 0)}

@@ -477,6 +477,26 @@ describe('guest ticket wording', () => {
     expect(screen.getByRole('heading', { name: 'Tickets created' })).toBeVisible()
     expect(screen.queryByText(/\bredeemed\b/)).not.toBeInTheDocument()
   })
+
+  it('lets box-office staff with manage_attendees redeem a sponsor-linked guest without exposing generic removal', async () => {
+    activeTool = tools[0]
+    apiClient.get.mockImplementation((path, config) => {
+      if (path.endsWith('/guest_list')) {
+        return Promise.resolve({ data: { guest_list: [{ ...activeTool.row('actor-a'), sponsor_package_id: 5 }] } })
+      }
+      if (/^\/organizer\/events\/\d+$/.test(path)) {
+        return Promise.resolve({ data: { ...event(11), permissions: { manage_attendees: true } } })
+      }
+      return load(path, config)
+    })
+    mount(activeTool)
+    await screen.findByText('actor-a private guest')
+    expect(screen.queryByRole('button', { name: 'Remove guest actor-a private guest' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Create tickets' }))
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Create tickets' }))
+    await screen.findByText('Tickets created. Check these tickets in separately when the guest arrives.')
+    expect(apiClient.post).toHaveBeenCalledWith('/organizer/events/11/guest_list/5/redeem', {}, expect.objectContaining({ organizationId: '1' }))
+  })
 })
 
 describe('promo code dollar amounts', () => {

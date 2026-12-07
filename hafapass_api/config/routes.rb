@@ -178,6 +178,20 @@ Rails.application.routes.draw do
         end
         resources :connected_accounts, only: [:index, :create, :update]
         resources :venue_layouts, only: [:index, :show, :create, :update]
+        resources :sponsors, only: %i[index create update]
+        resources :sponsor_packages, only: %i[show create] do
+          member do
+            post :open
+            post :close
+            patch :deadline, action: :extend
+            post :lines, action: :link
+            delete "lines/:allocation_id", action: :unlink
+            post "lines/:allocation_id/release", action: :release
+            post "lines/:allocation_id/assignments", action: :assign
+            patch "lines/:allocation_id/assignments/:entry_id", action: :update_assignment
+            delete "lines/:allocation_id/assignments/:entry_id", action: :cancel_assignment
+          end
+        end
         resources :event_series, only: [:index, :show, :create, :update, :destroy] do
           member do
             get :report
