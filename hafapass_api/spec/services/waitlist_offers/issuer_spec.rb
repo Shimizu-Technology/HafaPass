@@ -61,6 +61,29 @@ RSpec.describe WaitlistOffers::Issuer do
     expect(entry.reload).to be_offered
   end
 
+  it "reserves only available ticket types while a pass night is withheld" do
+    event = create(:event, :published)
+    certify_organization!(event)
+    night = create(:event, :draft, organizer_profile: event.organizer_profile, age_restriction: :eighteen_plus)
+    pass = create(:ticket_type, event: event, is_pass: true)
+    TicketTypeIncludedEvent.create!(ticket_type: pass, included_event: night, position: 0)
+    single = create(:ticket_type, event: event)
+    pass_entry = create(:waitlist_entry, event: event, ticket_type: pass)
+    unscoped_entry = create(:waitlist_entry, event: event, ticket_type: nil)
+
+    allow(EmailService).to receive(:send_waitlist_offer_async)
+    expect { described_class.call(entry: pass_entry) }
+      .to raise_error(described_class::OfferError, Commerce::PublicPassAvailability::MESSAGE)
+    expect(pass_entry.reload).to be_waiting
+    expect(pass_entry.waitlist_offers).to be_empty
+    expect(EmailService).not_to have_received(:send_waitlist_offer_async)
+
+    expect(described_class.call(entry: unscoped_entry).ticket_type).to eq(single)
+    night.update!(status: :published)
+    expect(described_class.call(entry: pass_entry).ticket_type).to eq(pass)
+    expect(EmailService).to have_received(:send_waitlist_offer_async).twice
+  end
+
   it "does not issue an offer when available ticket types are only scheduled to open later" do
     event = create(:event, :published, starts_at: 5.days.from_now, ends_at: 5.days.from_now + 4.hours)
     certify_organization!(event)

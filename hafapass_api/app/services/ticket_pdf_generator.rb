@@ -21,6 +21,11 @@ class TicketPdfGenerator
     @locale = AppLocale.enabled_i18n_locale(ticket.order&.locale)
     @labels = resolved_labels
     @seller_line = resolved_seller_line
+    @age_lines = AgeRestrictions::Presenter.plain_lines_for_ticket(
+      AgeRestrictions::Presenter.for_ticket(ticket, locale: @locale),
+      locale: @locale,
+      pdf: true
+    )
   end
 
   def generate
@@ -29,7 +34,7 @@ class TicketPdfGenerator
       # font can draw raises instead of printing missing-glyph boxes.
       public_location = VenueDirections.public_location(@event)
       @unsupported = PdfFonts.configure(pdf, texts: [@event.title, @event.venue_name, @event.venue_address, public_location&.getting_there_notes,
-        @ticket_type.name, @ticket.seat_label, @seller_line, *@labels.values], locale: @ticket.order&.locale, strict: false)
+        @ticket_type.name, @ticket.seat_label, @seller_line, *@age_lines, *@labels.values], locale: @ticket.order&.locale, strict: false)
       # Reserve the header in the page margin so flowing text cannot overlap
       # repeated branding or rehearsal labels on continuation pages.
       pdf.repeat(:all, dynamic: true) do
@@ -122,6 +127,12 @@ class TicketPdfGenerator
     pdf.font "TicketSans", style: :bold, size: 11
     pdf.text safe_text(@ticket_type.name)
     pdf.text safe_text(@ticket.seat_label) if @ticket.seat_label.present?
+    if @age_lines.any?
+      pdf.move_down 4
+      pdf.fill_color BRAND_CORAL
+      pdf.font "TicketSans", style: :bold, size: 10
+      @age_lines.each { |line| pdf.text safe_text(line) }
+    end
 
     pdf.move_down 4
     pdf.fill_color MUTED_TEXT

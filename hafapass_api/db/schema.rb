@@ -1536,6 +1536,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.string "superseded_reason", limit: 64
     t.datetime "content_finalized_at"
     t.datetime "content_purged_at"
+    t.bigint "sponsor_package_id"
     t.index "lower((recipient)::text)", name: "index_message_deliveries_lower_recipient"
     t.index ["audience_mailing_id"], name: "index_message_deliveries_on_audience_mailing_id"
     t.index ["communication_campaign_id"], name: "index_message_deliveries_on_communication_campaign_id"
@@ -1554,6 +1555,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.index ["requested_by_id"], name: "index_message_deliveries_on_requested_by_id"
     t.index ["retention_anonymized_at"], name: "index_message_deliveries_on_retention_anonymized_at"
     t.index ["roster_participant_ticket_id"], name: "index_message_deliveries_on_roster_participant_ticket_id", where: "(roster_participant_ticket_id IS NOT NULL)"
+    t.index ["sponsor_package_id"], name: "index_message_deliveries_on_sponsor_package_id", where: "(sponsor_package_id IS NOT NULL)"
     t.index ["status", "updated_at"], name: "index_message_deliveries_on_status_and_updated_at"
     t.index ["supersedes_message_delivery_id"], name: "index_message_deliveries_on_supersedes_unique", unique: true, where: "(supersedes_message_delivery_id IS NOT NULL)"
     t.index ["ticket_id"], name: "index_message_deliveries_on_ticket_id"
@@ -1563,7 +1565,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.check_constraint "content_purged_at IS NULL OR content_replay_blocked_at IS NOT NULL AND content_replay_block_reason IS NOT NULL AND outbound_payload = '{}'::jsonb AND encrypted_outbound_payload IS NULL AND outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NULL", name: "message_deliveries_content_purge_clears_content"
     t.check_constraint "content_replay_blocked_at IS NULL AND content_replay_block_reason IS NULL OR content_replay_blocked_at IS NOT NULL AND content_replay_block_reason IS NOT NULL AND (content_replay_block_reason::text = ANY (ARRAY['privacy_redacted'::text, 'content_purged'::text]))", name: "message_deliveries_content_replay_block_consistency"
     t.check_constraint "delivery_lane::text = ANY (ARRAY['standard'::character varying::text, 'bulk_transactional'::character varying::text])", name: "message_deliveries_delivery_lane_valid"
-    t.check_constraint "order_id IS NOT NULL OR ticket_id IS NOT NULL OR event_id IS NOT NULL OR organization_membership_id IS NOT NULL OR platform_invitation_id IS NOT NULL OR privacy_request_id IS NOT NULL OR audience_mailing_id IS NOT NULL OR platform_subscriber_id IS NOT NULL", name: "message_deliveries_subject_present_email_base"
+    t.check_constraint "order_id IS NOT NULL OR ticket_id IS NOT NULL OR event_id IS NOT NULL OR organization_membership_id IS NOT NULL OR platform_invitation_id IS NOT NULL OR privacy_request_id IS NOT NULL OR audience_mailing_id IS NOT NULL OR platform_subscriber_id IS NOT NULL OR sponsor_package_id IS NOT NULL", name: "message_deliveries_subject_present_sponsor_package"
     t.check_constraint "outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NULL OR outbound_wire_body IS NOT NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NOT NULL AND wire_body_digest::text = encode(sha256(convert_to(outbound_wire_body, 'UTF8'::name)), 'hex'::text) OR outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NOT NULL AND encrypted_outbound_wire_body <> ''::text AND wire_body_digest IS NOT NULL AND wire_body_digest::text ~ '^[0-9a-f]{64}$'::text", name: "message_deliveries_dual_wire_digest_valid"
     t.check_constraint "status = ANY (ARRAY[0, 1, 2, 3, 4, 5, 6, 7, 8])", name: "message_deliveries_status_valid"
     t.check_constraint "superseded_at IS NULL AND superseded_reason IS NULL OR superseded_at IS NOT NULL AND superseded_reason IS NOT NULL", name: "message_deliveries_superseded_consistency"
@@ -3341,6 +3343,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.datetime "closed_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.datetime "reminder_24h_sent_at"
+    t.index ["claim_deadline_at"], name: "index_sponsor_packages_on_reminder_due", where: "((state = 1) AND (reminder_24h_sent_at IS NULL))"
     t.index ["event_id"], name: "index_sponsor_packages_on_event_id", where: "(event_id IS NOT NULL)"
     t.index ["event_series_id"], name: "index_sponsor_packages_on_event_series_id", where: "(event_series_id IS NOT NULL)"
     t.index ["organization_id", "state"], name: "index_sponsor_packages_on_organization_id_and_state"
@@ -4057,6 +4061,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   add_foreign_key "message_deliveries", "platform_subscribers"
   add_foreign_key "message_deliveries", "privacy_requests", on_delete: :restrict
   add_foreign_key "message_deliveries", "roster_participant_tickets", on_delete: :restrict
+  add_foreign_key "message_deliveries", "sponsor_packages", on_delete: :restrict
   add_foreign_key "message_deliveries", "tickets", on_delete: :restrict
   add_foreign_key "message_deliveries", "users", column: "requested_by_id", on_delete: :nullify
   add_foreign_key "message_provider_events", "message_deliveries", on_delete: :nullify

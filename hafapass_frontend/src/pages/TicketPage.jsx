@@ -24,6 +24,7 @@ import { visibleWallets } from '../utils/walletPlatform'
 import { useSupportContact } from '../utils/supportContact'
 import { revokeObjectUrlLater } from '../utils/download'
 import { isClerkEnabled } from '../utils/demoMode'
+import { TicketAgeNotice } from '../components/AgeDisclosureBadge'
 import GetDirections from '../components/GetDirections'
 import { hasDirections } from '../utils/directions'
 import { clearAllVenueDirections, listCachedVenueDirections, saveVenueDirections } from '../utils/venueDirectionsCache'
@@ -551,6 +552,11 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
             <p className="font-display text-2xl font-bold leading-tight text-neutral-950 [overflow-wrap:anywhere]">{ticket_type.name}</p>
             {attendeeName && <p className="mt-1 text-xl font-semibold text-neutral-800 [overflow-wrap:anywhere]">{attendeeName}</p>}
             {ticket.seat && <p className="mt-1 text-lg font-semibold text-brand-800">{ticket.seat.display_label}</p>}
+            {ticket.age_disclosure && (
+              <div className="mt-2.5 flex justify-center">
+                <TicketAgeNotice disclosure={ticket.age_disclosure} align="center" />
+              </div>
+            )}
             {showCredential && <p className="mt-4 flex items-center justify-center gap-2 rounded-xl bg-amber-50 px-4 py-3 text-left text-base font-medium text-amber-950">
               <Sun aria-hidden="true" className="h-5 w-5 shrink-0" />{t('buyerAccount.ticketPage.brightnessTip')}
             </p>}

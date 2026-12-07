@@ -11,6 +11,7 @@ en:
       date_format: "%A, %B %-d, %Y"
       time_format: "%-I:%M %p"
       seller_line: "Sold by %{seller} · Tickets by %{service}"
+      age_badge: "%{age}+ · photo ID required"
       get_directions: "Get directions"
     wallet:
       description: "Ticket for %{event}"

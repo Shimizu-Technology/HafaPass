@@ -169,6 +169,10 @@ module Commerce
       prepare_registration_input unless @checkout_attempt&.order_id
       prepare_age_acknowledgement_input unless @checkout_attempt&.order_id
       @code_unlock_ids = prefetch_code_unlocks
+      # Activate any due scheduled fee change before acquiring checkout locks so
+      # age disclosure approval, fee calculation, and checkout totals read the
+      # same SiteSetting state without running fee activation under locks.
+      SiteSetting.instance unless @cash_sale_context_locked || @checkout_attempt&.order_id
 
       Passes::Locking.with_lock_retry do
         order = nil
@@ -221,7 +225,7 @@ module Commerce
         enforce_event_capacity!(selections, offer: offer, at: at)
         validate_registration!(selections)
         promoter = locked_promoter
-        settings = SiteSetting.instance
+        settings = SiteSetting.read_only_instance
         totals = calculate_totals(selections, catalog_selections, settings: settings)
         # Public catalog-only orders must meet the $0.50 minimum even when
         # payment is simulated or items are $0, preventing zero-dollar email
@@ -590,6 +594,10 @@ module Commerce
       return unless snapshot.sales_open?(at: at)
       return if @checkout_attempt&.order_id
       return if @checkout_key_digest && Order.exists?(checkout_key_digest: @checkout_key_digest)
+      # The locked path owns the selection-wide refusal, even if another
+      # selected type also happens to be sold out.
+      return if PublicPassAvailability.blocked_type_ids(event: snapshot, ticket_types: ticket_types,
+        allow_live_money_proof: authorized_proof_checkout?).any?
       begin
         validate_launch_scope!
       rescue CheckoutError
@@ -648,7 +656,7 @@ module Commerce
       line_count = selections.size + (totals[:service_fee_cents].positive? ? 1 : 0)
       raise CheckoutError, "This cart has too many ticket lines for Stripe Checkout." if line_count > 100
 
-      if event.live_money_proof_candidate? || (Rails.env.production? && !PolicyRegistry.production_approved?)
+      if event.live_money_proof_candidate? || (Rails.env.production? && !PolicyRegistry.production_approved?(read_only: true))
         raise CheckoutError, "Online door card sales are unavailable for this event."
       end
     end
@@ -876,6 +884,7 @@ module Commerce
         raise CheckoutError, "This waitlist offer is invalid or expired"
       end
       recheck_code_unlocks!(ticket_types, offer, at)
+      ensure_public_passes_available!(ticket_types)
       allocations = locked_allocations(ticket_types.keys, at: at)
       tiers = quantities.to_h do |ticket_type_id, _quantity|
         ticket_type = ticket_types.fetch(ticket_type_id)
@@ -948,6 +957,20 @@ module Commerce
         selection
       end
       [selections, at]
+    end
+
+    def ensure_public_passes_available!(ticket_types)
+      return unless @enforce_buyer_limits
+
+      selected_passes = @sales_snapshot.ticket_types.select { |type| type.pass? && ticket_types.key?(type.id) }
+      if PublicPassAvailability.blocked_type_ids(event: event, ticket_types: selected_passes,
+          events_by_id: @locked_events_by_id, allow_live_money_proof: authorized_proof_checkout?).any?
+        raise PublicPassAvailability::Unavailable, PublicPassAvailability::MESSAGE
+      end
+    end
+
+    def authorized_proof_checkout?
+      event.live_money_proof_candidate? && user&.admin? && live_money_proof_authorization&.event_id == event.id
     end
 
     def pricing_quote(selections, totals)

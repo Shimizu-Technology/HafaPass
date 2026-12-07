@@ -7,6 +7,27 @@ const config = vi.hoisted(() => ({ adminOnly: false }))
 vi.mock('../hooks/usePaidCheckoutAdminOnly', () => ({ default: enabled => enabled && config.adminOnly }))
 
 describe('ticket selection with changing availability', () => {
+  it('requires removing a selected pass that pauses before sending the remaining tickets', async () => {
+    const checkout = vi.fn()
+    const pass = { id: 1, name: 'Weekend pass', price_cents: 1000, quantity_remaining: 5, on_sale: true, is_pass: true }
+    const single = { id: 2, name: 'Single night', price_cents: 500, quantity_remaining: 5, on_sale: true }
+    const { rerender } = render(<TicketTypesSection ticketTypes={[pass, single]} onCheckout={checkout} />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Increase quantity for Weekend pass' }))
+    await user.click(screen.getByRole('button', { name: 'Increase quantity for Single night' }))
+
+    rerender(<TicketTypesSection ticketTypes={[
+      { ...pass, on_sale: false, sale_unavailable_reason: 'ticket_selection_unavailable' }, single,
+    ]} onCheckout={checkout} />)
+    expect(screen.getByRole('status')).toHaveTextContent('A selected ticket option is currently unavailable.')
+    expect(screen.queryByRole('button', { name: /Checkout/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Increase quantity for Weekend pass' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Decrease quantity for Weekend pass' }))
+    await user.click(screen.getByRole('button', { name: /Checkout/ }))
+
+    expect(checkout).toHaveBeenCalledExactlyOnceWith([{ ticket_type_id: 2, quantity: 1 }])
+  })
+
   it('clears closed selections from the displayed total and checkout request', async () => {
     const checkout = vi.fn()
     const a = { id: 1, name: 'VIP table admission', price_cents: 2000, current_price_cents: 1250, quantity_remaining: 2, on_sale: true }

@@ -462,6 +462,7 @@ entries are described above and defined in the registry's audience variants.
 | `sponsor.deleted` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | `event_title` | Deleted a sponsor. |
 | `sponsor.updated` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | `event_title` | Updated a sponsor. |
 | `sponsor_package.created` | yes | tickets | O/M | yes | no | `sponsor_id`, `organization_id`, `event_id`, `event_series_id`, `state`, `claim_deadline_at`, `per_claim_cap`, `closed_at` | `event_title` | Created a sponsor package. |
+| `sponsor_package.deadline_reminder_queued` | yes | tickets | O/M | yes | no | `claim_deadline_at` | `message_delivery_id`, `event_id`, `event_title` | Queued a sponsor deadline reminder. |
 | `sponsor_package.deleted` | yes | tickets | O/M | yes | no | `sponsor_id`, `organization_id`, `event_id`, `event_series_id`, `state`, `claim_deadline_at`, `per_claim_cap`, `closed_at` | `event_title` | Deleted a sponsor package. |
 | `sponsor_package.updated` | yes | tickets | O/M | yes | no | `sponsor_id`, `organization_id`, `event_id`, `event_series_id`, `state`, `claim_deadline_at`, `per_claim_cap`, `closed_at` | `event_title` | Updated a sponsor package. |
 | `sponsor_package_line.created` | yes | tickets | O/M | yes | yes | `sponsor_package_id`, `event_id`, `ticket_type_id`, `inventory_allocation_id`, `per_type_cap` | `event_title` | Linked a sponsor hold. |

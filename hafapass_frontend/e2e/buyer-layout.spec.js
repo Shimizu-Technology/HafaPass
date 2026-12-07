@@ -189,10 +189,13 @@ test('waiting room keeps the buyer’s place on refresh and sends admission with
   let joined = false
   const opensAt = '2099-01-04T00:00:00Z'
   let admitted = false
-  await page.route('**/api/v1/events/guam-community-night/waiting_room', route => {
-    const visitor = route.request().headers()['x-waiting-room-id']
-    const method = route.request().method()
-    visits.push({ method, visitor })
+  await page.route(url => url.pathname === '/api/v1/events/guam-community-night/waiting_room', route => {
+    const request = route.request()
+    const visitor = request.headers()['x-waiting-room-id']
+    const method = request.method()
+    const ticketTypeIds = method === 'POST' ? request.postDataJSON()?.ticket_type_ids
+      : new URL(request.url()).searchParams.getAll('ticket_type_ids[]').map(Number)
+    visits.push({ method, visitor, ticketTypeIds })
     if (method === 'POST') joined = true
     if (!joined) return json(route, { status: 'rejoin', place_lost: false })
     if (admitted) return json(route, { status: 'admitted', slug: event.slug,
@@ -223,6 +226,7 @@ test('waiting room keeps the buyer’s place on refresh and sends admission with
   expect(visits.filter(visit => visit.method === 'POST')).toHaveLength(1)
   expect(visits[0].visitor).toMatch(/^[0-9a-f]{64}$/)
   expect(new Set(visits.map(visit => visit.visitor)).size).toBe(1)
+  expect(visits.map(visit => visit.ticketTypeIds)).toEqual(visits.map(() => [10]))
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
 
   admitted = true

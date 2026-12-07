@@ -463,9 +463,11 @@ RSpec.describe "Api::V1::Events performance, caching, and include_sold_out", typ
 
       expect(serialized_pass).to include("is_pass" => true, "quantity_remaining" => 2, "sold_out" => false)
       expect(serialized_pass.fetch("included_events").map { |e| e["id"] }).to eq([night_a.id, night_b.id])
-      expect(serialized_pass.fetch("included_events").first.keys).to contain_exactly(
-        "id", "title", "slug", "starts_at", "ends_at", "timezone", "status"
+      first_night = serialized_pass.fetch("included_events").first
+      expect(first_night.keys).to contain_exactly(
+        "id", "title", "slug", "starts_at", "ends_at", "timezone", "status", "age_disclosure"
       )
+      expect(first_night.fetch("age_disclosure")).to be_nil
       expect(serialized_regular).to include("is_pass" => false, "included_events" => [])
       expect(show_queries.size).to be <= 28
 

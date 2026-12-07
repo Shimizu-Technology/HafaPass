@@ -98,7 +98,8 @@ module Sponsors
           raise Invalid, "Choose a future deadline later than the current deadline."
         end
 
-        @package.update!(claim_deadline_at: deadline)
+        # The new deadline gets its own 24-hour reminder (Sponsors::DeadlineReminders).
+        @package.update!(claim_deadline_at: deadline, reminder_24h_sent_at: nil)
         @allocations.each_value { |hold| hold.update!(auto_release_at: deadline) }
       end
     end

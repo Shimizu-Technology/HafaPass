@@ -18,6 +18,16 @@ describe('event card availability and prices', () => {
     expect(screen.getByText('events.soldOut')).toBeInTheDocument()
     expect(screen.queryByText('events.free')).not.toBeInTheDocument()
   })
+  it.each([
+    [[], 'events.salesUnavailable'],
+    [[{ price_cents: 1200, quantity_remaining: 0, on_sale: true }], 'events.soldOut'],
+    [[{ price_cents: 1200, quantity_remaining: 1, on_sale: true }], 'events.ticketsAvailable'],
+  ])('reports availability of other tickets when a pass is paused (%j)', (others, label) => {
+    mount([{ price_cents: 500, quantity_remaining: 3, on_sale: false,
+      sale_unavailable_reason: 'ticket_selection_unavailable' }, ...others])
+    expect(screen.getByText(label)).toBeInTheDocument()
+    expect(screen.queryByText(/\$5\.00/)).not.toBeInTheDocument()
+  })
   it('prices only the purchasable current tier', () => {
     mount([{ price_cents: 0, quantity_remaining: 0 },
       { price_cents: 2000, current_price_cents: 1250, quantity_remaining: 3, on_sale: true }])
