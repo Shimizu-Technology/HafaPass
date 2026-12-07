@@ -30,7 +30,8 @@ module RosterImports
     end
 
     def initialize(organization:, event:, actor:, uploaded_file:, source_scope:, mapping:,
-      accepted_statuses: [], eligible_only_confirmed: false, request: nil, at: nil)
+      accepted_statuses: [], eligible_only_confirmed: false, supersede_active_previews: false,
+      request: nil, at: nil)
       @organization = organization
       @event = event
       @actor = actor
@@ -40,6 +41,7 @@ module RosterImports
       @accepted_statuses = Array(accepted_statuses).map { |s| s.to_s.strip }.reject(&:empty?).uniq
       # Accept ONLY explicit true / "true" for no-status eligible-only confirmation.
       @eligible_only_confirmed = (eligible_only_confirmed == true || eligible_only_confirmed == "true")
+      @supersede_active_previews = supersede_active_previews == true
       @request = request
       @at = at
     end
@@ -68,7 +70,7 @@ module RosterImports
     private
 
     attr_reader :organization, :event, :actor, :uploaded_file, :source_scope, :mapping,
-      :accepted_statuses, :eligible_only_confirmed, :request, :at
+      :accepted_statuses, :eligible_only_confirmed, :supersede_active_previews, :request, :at
 
     def ensure_prerequisites!
       unless Config.intake_enabled?
@@ -119,6 +121,8 @@ module RosterImports
       member_id_col = parse_optional_col(mapping["member_id_column"])
       registration_number_col = parse_optional_col(mapping["registration_number_column"])
       status_col = parse_optional_col(mapping["status_column"])
+      academy_col = parse_optional_col(mapping["academy_column"])
+      division_col = parse_optional_col(mapping["division_column"])
 
       if status_col.nil? && !eligible_only_confirmed
         raise ValidationError.new(
@@ -143,7 +147,9 @@ module RosterImports
         email_col: email_col,
         member_id_col: member_id_col,
         registration_number_col: registration_number_col,
-        status_col: status_col
+        status_col: status_col,
+        academy_col: academy_col,
+        division_col: division_col
       }
     end
 
@@ -223,7 +229,10 @@ module RosterImports
     end
 
     def validate_mapped_indices_within_headers!(parsed_mapping, column_count)
-      %i[full_name_col given_name_col family_name_col email_col member_id_col registration_number_col status_col].each do |key|
+      %i[
+        full_name_col given_name_col family_name_col email_col
+        member_id_col registration_number_col status_col academy_col division_col
+      ].each do |key|
         idx = parsed_mapping[key]
         next if idx.nil?
 
@@ -240,15 +249,24 @@ module RosterImports
       raw_member_id = cell_at(raw_row, parsed_mapping[:member_id_col])
       raw_reg_num = cell_at(raw_row, parsed_mapping[:registration_number_col])
       raw_status = cell_at(raw_row, parsed_mapping[:status_col])
+      raw_academy = cell_at(raw_row, parsed_mapping[:academy_col])
+      raw_division = cell_at(raw_row, parsed_mapping[:division_col])
 
       member_id_invalid = contains_control_chars?(raw_member_id)
       reg_num_invalid = contains_control_chars?(raw_reg_num)
+      academy_invalid = contains_control_chars?(raw_academy)
+      division_invalid = contains_control_chars?(raw_division)
+
+      member_value = member_id_invalid ? nil : AliasDigest.normalize_identifier(raw_member_id)
+      reg_value = reg_num_invalid ? nil : AliasDigest.normalize_identifier(raw_reg_num)
       member_digest = member_id_invalid ? nil : safe_digest { AliasDigest.member_id(event_id: event.id, raw_value: raw_member_id) }
       reg_digest = if reg_num_invalid
         nil
       else
         safe_digest { AliasDigest.registration_number(event_id: event.id, source_scope: source_scope, raw_value: raw_reg_num) }
       end
+      academy = academy_invalid ? nil : normalize_optional_label(raw_academy, Config::MAX_ACADEMY_LENGTH)
+      division = division_invalid ? nil : normalize_optional_label(raw_division, Config::MAX_DIVISION_LENGTH)
 
       # 1. Invalid name / control characters
       if name_error
@@ -268,8 +286,8 @@ module RosterImports
 
       trimmed_status = raw_status.to_s.strip
 
-      # 2. Control characters in IDs or status (retain digests for valid identifiers independently)
-      if member_id_invalid || reg_num_invalid || contains_control_chars?(trimmed_status)
+      # 2. Control characters in IDs, optional metadata, or status (retain digests for valid identifiers independently)
+      if member_id_invalid || reg_num_invalid || academy_invalid || division_invalid || contains_control_chars?(trimmed_status)
         return build_row_attrs(
           row_number: row_number,
           outcome: "invalid",
@@ -333,6 +351,10 @@ module RosterImports
           email_choice: valid_email ? "use_email" : "needs_resolution",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest,
+          member_id_value: member_value,
+          registration_number_value: reg_value,
+          academy: academy,
+          division: division,
           duplicate_of_row_number: conflict_ref
         )
         # Never attach an unseen conflicting identifier to an earlier row;
@@ -355,6 +377,10 @@ module RosterImports
           email_choice: "none",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest,
+          member_id_value: member_value,
+          registration_number_value: reg_value,
+          academy: academy,
+          division: division,
           duplicate_of_row_number: owner_row_number
         )
         state[:member_rows][member_digest] << row
@@ -375,6 +401,10 @@ module RosterImports
           email_choice: "none",
           member_id_digest: member_digest,
           registration_number_digest: reg_digest,
+          member_id_value: member_value,
+          registration_number_value: reg_value,
+          academy: academy,
+          division: division,
           duplicate_of_row_number: owner_row_number
         )
         state[:reg_rows][reg_digest] << row
@@ -397,6 +427,10 @@ module RosterImports
             email_choice: "use_email",
             member_id_digest: member_digest,
             registration_number_digest: reg_digest,
+            member_id_value: member_value,
+            registration_number_value: reg_value,
+            academy: academy,
+            division: division,
             duplicate_of_row_number: clue_row
           )
           state[:member_rows][member_digest] << row if member_digest
@@ -418,7 +452,11 @@ module RosterImports
           email_mapped: email_mapped,
           email_choice: "needs_resolution",
           member_id_digest: member_digest,
-          registration_number_digest: reg_digest
+          registration_number_digest: reg_digest,
+          member_id_value: member_value,
+          registration_number_value: reg_value,
+          academy: academy,
+          division: division
         )
       else
         # 7. Ready row
@@ -432,7 +470,11 @@ module RosterImports
           email_mapped: email_mapped,
           email_choice: "use_email",
           member_id_digest: member_digest,
-          registration_number_digest: reg_digest
+          registration_number_digest: reg_digest,
+          member_id_value: member_value,
+          registration_number_value: reg_value,
+          academy: academy,
+          division: division
         )
       end
 
@@ -568,8 +610,16 @@ module RosterImports
       raw_row[col_index]
     end
 
+    def normalize_optional_label(raw_value, max_length)
+      trimmed = raw_value.to_s.strip
+      return nil if trimmed.empty?
+
+      trimmed[0, max_length]
+    end
+
     def build_row_attrs(row_number:, outcome:, reason_code:, display_name:, email:, raw_email:, email_choice:,
-      member_id_digest:, registration_number_digest:, email_mapped: true, duplicate_of_row_number: nil)
+      member_id_digest:, registration_number_digest:, member_id_value: nil, registration_number_value: nil,
+      academy: nil, division: nil, email_mapped: true, duplicate_of_row_number: nil)
       contact_hold_state, contact_hold_digest = contact_hold_evidence(
         raw_email: raw_email,
         staged_email: email,
@@ -582,12 +632,17 @@ module RosterImports
         reason_code: reason_code,
         display_name: display_name,
         email: email,
+        academy: academy,
+        division: division,
         email_choice: email_choice,
         contact_hold_state: contact_hold_state,
         contact_hold_digest: contact_hold_digest,
         source_scope: source_scope,
         member_id_digest: member_id_digest,
         registration_number_digest: registration_number_digest,
+        member_id_value: member_id_value,
+        registration_number_value: registration_number_value,
+        matched_participant_id: nil,
         duplicate_of_row_number: duplicate_of_row_number
       }
     end
@@ -604,18 +659,22 @@ module RosterImports
     end
 
     def persist_preview!(parsed_mapping, staged_rows)
-      counts = Hash.new(0)
-      staged_rows.each { |r| counts[r[:outcome]] += 1 }
+      lock_wrapper = if supersede_active_previews
+        ->(&blk) { LegalHold.with_retention_lock(organization_id: organization.id, &blk) }
+      else
+        ->(&blk) { ActiveRecord::Base.transaction(&blk) }
+      end
 
-      ActiveRecord::Base.transaction do
-        # Lock order per design-athlete-import.md §5: Organization (FOR NO KEY UPDATE) -> Event (FOR NO KEY UPDATE)
+      lock_wrapper.call do
+        # Lock order per design-athlete-import.md §5 and docs/LOCKING.md:
+        # [LegalHold.with_retention_lock when superseding] -> Organization (FOR NO KEY UPDATE) -> Event (FOR NO KEY UPDATE)
         locked_org = Organization.lock("FOR NO KEY UPDATE").find(organization.id)
         locked_event = Event.lock("FOR NO KEY UPDATE").find(event.id)
         unless locked_event.organization_id == locked_org.id
           raise ValidationError.new("Event does not belong to the authorized organization.", code: "tenant_mismatch")
         end
 
-        unless OrganizationAuthorization.allowed?(user: actor, organization: locked_org, permission: :manage_attendees, event: locked_event)
+        unless Authorization.can_preview?(user: actor, organization: locked_org, event: locked_event)
           raise ValidationError.new("You do not have permission to preview roster imports for this event.", code: "forbidden")
         end
 
@@ -639,6 +698,15 @@ module RosterImports
           )
         end
 
+        if supersede_active_previews
+          supersede_existing_previews!(locked_org: locked_org, locked_event: locked_event, now: now)
+        end
+
+        reconcile_against_existing_participants!(locked_event, staged_rows)
+
+        counts = Hash.new(0)
+        staged_rows.each { |r| counts[r[:outcome]] += 1 }
+
         preview = RosterImportPreview.create!(
           organization: locked_org,
           event: locked_event,
@@ -654,6 +722,7 @@ module RosterImports
           total_rows: staged_rows.size,
           ready_count: counts["ready"],
           repeated_count: counts["repeated"],
+          already_issued_count: counts["already_issued"],
           excluded_count: counts["excluded"],
           review_count: counts["review"],
           invalid_count: counts["invalid"],
@@ -675,12 +744,17 @@ module RosterImports
             reason_code: attrs[:reason_code],
             display_name: attrs[:display_name],
             email: attrs[:email],
+            academy: attrs[:academy],
+            division: attrs[:division],
             email_choice: attrs[:email_choice],
             contact_hold_state: attrs[:contact_hold_state],
             contact_hold_digest: attrs[:contact_hold_digest],
             source_scope: attrs[:source_scope],
             member_id_digest: attrs[:member_id_digest],
             registration_number_digest: attrs[:registration_number_digest],
+            member_id_value: attrs[:member_id_value],
+            registration_number_value: attrs[:registration_number_value],
+            matched_participant_id: attrs[:matched_participant_id],
             duplicate_of_row_number: attrs[:duplicate_of_row_number],
             created_at: now,
             updated_at: now
@@ -702,6 +776,7 @@ module RosterImports
             total_rows: preview.total_rows,
             ready_count: preview.ready_count,
             repeated_count: preview.repeated_count,
+            already_issued_count: preview.already_issued_count,
             excluded_count: preview.excluded_count,
             review_count: preview.review_count,
             invalid_count: preview.invalid_count
@@ -710,6 +785,109 @@ module RosterImports
         )
 
         preview
+      end
+    end
+
+    def supersede_existing_previews!(locked_org:, locked_event:, now:)
+      active_run_preview_ids = RosterCommitRun.active
+        .where(event_id: locked_event.id)
+        .pluck(:roster_import_preview_id)
+        .to_set
+
+      existing = RosterImportPreview.where(
+        organization_id: locked_org.id,
+        event_id: locked_event.id,
+        status: "previewed",
+        staging_purged_at: nil
+      ).order(:id).lock("FOR UPDATE").to_a
+      return if existing.empty?
+
+      event_held = LegalHoldGuard.event_scope_held?(organization: locked_org, event: locked_event)
+      held_emails = event_held ? nil : LegalHoldGuard.active_buyer_email_holds
+
+      existing.each do |prior|
+        next if active_run_preview_ids.include?(prior.id)
+
+        preview_held = event_held || LegalHoldGuard.preview_email_held?(prior, held_emails)
+        if preview_held
+          prior.update!(
+            status: "invalidated",
+            invalidated_at: now,
+            invalidation_reason: "superseded_by_new_preview",
+            revision: prior.revision + 1
+          )
+        else
+          RosterImportRow.where(roster_import_preview_id: prior.id).delete_all
+          prior.update!(
+            status: "invalidated",
+            invalidated_at: now,
+            invalidation_reason: "superseded_by_new_preview",
+            staging_purged_at: now,
+            revision: prior.revision + 1,
+            total_rows: 0,
+            ready_count: 0,
+            repeated_count: 0,
+            already_issued_count: 0,
+            excluded_count: 0,
+            review_count: 0,
+            invalid_count: 0,
+            no_email_count: 0
+          )
+        end
+      end
+    end
+
+    def reconcile_against_existing_participants!(locked_event, staged_rows)
+      index = ParticipantMatcher.preload_index(event_id: locked_event.id)
+      return if index[:participants_by_id].empty?
+
+      rows_by_number = staged_rows.index_by { |r| r[:row_number] }
+
+      staged_rows.each do |row|
+        next if %w[excluded invalid].include?(row[:outcome])
+        next if row[:outcome] == "review" && row[:reason_code] == "conflicting_aliases"
+
+        match = ParticipantMatcher.match_from_index(
+          index,
+          source_scope: source_scope,
+          member_id_digest: row[:member_id_digest],
+          registration_number_digest: row[:registration_number_digest]
+        )
+
+        case match[:state]
+        when :conflict
+          row[:outcome] = "review"
+          row[:reason_code] = "conflicting_aliases"
+          row[:email_choice] = row[:email].present? ? "use_email" : "needs_resolution"
+          row[:matched_participant_id] = nil
+        when :matched
+          row[:matched_participant_id] = match[:participant_id]
+          apply_existing_participant_outcome!(row, match[:issuance_status])
+
+          if row[:outcome] == "repeated" && row[:duplicate_of_row_number].present?
+            owner_row = rows_by_number[row[:duplicate_of_row_number]]
+            if owner_row && owner_row[:matched_participant_id].nil? &&
+                !%w[excluded invalid].include?(owner_row[:outcome]) &&
+                owner_row[:reason_code] != "conflicting_aliases"
+              owner_row[:matched_participant_id] = match[:participant_id]
+              apply_existing_participant_outcome!(owner_row, match[:issuance_status])
+            end
+          end
+        end
+      end
+    end
+
+    def apply_existing_participant_outcome!(row, issuance_status)
+      return if row[:outcome] == "repeated"
+
+      if issuance_status == "issued"
+        row[:outcome] = "already_issued"
+        row[:reason_code] = "already_issued"
+        row[:email_choice] = "none"
+      elsif issuance_status == "voided"
+        row[:outcome] = "review"
+        row[:reason_code] = "previously_voided"
+        row[:email_choice] = row[:email].present? ? "use_email" : "needs_resolution"
       end
     end
   end

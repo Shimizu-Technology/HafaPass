@@ -19,17 +19,17 @@ class TicketPdfGenerator
     @scan_credential = ticket.scan_credential
     @seller = SellerIdentity.for_event(@event)
     @locale = AppLocale.enabled_i18n_locale(ticket.order&.locale)
-    @labels = I18n.t("ticket_documents.pdf", locale: :en).merge(I18n.t("ticket_documents.pdf", locale: @locale))
-    @seller_line = I18n.t("ticket_documents.pdf.seller_line", locale: @locale,
-      seller: @seller.seller_name, service: @seller.ticketing_service)
+    @labels = resolved_labels
+    @seller_line = resolved_seller_line
   end
 
   def generate
     Prawn::Document.new(page_size: "A5", margin: [110, 30, 30, 30]) do |pdf|
       # Picks fonts for every character before the QR is made; text no bundled
       # font can draw raises instead of printing missing-glyph boxes.
-      @unsupported = PdfFonts.configure(pdf, texts: [@event.title, @event.venue_name, @event.venue_address, @ticket_type.name,
-        @ticket.seat_label, @seller_line, *@labels.values], locale: @ticket.order&.locale, strict: false)
+      public_location = VenueDirections.public_location(@event)
+      @unsupported = PdfFonts.configure(pdf, texts: [@event.title, @event.venue_name, @event.venue_address, public_location&.getting_there_notes,
+        @ticket_type.name, @ticket.seat_label, @seller_line, *@labels.values], locale: @ticket.order&.locale, strict: false)
       # Reserve the header in the page margin so flowing text cannot overlap
       # repeated branding or rehearsal labels on continuation pages.
       pdf.repeat(:all, dynamic: true) do
@@ -92,6 +92,20 @@ class TicketPdfGenerator
 
     pdf.text safe_text(@event.venue_name) if @event.venue_name.present?
     pdf.text safe_text(@event.venue_address) if @event.venue_address.present?
+    if (public_loc = VenueDirections.public_location(@event))
+      if public_loc.getting_there_notes.present?
+        pdf.move_down 3
+        pdf.font "TicketSans", size: 9
+        pdf.text safe_text(public_loc.getting_there_notes)
+        pdf.font "TicketSans", size: 10
+      end
+      if (directions_url = VenueDirections.google_maps_url(@event, locale: @ticket.order&.locale))
+        pdf.move_down 4
+        pdf.formatted_text([
+          { text: safe_text(@labels.fetch(:get_directions)), link: directions_url, color: BRAND_TEAL, styles: [:underline] }
+        ])
+      end
+    end
     pdf.move_down 12
   end
 
@@ -173,5 +187,30 @@ class TicketPdfGenerator
 
   def format_time(datetime)
     datetime.strftime(@labels.fetch(:time_format))
+  end
+
+  def resolved_labels
+    english = I18n.t("ticket_documents.pdf", locale: :en)
+    return english if @locale == :en
+
+    localized = I18n.t("ticket_documents.pdf", locale: @locale, default: {})
+    return english unless localized.is_a?(Hash)
+
+    valid_localized = localized.select { |key, value| english.key?(key) && value.is_a?(String) && !value.strip.empty? }
+    english.merge(valid_localized)
+  end
+
+  def resolved_seller_line
+    key = "ticket_documents.pdf.seller_line"
+    params = { seller: @seller.seller_name, service: @seller.ticketing_service }
+    english = I18n.t(key, locale: :en)
+    localized = I18n.t(key, locale: @locale, fallback: false, default: "")
+    if I18nTargetFallback.compatible_string?(english, localized)
+      return I18n.interpolate(localized, params)
+    end
+
+    I18n.interpolate(english, params)
+  rescue I18n::MissingInterpolationArgument, I18n::ReservedInterpolationKey
+    I18n.t(key, locale: :en, **params)
   end
 end

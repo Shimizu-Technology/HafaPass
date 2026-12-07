@@ -94,8 +94,8 @@ RSpec.describe "Event translations and buyer language", type: :request do
       with_gt_credentials
 
       expect { post "/api/v1/organizer/events/#{event.id}/retranslate", headers: headers }
-        .to have_enqueued_job(TranslateRecordJob).with("Event", event.id, nil, true)
-        .and have_enqueued_job(TranslateRecordJob).with("TicketType", ticket_type.id, nil, true)
+        .to have_enqueued_job(TranslateRecordJob).with("Event", event.id, nil, true, anything, kind_of(Hash))
+        .and have_enqueued_job(TranslateRecordJob).with("TicketType", ticket_type.id, nil, true, anything, kind_of(Hash))
       expect(response).to have_http_status(:accepted)
       expect(response.parsed_body).to eq("translation_status" => "pending")
     end
@@ -135,7 +135,7 @@ RSpec.describe "Event translations and buyer language", type: :request do
       with_gt_credentials
 
       expect { post "/api/v1/admin/events/#{event.id}/retranslate", headers: auth_headers(create(:user, :admin)) }
-        .to have_enqueued_job(TranslateRecordJob).with("Event", event.id, nil, true)
+        .to have_enqueued_job(TranslateRecordJob).with("Event", event.id, nil, true, anything, kind_of(Hash))
       expect(response).to have_http_status(:accepted)
 
       post "/api/v1/admin/events/#{event.id}/retranslate", headers: auth_headers(organizer)

@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 class RosterImportRow < ApplicationRecord
-  OUTCOMES = %w[ready repeated excluded review invalid].freeze
+  OUTCOMES = %w[ready repeated already_issued excluded review invalid].freeze
   EMAIL_CHOICES = %w[use_email issue_without_email needs_resolution none].freeze
   CONTACT_HOLD_STATES = %w[unknown absent present suppressed].freeze
   REASON_CODES = %w[
@@ -9,6 +9,8 @@ class RosterImportRow < ApplicationRecord
     invalid_email
     duplicate_member_id
     duplicate_registration_number
+    already_issued
+    previously_voided
     conflicting_aliases
     possible_duplicate_name_email
     status_excluded
@@ -23,6 +25,10 @@ class RosterImportRow < ApplicationRecord
 
   encrypts :display_name
   encrypts :email
+  encrypts :academy
+  encrypts :division
+  encrypts :member_id_value
+  encrypts :registration_number_value
 
   validates :row_number, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
   validates :outcome, inclusion: { in: OUTCOMES }

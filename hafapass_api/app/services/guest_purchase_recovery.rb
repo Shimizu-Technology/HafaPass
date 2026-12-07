@@ -6,13 +6,20 @@ class GuestPurchaseRecovery
     recovered_orders = 0
     recovered_tickets = 0
 
-    Order.where(user_id: nil).where("LOWER(BTRIM(buyer_email)) IN (?)", emails).find_each do |order|
+    Order.where(user_id: nil).where("LOWER(BTRIM(buyer_email)) IN (?)", emails)
+      .includes(:roster_participant_ticket)
+      .find_each do |order|
+      next if order.roster_generic_recovery_blocked?
+
       Order.transaction do
         order.event.organization.lock!("FOR NO KEY UPDATE")
         order.event.lock!
         order.lock!
-        # Another recovery may have acquired this purchase while we waited.
+        order.association(:roster_participant_ticket).reset
+        # Another recovery may have acquired this purchase while we waited,
+        # or this may be a held-confirmation / no-email roster order.
         next unless order.user_id.nil? && emails.include?(order.buyer_email.strip.downcase)
+        next if order.roster_generic_recovery_blocked?
 
         order.update!(user: user)
         ticket_count = 0

@@ -33,19 +33,22 @@ RSpec.describe "Deletion path inventory" do
     ],
     "services/data_retention.rb" => [
       [/child\.delete\b/, 1, "guarded under child lock by RetentionGuard"],
-      [/order\.delete\b/, 1, "guarded under order lock by RetentionGuard"]
+      [/order\.delete\b/, 1, "guarded under order lock by RetentionGuard"],
+      [/RosterParticipantAlias\.where\(roster_participant_id: record\.id\)\.delete_all/, 1, "guarded by ensure_destructive_enabled!, LegalHold.with_retention_lock, and RetentionGuard under ranked org/event/participant locks"]
     ],
     "services/admissions/manifest_pruner.rb" => [
       [/AdmissionManifest\.connection\.delete\(/, 1, "guarded by LegalHold.with_retention_lock, retention window, latest/device/action/recovery exclusions, and SKIP LOCKED"]
     ],
     "services/privacy_request_processor.rb" => [
       [/pass\.destroy!/, 1, "guarded under pass lock by RetentionGuard"],
-      [/record\.delete\b/, 1, "guarded under record lock by RetentionGuard"],
-      [/S3Service\.delete_upload!/, 2, "guarded by upload row and retention advisory locks"],
-      [/upload\.destroy!/, 1, "guarded under upload row and retention advisory locks"]
+      [/record\.delete\b/, 1, "guarded under record lock by RetentionGuard"]
+    ],
+    "services/privacy_external_cleanup_settler.rb" => [
+      [/S3Service\.delete_upload!/, 1, "guarded by case authorization, hold scope, deletion switches, lease ownership, and exact bound keys under LegalHold.with_retention_lock before releasing locks for network I/O"],
+      [/locked_upload\.destroy!/, 1, "guarded under LegalHold.with_retention_lock, case, target, event, and upload locks with hold, switch, lease, and exact-match rechecks"]
     ],
     "services/s3_service.rb" => [
-      [/\.delete_object\b/, 3, "storage primitive: callers own guard; pending upload has lifecycle TTL"]
+      [/\.delete_object\b/, 4, "storage primitive: callers own guard; pending upload has lifecycle TTL; delete markers are removed by version only after S3 lists no data version of the exact key"]
     ],
     "services/inventory_allocation_manager.rb" => [
       [/@allocation\.destroy\b/, 1, "exempt: unused organizer hold after locked checks for issues, draws, and guest assignments, with deletion audit"]
@@ -87,10 +90,17 @@ RSpec.describe "Deletion path inventory" do
       [/RosterImportPreview\.where.*\.delete_all/, 1, "guarded by ROSTER_IMPORT_PURGE_ENABLED, LegalHold.with_retention_lock, org/event locks, and event deadline check"]
     ],
     "services/roster_imports/individual_eraser.rb" => [
-      [/row_scope\.where\(id: target_row_ids\)\.delete_all/, 1, "guarded by verified deletion PrivacyRequest, exact event-scoped alias group, and legal hold checks under retention, case, organization, event, preview, and row locks"]
+      [/row_scope\.where\(id: target_row_ids\)\.delete_all/, 1, "guarded by verified deletion PrivacyRequest, exact event-scoped alias group, and legal hold checks under retention, case, organization, event, preview, and row locks"],
+      [/RosterParticipantAlias\.where\(roster_participant_id: target_participant\.id\)\.delete_all/, 1, "guarded by verified deletion PrivacyRequest, exact event-scoped alias group, and legal hold checks under retention, case, organization, event, and participant locks"],
+      [/RosterParticipant\.where\(id: target_participant\.id\)\.delete_all/, 1, "guarded by verified deletion PrivacyRequest, exact event-scoped alias group, and legal hold checks under retention, case, organization, event, and participant locks"]
+    ],
+    "services/roster_imports/preview_builder.rb" => [
+      [/RosterImportRow\.where\(roster_import_preview_id: prior\.id\)\.delete_all/, 1, "guarded by LegalHold.with_retention_lock, rechecked manage_attendees permission, legal hold check, and active-run exclusion under org/event/preview locks"]
     ],
     "services/roster_imports/restore_reconciliation.rb" => [
-      [/target_rows\.delete_all/, 1, "guarded by validated authoritative restore evidence, exact scope, retention, case, organization, event, preview and row locks and legal hold checks"]
+      [/target_rows\.delete_all/, 1, "guarded by validated authoritative restore evidence, exact scope, retention, case, organization, event, preview and row locks and legal hold checks"],
+      [/RosterParticipantAlias\.where\(roster_participant_id: pids\)\.delete_all/, 1, "guarded by validated authoritative restore evidence, exact scope, retention, case, organization, event, and participant locks and legal hold checks"],
+      [/target_participants\.delete_all/, 1, "guarded by validated authoritative restore evidence, exact scope, retention, case, organization, event, and participant locks and legal hold checks"]
     ],
     "services/roster_imports/preview_discarder.rb" => [
       [/locked_preview\.rows\.delete_all/, 1, "guarded by LegalHold.with_retention_lock, rechecked manage_attendees permission, legal hold check, and active-preview check under org/event/preview locks"]

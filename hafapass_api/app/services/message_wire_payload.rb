@@ -4,6 +4,8 @@ require "digest"
 
 class MessageWirePayload
   class Unavailable < StandardError; end
+  class EncryptionUnavailable < Unavailable; end
+
   LEGACY_PROFILE = "hafapass_6b_resend_v1"
   LEGACY_KEYS = %w[from to subject html reply_to tags].freeze
   # Rails' original SDK Hash#to_json escaped these characters by default.
@@ -28,33 +30,76 @@ class MessageWirePayload
   end
 
   class << self
-    def prepare(delivery, payload)
-      if delivery.outbound_wire_body.present? || delivery.wire_body_digest.present?
+    def prepare(delivery, payload, encrypted: nil)
+      if delivery.content_replay_blocked?
+        raise Unavailable, "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}"
+      end
+      if delivery.prepared_wire_present? || delivery.wire_body_digest.present?
         verify!(delivery, payload)
-        return { outbound_wire_body: delivery.outbound_wire_body, wire_body_digest: delivery.wire_body_digest }
+        return delivery.prepared_content_attributes(
+          payload: payload,
+          wire_body: delivery.effective_outbound_wire_body,
+          wire_body_digest: delivery.wire_body_digest,
+          encrypted: delivery.encrypted_content?
+        )
       end
       if delivery.provider_attempted_at.present? || (delivery.provider == "resend" && delivery.attempts.positive?)
         raise Unavailable, "Original email wire bytes require verified legacy hydration or reconciliation"
       end
 
       body = JSON.generate(payload)
-      { outbound_wire_body: body, wire_body_digest: Digest::SHA256.hexdigest(body) }
+      delivery.prepared_content_attributes(
+        payload: payload,
+        wire_body: body,
+        wire_body_digest: Digest::SHA256.hexdigest(body),
+        encrypted: encrypted
+      )
     end
 
     def for_delivery(delivery)
+      if delivery.content_replay_blocked?
+        raise Unavailable, "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}"
+      end
       unless delivery.persisted? && !delivery.has_changes_to_save? && delivery.attempts.positive? &&
           delivery.provider_attempted_at.present? && delivery.provider_outcome_unknown? &&
           delivery.send_lease_token.present? && delivery.send_lease_expires_at&.future?
         raise Unavailable, "A durable active send attempt is required"
       end
-      verify!(delivery, delivery.outbound_payload)
-      SdkHash.new(delivery.outbound_payload, delivery.outbound_wire_body)
+
+      payload = delivery.effective_outbound_payload
+      verify!(delivery, payload)
+      SdkHash.new(payload, delivery.effective_outbound_wire_body)
+    end
+
+    def payload_digest_for(payload)
+      Digest::SHA256.hexdigest(JSON.generate(payload.sort.to_h))
     end
 
     def verify!(delivery, payload)
-      body = delivery.outbound_wire_body
-      unless body.present? && delivery.wire_body_digest == Digest::SHA256.hexdigest(body) && JSON.parse(body) == payload
+      if delivery.content_replay_blocked?
+        raise Unavailable, "Prepared email content cannot be replayed after #{delivery.content_replay_block_reason}"
+      end
+      body = delivery.effective_outbound_wire_body
+      utf8_body = body.is_a?(String) ? (body.encoding == Encoding::UTF_8 ? body : body.dup.force_encoding(Encoding::UTF_8)) : nil
+      unless utf8_body.present? && utf8_body.valid_encoding? &&
+          delivery.wire_body_digest == Digest::SHA256.hexdigest(utf8_body) &&
+          payload.is_a?(Hash) && payload.present?
         raise Unavailable, "The original email wire body or digest is unavailable or inconsistent"
+      end
+      parsed_wire = JSON.parse(utf8_body)
+      unless parsed_wire == payload
+        raise Unavailable, "The original email wire body or digest is unavailable or inconsistent"
+      end
+      if delivery.payload_digest.present?
+        # PostgreSQL jsonb reorders nested object keys (such as PDF attachment
+        # filename/path by key length). The verified frozen wire JSON preserves
+        # the original pre-jsonb key order, while an outgoing retry could also
+        # have computed payload_digest from the loaded jsonb payload. Accept
+        # only digests derived from these verified equivalent representations.
+        valid_digests = [payload_digest_for(parsed_wire), payload_digest_for(payload)].uniq
+        unless valid_digests.include?(delivery.payload_digest)
+          raise Unavailable, "The frozen payload digest does not match the prepared payload"
+        end
       end
     rescue JSON::ParserError
       raise Unavailable, "The original email wire body is invalid"
@@ -74,12 +119,13 @@ class MessageWirePayload
       delivery.with_lock do
         if delivery.provider != "resend" || delivery.provider_id.present? || !delivery.attempts.positive? || !delivery.provider_outcome_unknown? ||
             %w[sent delivered bounced complained suppressed cancelled].include?(delivery.status) ||
-            delivery.outbound_payload.blank? || delivery.outbound_wire_body.present? || delivery.wire_body_digest.present? ||
-            delivery.provider_replay_expired? || (delivery.send_lease_expires_at && delivery.send_lease_expires_at > Time.current)
+            delivery.content_replay_blocked? || delivery.encrypted_content? ||
+            !delivery.prepared_payload_present? || delivery.prepared_wire_present? || delivery.wire_body_digest.present? ||
+            delivery.provider_replay_expired? || delivery.active_send_lease?
           raise Unavailable, "Legacy wire hydration requires an unreconciled, inactive request within its replay window"
         end
         EmailService.verify_transport_context!(delivery)
-        payload = delivery.outbound_payload
+        payload = delivery.effective_outbound_payload
         unless delivery.payload_digest == Digest::SHA256.hexdigest(JSON.generate(payload.sort.to_h)) &&
             payload["to"] == delivery.recipient
           raise Unavailable, "The frozen legacy payload is inconsistent"

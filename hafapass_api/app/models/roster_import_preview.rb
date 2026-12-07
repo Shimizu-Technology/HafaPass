@@ -16,7 +16,7 @@ class RosterImportPreview < ApplicationRecord
   validates :name_mode, inclusion: { in: NAME_MODES }
   validates :name_order, inclusion: { in: NAME_ORDERS }
   validates :revision, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
-  validates :accepted_status_count, :total_rows, :ready_count, :repeated_count,
+  validates :accepted_status_count, :total_rows, :ready_count, :repeated_count, :already_issued_count,
     :excluded_count, :review_count, :invalid_count, :no_email_count,
     numericality: { only_integer: true, greater_than_or_equal_to: 0 }
   validates :expires_at, :roster_deadline_at, presence: true
@@ -114,6 +114,7 @@ class RosterImportPreview < ApplicationRecord
       total_rows: grouped.values.sum,
       ready_count: grouped.fetch("ready", 0),
       repeated_count: grouped.fetch("repeated", 0),
+      already_issued_count: grouped.fetch("already_issued", 0),
       excluded_count: grouped.fetch("excluded", 0),
       review_count: grouped.fetch("review", 0),
       invalid_count: grouped.fetch("invalid", 0),

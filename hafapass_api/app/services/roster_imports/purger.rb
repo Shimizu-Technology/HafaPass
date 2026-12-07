@@ -243,6 +243,39 @@ module RosterImports
 
         return result if dry_run || result[:processed_previews].zero?
 
+        affected_preview_ids = expired_ids + deadline_ids
+        unless affected_preview_ids.empty?
+          active_runs = RosterCommitRun.active
+            .where(roster_import_preview_id: affected_preview_ids)
+            .order(:id)
+            .lock("FOR UPDATE")
+            .to_a
+          active_runs.each do |run|
+            run.update!(
+              status: "expired",
+              failure_code: "staging_expired",
+              failure_message: "Preview staging expired before commit run completed.",
+              lease_token: nil,
+              lease_expires_at: nil,
+              lease_epoch: run.lease_epoch + 1,
+              completed_at: at
+            )
+            AuditLogger.record!(
+              action: "roster_issuance.commit_expired",
+              auditable: run,
+              actor: nil,
+              organization: locked_org,
+              event: locked_event,
+              metadata: {
+                roster_commit_run_id: run.id,
+                reason: "staging_expired",
+                issued_count: run.issued_count,
+                processed_count: run.processed_count
+              }
+            )
+          end
+        end
+
         unless expired_ids.empty?
           deleted_expired_rows = RosterImportRow.where(roster_import_preview_id: expired_ids).delete_all
           RosterImportPreview.where(id: expired_ids).update_all(
@@ -251,6 +284,7 @@ module RosterImports
             total_rows: 0,
             ready_count: 0,
             repeated_count: 0,
+            already_issued_count: 0,
             excluded_count: 0,
             review_count: 0,
             invalid_count: 0,

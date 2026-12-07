@@ -123,4 +123,71 @@ RSpec.describe "Guest purchase account recovery", type: :request do
     expect(response).to have_http_status(:unauthorized)
     expect(order.reload.user_id).to be_nil
   end
+
+  it "N7: excludes held-confirmation and no-email roster orders while recovering ordinary guest purchases" do
+    held_roster_order = create(
+      :order,
+      event: event,
+      source: "roster_import",
+      payment_method: "complimentary",
+      buyer_email: "buyer@example.com",
+      subtotal_cents: 0,
+      service_fee_cents: 0,
+      discount_cents: 0,
+      total_cents: 0
+    )
+    held_ticket = create(:ticket, order: held_roster_order, ticket_type: create(:ticket_type, event: event, price_cents: 0))
+    hold = InventoryAllocation.create!(ticket_type: held_ticket.ticket_type, name: "Bulk", purpose: "comps", quantity: 10)
+    RosterParticipantTicket.create!(
+      organization: event.organization,
+      event: event,
+      order: held_roster_order,
+      ticket: held_ticket,
+      inventory_allocation: hold,
+      issuance_kind: "bulk_import",
+      email_intent: "held",
+      confirmation_state: "held",
+      status: "active"
+    )
+
+    no_email_address = RosterImports::Config.roster_placeholder_email
+    no_email_roster_order = create(
+      :order,
+      event: event,
+      source: "roster_manual",
+      payment_method: "complimentary",
+      buyer_email: no_email_address,
+      subtotal_cents: 0,
+      service_fee_cents: 0,
+      discount_cents: 0,
+      total_cents: 0
+    )
+    no_email_ticket = create(:ticket, order: no_email_roster_order, ticket_type: held_ticket.ticket_type,
+      attendee_email: nil, holder_email: nil)
+    RosterParticipantTicket.create!(
+      organization: event.organization,
+      event: event,
+      order: no_email_roster_order,
+      ticket: no_email_ticket,
+      inventory_allocation: hold,
+      issuance_kind: "manual_door",
+      email_intent: "no_email",
+      confirmation_state: "no_email",
+      status: "active"
+    )
+
+    allow(ClerkIdentity).to receive(:verified_email_addresses)
+      .with(user.clerk_id, require_available: true)
+      .and_return(["buyer@example.com", no_email_address])
+
+    recover
+    expect(response).to have_http_status(:ok)
+    # Only the ordinary guest order is recovered; both roster orders remain unclaimed
+    expect(response.parsed_body).to eq("recovered_orders_count" => 1, "recovered_tickets_count" => 1)
+    expect(order.reload.user).to eq(user)
+    expect(held_roster_order.reload.user_id).to be_nil
+    expect(held_ticket.reload.holder_user_id).to be_nil
+    expect(no_email_roster_order.reload.user_id).to be_nil
+    expect(no_email_ticket.reload.holder_user_id).to be_nil
+  end
 end

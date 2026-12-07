@@ -1,0 +1,33 @@
+{
+  "ko": {
+    "pricing.currentPrice": "Pure interpolation template with no translatable English words."
+  },
+  "ja": {
+    "pricing.currentPrice": "Pure interpolation template with no translatable English words."
+  },
+  "zh-Hant": {
+    "pricing.currentPrice": "Pure interpolation template with no translatable English words."
+  },
+  "zh": {
+    "pricing.currentPrice": "Pure interpolation template with no translatable English words."
+  },
+  "tl": {
+    "pricing.currentPrice": "Pure interpolation template with no translatable English words.",
+    "home.guam": "Proper place name retained as supplied in Filipino.",
+    "tickets.appleWallet": "Apple Wallet product name retained as supplied.",
+    "tickets.googleWallet": "Google Wallet product name retained as supplied.",
+    "checkout.subtotal": "Established shared commerce term used in Filipino.",
+    "emails.formats.am": "Standard 12-hour clock marker shared in Filipino.",
+    "emails.formats.pm": "Standard 12-hour clock marker shared in Filipino.",
+    "emails.order_confirmation.subtotal": "Established shared commerce term with placeholder in Filipino."
+  },
+  "pt": {
+    "checkout.subtotal": "Identical spelling in Portuguese and English.",
+    "checkout.total": "Identical spelling in Portuguese and English.",
+    "emails.formats.am": "Standard 12-hour clock marker retained in Portuguese.",
+    "emails.formats.pm": "Standard 12-hour clock marker retained in Portuguese.",
+    "emails.receipt.subtotal": "Identical spelling in Portuguese and English.",
+    "emails.order_confirmation.subtotal": "Identical spelling in Portuguese and English.",
+    "emails.order_confirmation.status_column": "Established loanword used in Brazilian Portuguese interfaces."
+  }
+}

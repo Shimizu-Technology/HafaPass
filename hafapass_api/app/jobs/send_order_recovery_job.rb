@@ -12,7 +12,10 @@ class SendOrderRecoveryJob < ApplicationJob
 
     delivery.update!(attempts: delivery.attempts + 1)
     EmailService.send_order_recovery(order)
-    delivery.update!(status: :sent, sent_at: Time.current, last_error: nil)
+    delivery.with_lock do
+      now = Time.current
+      delivery.update_with_finalization!({ status: :sent, sent_at: now, last_error: nil }, now: now)
+    end
   rescue => e
     delivery&.update!(status: :failed, last_error: e.message)
     raise

@@ -69,7 +69,7 @@ module FinanceExports
       order_reference: order.reference,
       order_date: (order.completed_at || order.created_at)&.in_time_zone(timezone)&.iso8601,
       buyer_name: order.buyer_name,
-      buyer_email: order.buyer_email,
+      buyer_email: order.public_buyer_email,
       channel: channel(order),
       payment_method: order.payment_method.presence || (order.total_cents.zero? ? "none" : "online_payment"),
       status: order.status,

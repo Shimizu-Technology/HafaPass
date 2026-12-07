@@ -211,6 +211,7 @@ class EventLifecycle
   end
 
   def event_snapshot
+    public_loc = VenueDirections.public_location(event)
     {
       status: event.status,
       starts_at: event.starts_at&.iso8601,
@@ -218,7 +219,10 @@ class EventLifecycle
       doors_open_at: event.doors_open_at&.iso8601,
       venue_name: event.venue_name,
       venue_address: event.venue_address,
-      venue_city: event.venue_city
+      venue_city: event.venue_city,
+      latitude: public_loc&.latitude,
+      longitude: public_loc&.longitude,
+      getting_there_notes: public_loc&.getting_there_notes
     }
   end
 end
