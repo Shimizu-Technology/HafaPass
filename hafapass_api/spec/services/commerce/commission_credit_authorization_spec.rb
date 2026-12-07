@@ -225,6 +225,32 @@ RSpec.describe Commerce::CommissionCreditAuthorization do
       expect(approve[:replay]).to be(false)
     end
 
+    # Regression: a zero-cent PromoterCommissionSaleEffect journal row (written
+    # for replay identity when target was already met) must NOT count as
+    # booked-loss evidence for a late-win credit or as an applied late-win
+    # dispute in unapplied_late_win_dispute_ids.
+    it "a zero-cent dispute sale-effect journal row does not count as booked-loss evidence" do
+      # Write a zero-cent journal row directly (as CommissionReversal does when
+      # target is already met but identity replay must be recorded).
+      PromoterCommissionSaleEffect.create!(
+        order: order, referral_attribution: order.referral_attribution,
+        promoter: promoter, dispute_id: dispute.id,
+        reversed_cents: 0, applied_at: Time.current)
+
+      # dispute_loss_booked? must NOT consider the zero-cent row as proof of
+      # a booked loss; the late-win credit request should still raise Invalid.
+      dispute.update!(loss_reversed_at: Time.current)
+      ReconciliationException.create!(order: order, payment: payment,
+        code: "dispute_late_win",
+        details: { dispute_id: dispute.id, provider_dispute_id: dispute.provider_dispute_id })
+
+      expect {
+        described_class.call(order: order.reload, actor: finance, reason: "zero-cent-test",
+          request_key: "zc-1", request_payload: { order_id: order.id, reason: "zero-cent-test" },
+          dispute: dispute.reload)
+      }.to raise_error(described_class::Invalid, /dispute loss was not booked/)
+    end
+
     it "flags remaining excess as commission_over_reversed after a partial late-win credit" do
       # Pre-seed an over-reversal of 300 cents on top of the 500-cent late-win dispute reversal.
       record_dispute_reversal!

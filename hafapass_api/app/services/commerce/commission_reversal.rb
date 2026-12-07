@@ -453,9 +453,10 @@ module Commerce
         dispute_id: dispute_ids,
         kind: PromoterCommissionEntry.kinds[:dispute_reversal]).pluck(:dispute_id)
       direct_journal = PromoterCommissionSaleEffect.where(order_id: order.id,
-        dispute_id: dispute_ids).pluck(:dispute_id)
+        dispute_id: dispute_ids).where("reversed_cents > 0").pluck(:dispute_id)
       covered = PromoterCommissionSaleEffect.where(order_id: order.id)
         .where.not(refund_id: nil)
+        .where("reversed_cents > 0")
         .where("covered_dispute_ids && ARRAY[?]::bigint[]", dispute_ids)
         .pluck(Arel.sql("unnest(covered_dispute_ids)"))
       (booked + direct_journal + covered).uniq & dispute_ids

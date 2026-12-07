@@ -1012,7 +1012,8 @@ module Commerce
       def catch_up_pre_fulfillment_disputes!(order)
         return unless order.referral_attribution
 
-        lost_disputes = order.disputes.where(status: Dispute.statuses[:lost])
+        lost_disputes = order.disputes.lost.on_sale.owned_by_sale
+          .where(loss_reversed_at: nil)
           .where.not(payment_id: nil)
         return if lost_disputes.empty?
 

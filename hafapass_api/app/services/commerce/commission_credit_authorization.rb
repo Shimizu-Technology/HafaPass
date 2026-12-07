@@ -209,11 +209,13 @@ module Commerce
     # disputes, so the timestamp heuristic could approve a late-win credit
     # against a loss that was never actually absorbed.
     def dispute_loss_booked?
-      direct = PromoterCommissionSaleEffect.exists?(order_id: order.id, dispute_id: dispute.id) ||
+      direct = PromoterCommissionSaleEffect.where(order_id: order.id, dispute_id: dispute.id)
+          .where("reversed_cents > 0").exists? ||
         PromoterCommissionEntry.exists?(order_id: order.id, kind: PromoterCommissionEntry.kinds[:dispute_reversal],
           dispute_id: dispute.id)
       covered = PromoterCommissionSaleEffect.where(order_id: order.id)
         .where.not(refund_id: nil)
+        .where("reversed_cents > 0")
         .where("covered_dispute_ids && ARRAY[?]::bigint[]", [dispute.id]).exists?
       direct || covered
     end

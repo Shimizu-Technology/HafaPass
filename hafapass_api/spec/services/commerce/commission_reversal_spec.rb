@@ -397,6 +397,115 @@ RSpec.describe Commerce::CommissionReversal do
       expect(PromoterCommissionSaleEffect.where(order_id: completed_order.id,
         dispute_id: dispute.id).count).to eq(1)
     end
+
+    # Regression: a late-won dispute (loss_reversed_at set) alongside an
+    # eligible lost dispute must NOT trip the kind-3 DB guard on complete!
+    # (guard rejects kind-3 for a dispute with loss_reversed_at set, SQLSTATE 23514).
+    it "completes cleanly when a late-won dispute coexists with an eligible pre-fulfillment lost dispute" do
+      allow(StripeService).to receive(:payment_enabled?).and_return(true)
+      allow(StripeService).to receive(:create_payment_intent)
+        .and_return(OpenStruct.new(id: "pi_lw_coex_#{SecureRandom.hex(3)}",
+          client_secret: "secret_#{SecureRandom.hex(3)}"))
+      result = Commerce::OrderCreator.call(event: event,
+        line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
+        referral_code: promoter.code, buyer_email: "lw_coex@x", buyer_name: "LWCoex",
+        payment_required: true)
+      pending_order = result.order.reload
+      pending_payment = result.payment
+      pending_payment.update!(status: :succeeded, succeeded_at: Time.current)
+
+      late_won = Dispute.create!(order: pending_order, payment: pending_payment,
+        provider: "stripe", provider_dispute_id: "dp_lw_coex_#{SecureRandom.hex(3)}",
+        amount_cents: 1_000, currency: "usd", status: :lost,
+        opened_at: 2.days.ago, closed_at: 1.day.ago)
+      late_won.update!(loss_reversed_at: Time.current)
+      eligible = Dispute.create!(order: pending_order, payment: pending_payment,
+        provider: "stripe", provider_dispute_id: "dp_elig_coex_#{SecureRandom.hex(3)}",
+        amount_cents: 500, currency: "usd", status: :lost,
+        opened_at: 1.day.ago, closed_at: Time.current)
+
+      expect {
+        Commerce::OrderLifecycle.complete!(pending_order, payment: pending_payment)
+      }.not_to raise_error
+
+      completed = pending_order.reload
+      expect(completed.promoter_commission_entries.dispute_reversal.where(dispute_id: eligible.id).count).to eq(1)
+      expect(completed.promoter_commission_entries.dispute_reversal.where(dispute_id: late_won.id).count).to eq(0)
+    end
+
+    # Regression: a lost dispute on a non-owning payment must NOT trip the
+    # kind-3 DB guard (guard rejects kind-3 for non-sale-owning payments, SQLSTATE 23514).
+    it "completes cleanly when a lost dispute belongs to a non-owning payment while an eligible dispute exists" do
+      allow(StripeService).to receive(:payment_enabled?).and_return(true)
+      allow(StripeService).to receive(:create_payment_intent)
+        .and_return(OpenStruct.new(id: "pi_no_#{SecureRandom.hex(3)}",
+          client_secret: "secret_#{SecureRandom.hex(3)}"))
+      result = Commerce::OrderCreator.call(event: event,
+        line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
+        referral_code: promoter.code, buyer_email: "nop@x", buyer_name: "NoPay",
+        payment_required: true)
+      pending_order = result.order.reload
+      fulfilling_payment = result.payment
+      fulfilling_payment.update!(status: :succeeded, succeeded_at: Time.current)
+
+      eligible = Dispute.create!(order: pending_order, payment: fulfilling_payment,
+        provider: "stripe", provider_dispute_id: "dp_elig_own_#{SecureRandom.hex(3)}",
+        amount_cents: 500, currency: "usd", status: :lost,
+        opened_at: 1.day.ago, closed_at: Time.current)
+      payment_b = pending_order.payments.create!(
+        provider: "stripe", provider_environment: "live",
+        provider_platform_account_id: "acct",
+        provider_payment_id: "pi_b_#{SecureRandom.hex(3)}",
+        idempotency_key: "p:b:#{SecureRandom.hex(3)}",
+        amount_cents: 10_000, currency: "usd", status: :succeeded)
+      dispute_b = Dispute.create!(order: pending_order, payment: payment_b,
+        provider: "stripe", provider_dispute_id: "dp_b_#{SecureRandom.hex(3)}",
+        amount_cents: 1_000, currency: "usd", status: :lost,
+        opened_at: 1.day.ago, closed_at: Time.current)
+
+      expect {
+        Commerce::OrderLifecycle.complete!(pending_order, payment: fulfilling_payment)
+      }.not_to raise_error
+
+      completed = pending_order.reload
+      expect(completed.promoter_commission_entries.dispute_reversal.where(dispute_id: eligible.id).count).to eq(1)
+      expect(completed.promoter_commission_entries.dispute_reversal.where(dispute_id: dispute_b.id).count).to eq(0)
+    end
+
+    # Regression: a late-won dispute with no eligible counterpart writes no
+    # journal row and is treated as unapplied_late_win on a subsequent refund.
+    it "a late-won pre-completion dispute writes no catch-up journal and is excluded from the next refund target" do
+      allow(StripeService).to receive(:payment_enabled?).and_return(true)
+      allow(StripeService).to receive(:create_payment_intent)
+        .and_return(OpenStruct.new(id: "pi_lw_pre_#{SecureRandom.hex(3)}",
+          client_secret: "secret_#{SecureRandom.hex(3)}"))
+      result = Commerce::OrderCreator.call(event: event,
+        line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
+        referral_code: promoter.code, buyer_email: "lw_pre@x", buyer_name: "LWPre",
+        payment_required: true)
+      pending_order = result.order.reload
+      pending_payment = result.payment
+      pending_payment.update!(status: :succeeded, succeeded_at: Time.current)
+
+      late_won = Dispute.create!(order: pending_order, payment: pending_payment,
+        provider: "stripe", provider_dispute_id: "dp_lw_pre_#{SecureRandom.hex(3)}",
+        amount_cents: 500, currency: "usd", status: :lost,
+        opened_at: 2.days.ago, closed_at: 1.day.ago)
+      late_won.update!(loss_reversed_at: Time.current)
+
+      Commerce::OrderLifecycle.complete!(pending_order, payment: pending_payment)
+      completed = pending_order.reload
+
+      expect(completed.promoter_commission_entries.dispute_reversal.where(dispute_id: late_won.id).count).to eq(0)
+      expect(PromoterCommissionSaleEffect.where(order_id: completed.id, dispute_id: late_won.id).count).to eq(0)
+
+      refund = Refund.create!(order: completed, status: :succeeded, amount_cents: 5_000, currency: "usd",
+        provider: "cash", idempotency_key: "cash:lw_pre", succeeded_at: Time.current, reason: "buyer_requested")
+      completed.order_items.first.refund_items.create!(refund: refund, quantity: 0,
+        amount_cents: 5_000, organizer_proceeds_cents: 5_000, fee_cents: 0, organizer_fee_cents: 0, tax_cents: 0)
+      Commerce::CommissionReversal.call(order: completed.reload, source: refund)
+      expect(completed.reload.promoter_commission_entries.dispute_reversal.where(dispute_id: late_won.id).count).to eq(0)
+    end
   end
 
   describe "zero-delta applied movements" do
