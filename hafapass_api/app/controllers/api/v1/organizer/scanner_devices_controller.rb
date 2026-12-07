@@ -231,7 +231,7 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
   end
 
   def manifest_confirmation_key(event_id, generation, revision)
-    "admissions/manifest_confirmed/#{event_id}/#{generation}/age-#{Admissions::IdEvidence::FORMAT}-#{revision}"
+    "admissions/manifest_confirmed/#{event_id}/#{generation}/age-#{Admissions::IdEvidence::FORMAT}-#{revision}/sponsor-#{Admissions::ManifestBuilder::SPONSOR_MARKER_FORMAT}"
   end
 
   # Only a full build confirms that the newest stored list still matches the
@@ -240,6 +240,7 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
     markers = manifest.payload.slice("age_rule_format", "age_rule_revision")
     Rails.cache.write(manifest_confirmation_key(manifest.event_id, generation, markers.fetch("age_rule_revision")),
       markers.merge("digest" => manifest.digest, "version" => manifest.version,
+        "sponsor_marker_format" => Admissions::ManifestBuilder::SPONSOR_MARKER_FORMAT,
         "service_day_ends_at" => manifest.payload.dig("event", "service_day_ends_at")),
       expires_in: MANIFEST_REUSE_WINDOW)
   end
@@ -269,6 +270,7 @@ class Api::V1::Organizer::ScannerDevicesController < Api::V1::Organizer::BaseCon
   def confirmed_manifest_metadata(event)
     confirmed = Rails.cache.read(manifest_confirmation_key(event.id, event.admission_manifest_generation, event.age_rule_version))
     return unless confirmed.is_a?(Hash) && age_markers(event).all? { |key, value| confirmed[key.to_s] == value }
+    return unless confirmed["sponsor_marker_format"] == Admissions::ManifestBuilder::SPONSOR_MARKER_FORMAT
     return unless confirmed["service_day_ends_at"].present? && Time.iso8601(confirmed["service_day_ends_at"]) > Time.current
 
     confirmed

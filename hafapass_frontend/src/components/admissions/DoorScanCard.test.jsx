@@ -2,6 +2,57 @@ import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import DoorScanCard from './DoorScanCard'
 
+describe('DoorScanCard sponsor comp label', () => {
+  it('shows the sponsor_comp_label when present', () => {
+    render(
+      <DoorScanCard
+        ticket={{
+          ticket_id: 20,
+          attendee_name: 'Ana Flores',
+          ticket_type_name: 'VIP Entry',
+          sponsor_comp_label: 'Sponsor comp · Big Co',
+        }}
+      />,
+    )
+
+    expect(screen.getByText('Sponsor comp · Big Co')).toBeInTheDocument()
+  })
+
+  it('does not show a sponsor label when sponsor_comp_label is absent', () => {
+    render(
+      <DoorScanCard
+        ticket={{
+          ticket_id: 21,
+          attendee_name: 'Ben Cruz',
+          ticket_type_name: 'General Admission',
+        }}
+      />,
+    )
+
+    expect(screen.queryByText(/Sponsor comp/i)).not.toBeInTheDocument()
+  })
+
+  it('shows the sponsor label alongside the verifying state', () => {
+    render(
+      <DoorScanCard
+        ticket={{
+          ticket_id: 22,
+          attendee_name: 'Carmen Maga',
+          ticket_type_name: 'GA',
+          sponsor_comp_label: 'Sponsor comp · Acme Corp',
+          door_check_mode: 'instant',
+        }}
+        verifying
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('Sponsor comp · Acme Corp')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Confirm & Admit' })).toBeInTheDocument()
+  })
+})
+
 describe('DoorScanCard waiver missing flag', () => {
   it('shows amber Waiver missing: verify prompt (not a rejection) when waiver_signed is false', () => {
     const onConfirm = vi.fn()
