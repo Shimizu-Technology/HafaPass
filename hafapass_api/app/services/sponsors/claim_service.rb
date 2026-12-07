@@ -1,9 +1,6 @@
 # frozen_string_literal: true
 
 module Sponsors
-  # Public atomic claim issuance for sponsor packages. A valid claim link
-  # token (from the URL fragment) lets a public caller claim tickets across
-  # selling events and recipients in one atomic transaction.
   class ClaimService
     MAX_RECIPIENTS = 25
     MAX_LINES_PER_RECIPIENT = 20
@@ -14,6 +11,9 @@ module Sponsors
 
     LookupResult = Data.define(:package, :lines, :deadline, :caps, :age_requirements, :waiver_requirements)
     ClaimResult = Data.define(:blind_receipt, :replayed)
+
+    class ClaimConflict < StandardError; end
+    class ClaimInProgress < StandardError; end
 
     class << self
       def lookup(raw_token)
@@ -40,6 +40,22 @@ module Sponsors
 
       def policy_enabled?(organization_id)
         LaunchCapabilities.enabled?(:sponsor_public_claims, organization_id: organization_id)
+      end
+
+      def delivery_eligible?(order)
+        return false unless order.source == SPONSOR_CLAIM_SOURCE
+        return false unless order.sponsor_claim_id
+
+        claim = SponsorClaim.find_by(id: order.sponsor_claim_id)
+        return false unless claim
+
+        link = claim.sponsor_claim_link
+        return false unless link&.active?
+
+        package = claim.sponsor_package
+        return false unless policy_enabled?(package.organization_id)
+
+        true
       end
 
       private
@@ -70,18 +86,12 @@ module Sponsors
       end
 
       def resolve_age_requirements(package)
-        events = package.selling_events.to_a
-        events.flat_map do |event|
-          min_age = case event.age_restriction
-          when "eighteen_plus" then 18
-          when "twenty_one_plus" then 21
-          else 0
-          end
-          next [] unless min_age.positive?
-
-          [{ event_id: event.id, min_age: min_age, timezone: event.time_zone,
-             rule_version: event.age_rule_version }]
-        end
+        type_ids = package.lines.pluck(:ticket_type_id)
+        types = TicketType.where(id: type_ids).includes(:event, :included_events).to_a
+        types.flat_map do |ticket_type|
+          event = ticket_type.event
+          AgeRestrictions::Resolver.resolve_scope(event: event, ticket_types: [ticket_type])
+        end.uniq { |entry| [entry["selling_ticket_type_id"], entry["admission_event_id"]] }
       end
 
       def resolve_waiver_requirements(package)
@@ -97,7 +107,7 @@ module Sponsors
       @idempotency_key = idempotency_key.to_s
       @recipients_input = recipients
       @lines_input = lines
-      @age_acknowledgement = age_acknowledgement
+      @age_acknowledgement = normalize_age_acknowledgement(age_acknowledgement)
     end
 
     def call
@@ -110,40 +120,48 @@ module Sponsors
       entries = normalized_recipients
       line_requests = normalized_lines
 
-      key_digest = claim_key_digest(package, link)
-      request_digest = Digest::SHA256.hexdigest(
-        JSON.generate(CheckoutAttempt.send(:canonical,
-          { package_id: package.id, recipients: entries, lines: line_requests,
-            age: @age_acknowledgement&.slice(:confirmed, :scope) }))
-      )
+      key_digest = claim_key_digest(package)
+      request_digest = compute_request_digest(package, entries, line_requests)
 
       claim = find_or_create_claim!(package, link, key_digest, request_digest)
 
       if claim.status_completed?
-        recheck_credential!(link, package)
+        replay_under_lock!(claim, package, link)
         return ClaimResult.new(blind_receipt: claim.blind_receipt, replayed: true)
       end
 
       SiteSetting.instance
       issue!(claim, package, link, entries, line_requests, key_digest, request_digest)
     rescue PackageManager::Invalid, PackageManager::Forbidden, Commerce::OrderCreator::CheckoutError
-      claim&.reject! if claim&.status_processing?
+      release_or_reject_lease(claim, reject: true)
+      raise
+    rescue ClaimConflict, ClaimInProgress
       raise
     rescue StandardError
-      release_lease(claim)
+      release_or_reject_lease(claim, reject: false)
       raise
     end
 
     private
+
+    def normalize_age_acknowledgement(input)
+      return nil unless input.is_a?(Hash)
+
+      confirmed = input["confirmed"] || input[:confirmed]
+      scope = input["scope"] || input[:scope]
+      return nil unless confirmed && scope.is_a?(Array)
+
+      { "confirmed" => confirmed, "scope" => scope.map { |s| s.is_a?(Hash) ? s.transform_keys(&:to_s) : s } }
+    end
 
     def validate_inputs!
       raise PackageManager::Invalid, "A claim key is required." if @idempotency_key.blank?
       raise PackageManager::Invalid, "The claim key is too long." if @idempotency_key.bytesize > MAX_KEY_BYTES
     end
 
-    def claim_key_digest(package, link)
+    def claim_key_digest(package)
       OpenSSL::HMAC.hexdigest("SHA256", claim_secret,
-        "sponsor-claim-attempt/#{package.id}/#{link.generation}/#{@idempotency_key}")
+        "sponsor-claim-attempt/#{package.id}/#{@idempotency_key}")
     end
 
     def order_key_digest(key_digest, ordinal, event_id)
@@ -155,33 +173,43 @@ module Sponsors
       @claim_secret ||= Rails.application.key_generator.generate_key("sponsor-claim-issuance", 32)
     end
 
+    def compute_request_digest(package, entries, line_requests)
+      Digest::SHA256.hexdigest(
+        JSON.generate(CheckoutAttempt.send(:canonical,
+          { package_id: package.id, recipients: entries, lines: line_requests,
+            age: @age_acknowledgement&.slice("confirmed", "scope") }))
+      )
+    end
+
     def find_or_create_claim!(package, link, key_digest, request_digest)
       owner_digest = Digest::SHA256.hexdigest(SecureRandom.hex(32))
 
-      claim = SponsorClaim.find_or_create_by!(sponsor_package_id: package.id, claim_key_digest: key_digest) do |record|
-        record.assign_attributes(
-          sponsor_claim_link: link, request_digest: request_digest,
-          lease_owner_digest: owner_digest, lease_expires_at: SponsorClaim::LEASE_DURATION.from_now
-        )
+      claim = begin
+        SponsorClaim.find_or_create_by!(sponsor_package_id: package.id, claim_key_digest: key_digest) do |record|
+          record.assign_attributes(
+            sponsor_claim_link: link, request_digest: request_digest,
+            lease_owner_digest: owner_digest, lease_expires_at: SponsorClaim::LEASE_DURATION.from_now
+          )
+        end
+      rescue ActiveRecord::RecordNotUnique
+        SponsorClaim.find_by!(sponsor_package_id: package.id, claim_key_digest: key_digest)
       end
 
       unless claim.request_digest == request_digest
-        raise PackageManager::Invalid, "This claim key was used with different details. Use a new key."
+        raise ClaimConflict, "This claim key was used with different details. Use a new key."
       end
 
       return claim if claim.status_completed?
 
       claim.with_lock do
-        if claim.status_completed?
-          return claim
-        end
+        return claim if claim.status_completed?
 
         if claim.status_rejected?
           raise PackageManager::Invalid, "This claim was rejected; review the details and try again."
         end
 
         unless claim.acquire_lease!(owner_digest)
-          raise PackageManager::Invalid, "This claim is being processed. Please wait and retry."
+          raise ClaimInProgress, "This claim is being processed. Please wait and retry."
         end
       end
 
@@ -189,10 +217,25 @@ module Sponsors
       claim
     end
 
+    def replay_under_lock!(claim, package, link)
+      Passes::Locking.with_lock_retry do
+        SponsorPackage.transaction do
+          claim.lock!
+          package.organization.lock!("FOR KEY SHARE")
+
+          link.reload.lock!
+          package.reload
+
+          recheck_credential!(link, package)
+        end
+      end
+    end
+
     def recheck_credential!(link, package)
       raise PackageManager::Invalid, "This claim link has expired." if link.expired?
       raise PackageManager::Invalid, "This claim link has been revoked." unless link.active?
       raise PackageManager::Invalid, "This package is not accepting claims." unless package.open?
+      raise PackageManager::Invalid, "The claim deadline has passed." if package.cutoff?
 
       unless self.class.policy_enabled?(package.organization_id)
         raise PackageManager::Invalid, "Public claims are not available for this organization."
@@ -206,6 +249,7 @@ module Sponsors
       end
 
       orders = []
+      delivery_ids = []
       manager = PackageManager.new(package)
 
       lock_claim_issuance!(manager, claim, package, link, requested.keys.sort) do |events, types, holds|
@@ -221,7 +265,7 @@ module Sponsors
         allocations_by_type_id = holds.values.index_by(&:ticket_type_id)
         tiers_by_type_id = lock_active_tiers!(allocations_by_type_id.keys.map { |id| types.fetch(id) }, at: at)
 
-        entries.each do |entry|
+        entries.each_with_index do |entry, _idx|
           entry[:lines]
             .group_by { |allocation_id, _qty| types.fetch(holds.fetch(allocation_id).ticket_type_id).event_id }
             .sort.each do |event_id, event_lines|
@@ -258,7 +302,6 @@ module Sponsors
             claim_id: claim.id, allocation_ids: requested.keys.sort })
       end
 
-      enqueue_deliveries!(orders)
       ClaimResult.new(blind_receipt: claim.blind_receipt, replayed: false)
     end
 
@@ -269,12 +312,11 @@ module Sponsors
           raise PackageManager::Invalid, "Claim lease expired." unless claim.owns_lease?(@lease_owner_digest)
 
           package.organization.lock!("FOR KEY SHARE")
-          events, types, holds = manager.send(:lock_context_for_claim!, allocation_ids)
+          events, types, holds = manager.lock_context_for_claim!(allocation_ids)
 
-          link.lock!
+          link.reload.lock!
+          package.reload
           recheck_credential!(link, package)
-          raise PackageManager::Invalid, "The claim deadline has passed." if package.cutoff?
-          raise PackageManager::Invalid, "This package is closed." unless package.open?
 
           yield events, types, holds
         end
@@ -322,20 +364,17 @@ module Sponsors
       end
     end
 
-    def enqueue_deliveries!(orders)
-      ActiveRecord.after_all_transactions_commit do
-        orders.each do |order|
-          EmailService.send_order_confirmation_async(order)
-        rescue StandardError => e
-          Rails.logger.error("[SponsorClaim] Failed to enqueue delivery for order #{order.id}: #{e.class}: #{e.message}")
-        end
-      end
-    end
+    def release_or_reject_lease(claim, reject:)
+      return unless @lease_owner_digest && claim&.status_processing?
+      return unless claim.owns_lease?(@lease_owner_digest)
 
-    def release_lease(claim)
-      claim&.release_lease!(@lease_owner_digest) if @lease_owner_digest && claim&.status_processing?
+      if reject
+        claim.reject!
+      else
+        claim.release_lease!(@lease_owner_digest)
+      end
     rescue StandardError
-      # Best-effort release; expiry will clean up.
+      nil
     end
 
     def normalized_recipients

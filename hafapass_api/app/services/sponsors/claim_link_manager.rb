@@ -27,10 +27,14 @@ module Sponsors
 
     def self.rotate!(package, actor:)
       raise PackageManager::Invalid, "Sponsor claim link secrets are not configured." unless SponsorClaimLink.configured?
+      raise PackageManager::Invalid, "Public claims are not available." unless ClaimService.policy_enabled?(package.organization_id)
 
       manager = PackageManager.new(package, actor: actor)
       manager.send(:with_context, candidate: nil) do
         manager.send(:authorize_inventory!)
+
+        raise PackageManager::Invalid, "Open the package before rotating a claim link." unless package.open?
+        raise PackageManager::Invalid, "The claim deadline has passed." if package.cutoff?
 
         old_link = package.sponsor_claim_links.active.first
         raise PackageManager::Invalid, "There is no active claim link to rotate." unless old_link

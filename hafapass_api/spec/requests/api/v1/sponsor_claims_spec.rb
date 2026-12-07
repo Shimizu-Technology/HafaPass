@@ -130,8 +130,9 @@ RSpec.describe "Sponsor Claims API", type: :request do
         idempotency_key: "claim-1",
         recipients: [{ name: "Ben", email: "ben@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
       }, as: :json
-      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["error"]).to include("different details")
+      expect(response.parsed_body["code"]).to eq("claim_conflict")
     end
 
     it "does not require authentication" do
@@ -144,6 +145,31 @@ RSpec.describe "Sponsor Claims API", type: :request do
       }, as: :json
 
       expect(response).to have_http_status(:created)
+    end
+
+    it "returns Referrer-Policy no-referrer" do
+      hold, link = setup_package!
+
+      post "/api/v1/sponsor_claims", params: {
+        token: link.raw_token,
+        idempotency_key: "claim-1",
+        recipients: [{ name: "Ana", email: "ana@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+      }, as: :json
+
+      expect(response.headers["Referrer-Policy"]).to eq("no-referrer")
+    end
+
+    it "validates non-object recipient elements with 422" do
+      _hold, link = setup_package!
+
+      post "/api/v1/sponsor_claims", params: {
+        token: link.raw_token,
+        idempotency_key: "claim-1",
+        recipients: ["not-an-object"]
+      }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("must be an object")
     end
 
     it "rejects claims after policy switch off" do

@@ -57,6 +57,8 @@ class SponsorClaimLink < ApplicationRecord
     end
 
     def find_by_token(raw_token)
+      return nil unless raw_token.is_a?(String) && raw_token.present? && !raw_token.match?(/[[:cntrl:]]/)
+
       digest = digest_token(raw_token)
       link = find_by(token_digest: digest)
       return nil unless link && ActiveSupport::SecurityUtils.secure_compare(link.token_digest, digest)

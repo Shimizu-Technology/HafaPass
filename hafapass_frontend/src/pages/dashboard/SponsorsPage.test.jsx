@@ -327,4 +327,58 @@ describe('Sponsors workspace', () => {
       expect(apiClient.request.mock.calls[0][0].data.recipients[0].lines).toEqual([{ allocation_id: 7, quantity: 4 }])
     })
   })
+
+  describe('claim link lifecycle', () => {
+    function openWithClaimLink(overrides = {}) {
+      detail = {
+        ...detail, state: 'open', lines: [line], eligible_holds: [],
+        public_claims_enabled: true, claim_link_active: false, cutoff: false,
+        accepts_assignments: false, linking_enabled: true,
+        ...overrides,
+      }
+      apiClient.get.mockReset().mockImplementation(async url => ({ data: url === path ? detail : directory }))
+    }
+
+    it('shows create button when no active link and package is open', async () => {
+      openWithClaimLink()
+      mount()
+      await waitFor(() => expect(screen.getByText('Public claim link')).toBeTruthy())
+      expect(screen.getByRole('button', { name: 'Create claim link' })).toBeTruthy()
+    })
+
+    it('hides claim link panel when public_claims_enabled is false', async () => {
+      openWithClaimLink({ public_claims_enabled: false })
+      mount()
+      expect(await screen.findByRole('heading', { name: 'Two-night package' })).toBeTruthy()
+      expect(screen.queryByText('Public claim link')).toBeNull()
+    })
+
+    it('shows reveal and revoke when link is active', async () => {
+      openWithClaimLink({ claim_link_active: true })
+      mount()
+      await waitFor(() => expect(screen.getByText('Public claim link')).toBeTruthy())
+      expect(screen.getByRole('button', { name: 'Reveal link' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Rotate link' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Revoke link' })).toBeTruthy()
+    })
+
+    it('reveals the claim URL on click', async () => {
+      openWithClaimLink({ claim_link_active: true })
+      apiClient.request.mockResolvedValueOnce({ data: { claim_url: 'https://app.test/claim#token=abc123' } })
+      const user = userEvent.setup()
+      mount()
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Reveal link' })).toBeTruthy())
+      await user.click(screen.getByRole('button', { name: 'Reveal link' }))
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(1))
+      expect(apiClient.request.mock.calls[0][0].method).toBe('get')
+    })
+
+    it('shows hint when package is not open', async () => {
+      openWithClaimLink({ state: 'draft' })
+      mount()
+      await waitFor(() => expect(screen.getByText('Public claim link')).toBeTruthy())
+      expect(screen.getByText(/Open the package/)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Create claim link' })).toBeNull()
+    })
+  })
 })

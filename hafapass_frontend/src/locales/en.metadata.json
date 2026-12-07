@@ -1423,5 +1423,79 @@
         "context": "Button that adds the ticket to Google Wallet. Keep Google's product name as Google localizes it."
       }
     }
+  },
+  "sponsorClaim": {
+    "title": {
+      "context": "Page heading for the public sponsor ticket claim form."
+    },
+    "loading": {
+      "context": "Loading spinner text while the claim page loads package details."
+    },
+    "invalidLink": {
+      "context": "Error shown when the claim URL has no token fragment."
+    },
+    "lookupFailed": {
+      "context": "Generic error when the claim link lookup API call fails."
+    },
+    "claimFailed": {
+      "context": "Generic error when the claim submission API call fails."
+    },
+    "ageRefreshRequired": {
+      "context": "Error shown when the server requires a fresh age acknowledgement."
+    },
+    "photoIdRequired": {
+      "context": "Label next to age requirement indicating photo ID is needed at the door."
+    },
+    "waiversRequired": {
+      "context": "Notice that required event waivers will be emailed to each recipient."
+    },
+    "packageInfo": {
+      "context": "Subtitle showing the sponsor name and package name. {{sponsor}} is the sponsor org name, {{package}} is the package name."
+    },
+    "recipientLabel": {
+      "context": "Heading for each recipient card. {{n}} is the 1-based ordinal."
+    },
+    "namePlaceholder": {
+      "context": "Placeholder for the recipient full name input."
+    },
+    "emailPlaceholder": {
+      "context": "Placeholder for the recipient email input."
+    },
+    "phonePlaceholder": {
+      "context": "Placeholder for the optional recipient phone input."
+    },
+    "addRecipient": {
+      "context": "Button to add another recipient to the claim form."
+    },
+    "remove": {
+      "context": "Button to remove a recipient from the claim form."
+    },
+    "claimButton": {
+      "context": "Primary submit button for the claim form."
+    },
+    "claiming": {
+      "context": "Submit button text while the claim is being processed."
+    },
+    "claimSuccess": {
+      "context": "Heading shown after a successful new claim."
+    },
+    "alreadyClaimed": {
+      "context": "Heading shown when the same claim is replayed (tickets were already claimed)."
+    },
+    "checkEmail": {
+      "context": "Instruction that recipients will receive their tickets by email."
+    },
+    "ticketCount": {
+      "context": "Per-recipient ticket count in the receipt. {{count}} is the number of tickets."
+    },
+    "ageCheckbox": {
+      "context": "Checkbox label the user must confirm before submitting when age restrictions apply."
+    },
+    "claimConflict": {
+      "context": "Error shown when the idempotency key was already used with a different payload (409 conflict)."
+    },
+    "claimInProgress": {
+      "context": "Error shown when another request with the same key is currently being processed (409 in-progress)."
+    }
   }
 }
