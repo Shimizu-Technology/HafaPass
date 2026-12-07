@@ -962,10 +962,28 @@
       "action": "keep",
       "pii_columns": []
     },
+    "promoter_commission_adjustments": {
+      "category": "financial record",
+      "period": "7_years_after_year_end",
+      "trigger": "approved_at",
+      "action": "keep",
+      "pii_columns": [
+        "approved_reason"
+      ]
+    },
     "promoter_commission_entries": {
       "category": "financial record",
       "period": "7_years_after_year_end",
       "trigger": "occurred_at",
+      "action": "keep",
+      "pii_columns": [
+        "authorization_reason"
+      ]
+    },
+    "promoter_commission_sale_effects": {
+      "category": "financial record",
+      "period": "7_years_after_year_end",
+      "trigger": "applied_at",
       "action": "keep",
       "pii_columns": []
     },
@@ -3173,6 +3191,21 @@
       "units": "financial",
       "ticket_quantity": "financial"
     },
+    "promoter_commission_adjustments": {
+      "id": "system",
+      "order_id": "system",
+      "referral_attribution_id": "system",
+      "authorized_by_user_id": "system",
+      "reconciliation_exception_id": "system",
+      "dispute_id": "financial",
+      "request_key": "system",
+      "request_digest": "system",
+      "approved_reason": "pii",
+      "authorized_credit_cents": "financial",
+      "approved_at": "system",
+      "created_at": "system",
+      "updated_at": "system"
+    },
     "promoter_commission_entries": {
       "id": "system",
       "amount_cents": "financial",
@@ -3184,6 +3217,23 @@
       "order_id": "system",
       "promoter_id": "system",
       "refund_id": "financial",
+      "dispute_id": "financial",
+      "commission_adjustment_id": "financial",
+      "authorized_by_user_id": "system",
+      "authorization_reason": "pii",
+      "updated_at": "system"
+    },
+    "promoter_commission_sale_effects": {
+      "id": "system",
+      "order_id": "system",
+      "referral_attribution_id": "system",
+      "promoter_id": "system",
+      "refund_id": "financial",
+      "dispute_id": "financial",
+      "reversed_cents": "financial",
+      "applied_at": "system",
+      "covered_dispute_ids": "financial",
+      "created_at": "system",
       "updated_at": "system"
     },
     "promoters": {
@@ -3228,6 +3278,7 @@
       "attributed_at": "system",
       "campaign": "pii",
       "code_snapshot": "pii",
+      "commission_bps_snapshot": "financial",
       "created_at": "system",
       "medium": "pii",
       "order_id": "system",

@@ -370,7 +370,7 @@ export function PartnerSalesReport({ data }) {
     </p>
     <p className="text-neutral-700">
       {data.calculated_at && <>Calculated {calculatedAt(data.calculated_at, data.event?.timezone)}. </>}
-      Booked commission: {data.commission_base || 'earned commission less refund reversals. Payouts are shown separately.'}
+      Booked commission: {data.commission_base || 'earned commission less refund and dispute reversals plus approved finance credits. Payouts are shown separately.'}
     </p>
     {partners.length === 0 ? <p>No partner links yet. Add them in Sales Tools.</p>
       : <Table label="Sales by partner">

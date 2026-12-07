@@ -883,6 +883,13 @@ class AuditActions
         "promoter.deleted" => "Deleted a promoter."
       }
 
+    # p1.14. Finance-authorized commission reversal credit (scoped `:manage_finance`).
+    define registry, area: "refunds", audience: %w[org_owner org_finance],
+      tenant: true, event_required: true,
+      snapshots: %w[authorized_credit_cents credit_cents], metadata: %w[order_id promoter_id dispute_id request_key], actions: {
+        "commission_credit.approved" => "Approved a finance credit against an over-reversed commission balance."
+      }
+
     define registry, area: "marketing_partners", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
       snapshots: %w[event_id distribution_partner_id active expires_at], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {
