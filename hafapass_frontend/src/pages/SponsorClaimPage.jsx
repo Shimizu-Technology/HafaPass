@@ -130,6 +130,8 @@ export default function SponsorClaimPage() {
       const msg = err.response?.data?.error
       if (code === 'age_confirmation_refresh_required') {
         setAgeConfirmed(false)
+        rotateKey()
+        lookup()
         setError(t('sponsorClaim.ageRefreshRequired', 'Please refresh to confirm age'))
       } else if (code === 'claim_conflict') {
         rotateKey()

@@ -100,28 +100,38 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
   end
 
   describe "in-flight same key with expired lease takeover" do
-    it "second caller takes over after lease expiry" do
+    it "second caller takes over the same claim row after lease expiry" do
       hold = hold_for(quantity: 5)
       link_and_open!(hold)
       link = create_claim_link!
       token = link.raw_token
 
-      key_digest = OpenSSL::HMAC.hexdigest("SHA256",
-        Rails.application.key_generator.generate_key("sponsor-claim-issuance", 32),
-        "sponsor-claim-attempt/#{package.id}/same-key")
+      idempotency_key = "same-key"
+      recipients_input = [recipient("Ana", "ana@test.com", hold, 1)]
+
+      service = Sponsors::ClaimService.new(
+        raw_token: token, idempotency_key: idempotency_key,
+        recipients: recipients_input, lines: []
+      )
+      key_digest = service.send(:claim_key_digest, package)
+      entries = service.send(:normalized_recipients)
+      line_requests = service.send(:normalized_lines)
+      request_digest = service.send(:compute_request_digest, package, entries, line_requests)
 
       claim_record = SponsorClaim.create!(
         sponsor_package: package, sponsor_claim_link: link,
         claim_key_digest: key_digest,
-        request_digest: "a" * 64,
-        lease_owner_digest: Digest::SHA256.hexdigest("stale-owner"),
+        request_digest: request_digest,
+        lease_owner_digest: Digest::SHA256.hexdigest("dead-worker"),
         lease_expires_at: 5.minutes.ago,
-        status: :rejected
+        status: :processing
       )
 
-      result = claim(token, key: "same-key-2", recipients: [recipient("Ana", "ana@test.com", hold, 1)])
+      result = claim(token, key: idempotency_key, recipients: recipients_input)
 
       expect(result.replayed).to be(false)
+      expect(SponsorClaim.count).to eq(1)
+      expect(claim_record.reload.status_completed?).to be(true)
       expect(Order.where(source: "sponsor_claim").count).to eq(1)
     end
   end
