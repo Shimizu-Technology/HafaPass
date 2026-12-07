@@ -3,9 +3,10 @@
 # Bundled fonts for generated PDFs (tickets, receipts, attachment notices and
 # door lists). Noto Sans covers Latin and CHamoru text; Japanese, Korean,
 # Traditional and Simplified Chinese and emoji come from fallback fonts that
-# are only loaded when the text needs them. Han characters are shared by several of those fonts, so the font for
-# the text's language goes first to get the regional glyph shapes right. See
-# app/assets/fonts/tickets/README.md for sources and licences.
+# are only loaded when the text needs them. Han characters are shared by
+# several of those fonts, so the font for the text's language goes first to
+# get the regional glyph shapes right. See app/assets/fonts/tickets/README.md
+# for sources and licences.
 module PdfFonts
   class UnsupportedCharacterError < StandardError; end
 

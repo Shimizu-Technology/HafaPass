@@ -111,8 +111,8 @@ class ReceiptPdfGenerator
   end
 
   def payment_type(type)
-    key = "emails.receipt.payment_type.#{type}"
-    t(I18n.exists?(key, :en) ? key : "emails.receipt.payment_type.other")
+    key = type.present? ? "emails.receipt.payment_type.#{type}" : nil
+    t(key && I18n.t(key, locale: :en, default: nil).is_a?(String) ? key : "emails.receipt.payment_type.other")
   end
 
   def money(cents)

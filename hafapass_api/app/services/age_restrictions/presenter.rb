@@ -14,10 +14,9 @@ module AgeRestrictions
       end
 
       def copy_for(no_refund_disclosed:, locale: AppLocale::DEFAULT)
-        heading = I18n.t(
+        heading = I18nTargetFallback.translate(
           "emails.age_disclosure.heading",
-          locale: AppLocale.enabled_i18n_locale(locale),
-          default: "Age requirement & photo ID"
+          locale: AppLocale.enabled_i18n_locale(locale)
         )
         if no_refund_disclosed
           {

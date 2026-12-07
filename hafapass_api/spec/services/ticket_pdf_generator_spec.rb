@@ -153,9 +153,20 @@ RSpec.describe TicketPdfGenerator do
       } } }
     end
 
+    def annotation_uris(reader)
+      reader.pages.flat_map do |page|
+        Array(reader.objects.deref(page.attributes[:Annots])).filter_map do |annot_ref|
+          annot = reader.objects.deref(annot_ref)
+          action = reader.objects.deref(annot[:A])
+          action[:URI] if action.is_a?(Hash)
+        end
+      end
+    end
+
     before do
       event.update!(title: PdfCjkHelpers::MIXED, venue_name: "グアム日本会館", venue_address: "タモン 東京通り 1-2",
-        latitude: 13.514321, longitude: 144.806543, getting_there_notes: "#{PdfCjkHelpers::HIRAGANA}の駐車場をご利用ください")
+        latitude: 13.514321, longitude: 144.806543, getting_there_notes: "#{PdfCjkHelpers::HIRAGANA}の駐車場をご利用ください",
+        age_restriction: "twenty_one_plus")
       ticket_type.update!(name: "#{PdfCjkHelpers::HIRAGANA} #{PdfCjkHelpers::KATAKANA} #{PdfCjkHelpers::KANJI}")
       ticket.update!(attendee_name: "山田 #{PdfCjkHelpers::LONG_CJK}")
       order.update!(locale: "ja")
@@ -170,8 +181,10 @@ RSpec.describe TicketPdfGenerator do
         text = expect_clean_cjk_pdf(reader)
         expect(text).to include(PdfCjkHelpers::MIXED, ticket_type.name, "グアム日本会館", "タモン 東京通り 1-2",
           "テストチケット（ひらがな）", "カタカナテスト専用です", "チケット番号", "道順を見る", "2026年10月12日", "18:00 – 20:00",
+          "21歳以上 · 写真付き身分証明書が必要",
           "販売元：#{event.organizer_profile.business_name} · チケットサービス：HåfaPass", "HP-T#{ticket.id}")
         expect(text).not_to include("TEST TICKET - REHEARSAL ONLY", "Get directions", ticket.attendee_name, ticket.scan_credential)
+        expect(annotation_uris(reader)).to include("https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543&hl=ja")
         expect(embedded_font_names(reader)).to include(a_string_matching(/NotoSansJP/), a_string_matching(/NotoSans-Bold/))
       end
     end
@@ -197,7 +210,8 @@ RSpec.describe TicketPdfGenerator do
 
       with_runtime_translations(:ja, ticket_documents: { pdf: { rehearsal_title: header } }) do
         reader = read_pdf
-        expect_clean_cjk_pdf(reader)
+        text = expect_clean_cjk_pdf(reader)
+        expect(text).to include("テストチケット・リハーサル専用")
         expect(reader.page_count).to eq(1)
       end
     end
@@ -207,8 +221,9 @@ RSpec.describe TicketPdfGenerator do
         reader = read_pdf
         text = expect_clean_cjk_pdf(reader)
         expect(text).to include("TEST TICKET - REHEARSAL ONLY", "TICKET #", "Get directions", "Monday, October 12, 2026",
-          "6:00 PM – 8:00 PM", PdfCjkHelpers::MIXED, ticket_type.name)
-        expect(text).not_to include("テストチケット", "チケット番号", "道順を見る")
+          "6:00 PM – 8:00 PM", "21+ · photo ID required", PdfCjkHelpers::MIXED, ticket_type.name)
+        expect(text).not_to include("テストチケット", "チケット番号", "道順を見る", "21歳以上")
+        expect(annotation_uris(reader)).to include("https://www.google.com/maps/dir/?api=1&destination=13.514321,144.806543&hl=en")
       end
     end
 

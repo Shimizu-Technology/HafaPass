@@ -89,8 +89,13 @@ module I18nTargetFallback
   # placeholders, otherwise the English source. Never returns a
   # "translation missing" marker for keys that exist in English.
   def translate(key, locale:, **params)
-    english = I18n.t(key, locale: :en)
-    localized = I18n.t(key, locale: locale, fallback: false, default: "") unless locale.to_s == "en"
+    english = I18n.t(key, locale: :en, default: nil)
+    return I18n.t(key, locale: :en, **params) unless english.is_a?(String)
+
+    target_locale = locale.presence&.to_sym || :en
+    localized = if target_locale != :en && I18n.exists?(key, target_locale, fallback: false)
+      I18n.t(key, locale: target_locale, default: "")
+    end
     template = compatible_string?(english, localized) ? localized : english
     params.empty? ? template : I18n.interpolate(template, params)
   rescue I18n::MissingInterpolationArgument, I18n::ReservedInterpolationKey

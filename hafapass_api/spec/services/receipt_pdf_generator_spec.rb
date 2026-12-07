@@ -2,7 +2,7 @@ require "rails_helper"
 
 RSpec.describe ReceiptPdfGenerator do
   let(:event) do
-    create(:event, :published, title: PdfCjkHelpers::MIXED, starts_at: Time.utc(2026, 10, 12, 8))
+    create(:event, :published, title: PdfCjkHelpers::MIXED, starts_at: Time.utc(2026, 10, 12, 8), age_restriction: "twenty_one_plus")
   end
   let(:ticket_type) { create(:ticket_type, event: event, name: "#{PdfCjkHelpers::HIRAGANA} #{PdfCjkHelpers::KATAKANA} #{PdfCjkHelpers::KANJI}") }
   let(:order) do
@@ -23,6 +23,9 @@ RSpec.describe ReceiptPdfGenerator do
       payment_method: "お支払い方法：%{method}",
       not_recorded: "#{PdfCjkHelpers::HIRAGANA}記録なし",
       no_refunds: "払い戻し：#{PdfCjkHelpers::KATAKANA}なし"
+    }, age_disclosure: {
+      heading: "年齢制限および身分証",
+      badge: "%{age}歳以上 · 写真付き身分証明書が必要"
     } } }
   end
 
@@ -40,7 +43,8 @@ RSpec.describe ReceiptPdfGenerator do
       expect(text).to include("HåfaPass 購入日本語チケット・領収書", "注文番号：#{order.reference}", "注文日：2026年10月1日 14:30 ChST",
         "イベント：#{PdfCjkHelpers::MIXED} · 2026年10月12日 18:00 ChST",
         "#{ticket_type.name} × 2（単価 #{UsdMoney.format_cents(2500)}）：#{UsdMoney.format_cents(5000)}",
-        "お支払い合計：#{UsdMoney.format_cents(order.total_cents)}", "ひらがな記録なし", "払い戻し：カタカナなし")
+        "お支払い合計：#{UsdMoney.format_cents(order.total_cents)}", "ひらがな記録なし", "払い戻し：カタカナなし",
+        "年齢制限および身分証", "21歳以上 · 写真付き身分証明書が必要")
       expect(text).not_to include("Order number", "Total paid", order.buyer_name)
       expect(embedded_font_names(reader)).to include(a_string_matching(/NotoSansJP/))
     end
