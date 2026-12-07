@@ -181,7 +181,8 @@ function ReportSession({ views, event, path, beginRequest }) {
   const question = data?.registration_questions?.find(row => String(row.question_id) === filter('question_id'))
   const answerLabel = question?.kind === 'checkbox' ? (({ true: 'Yes', false: 'No' })[answerValue] || answerValue) : answerValue
   const chipLabel = question ? `${question.prompt} · ${answerLabel}` : `Answer · ${answerLabel}`
-  const selectedFilters = [
+  // Payouts and partner sales ignore the shared filters, so their printout never lists them.
+  const selectedFilters = payouts || partners ? [] : [
     event.ticket_types?.find(type => String(type.id) === filter('ticket_type_id'))?.name,
     CHANNELS[filter('channel')], STATUSES[filter('status')], roster && filter('question_id') && chipLabel,
     roster && filter('search') && `Search · ${filter('search')}`,

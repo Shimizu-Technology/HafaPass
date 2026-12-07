@@ -10,11 +10,16 @@ module PartnerLinks
   # A sale is one ReferralAttribution whose order has fulfillment evidence:
   # completed_at (kept when a fulfilled order is later cancelled or refunded)
   # or a settled status on a legacy order without it. Pending, abandoned,
-  # expired and never-fulfilled orders are left out, as are Stripe test-mode
+  # expired and never-fulfilled orders (classified, or legacy ones matched by
+  # Commerce::NeverFulfilledCapture) are left out, as are Stripe test-mode
   # orders in production (Order.excluding_test_payments, like the other
   # finance reports). Free, cash and card sales stay. Distribution and fan
   # referral attribution never enter: only partner landings and partner
   # attributions are read.
+  #
+  # Refunds and disputes count only when the sale's own payment carries them
+  # (hafapass_sale_owner_payment), outside the repayment fence, and with no
+  # open never_fulfilled_sale_effects_held hold still waiting on ownership.
   class ReportService
     SETTLED_STATUSES = %w[completed partially_refunded refunded].freeze
     UNFULFILLED_STATUSES = %w[pending expired].freeze
@@ -25,9 +30,6 @@ module PartnerLinks
     COMPLETED_AT_SQL = "COALESCE(orders.completed_at, (SELECT MIN(COALESCE(capture.succeeded_at, capture.created_at)) " \
       "FROM payments capture WHERE capture.order_id = orders.id AND capture.status IN (#{CAPTURED_STATUS_VALUES.join(', ')})), " \
       "orders.created_at)"
-    RETURNED_TICKET_SQL = "tickets.status = #{Ticket.statuses.fetch('cancelled')} OR tickets.id IN " \
-      "(SELECT refund_tickets.ticket_id FROM refund_tickets INNER JOIN refunds ON refunds.id = refund_tickets.refund_id " \
-      "WHERE refund_tickets.released_at IS NULL AND refunds.status = #{Refund.statuses.fetch('succeeded')})"
     # An accepted admit that no accepted reversal undid, or a legacy check-in
     # recorded before admission actions existed.
     ACCEPTED_ACTION = AdmissionAction.results.fetch("accepted")
@@ -38,6 +40,11 @@ module PartnerLinks
       "AND undo.result = #{ACCEPTED_ACTION})) OR (tickets.first_admitted_at IS NOT NULL " \
       "AND NOT EXISTS (SELECT 1 FROM admission_actions earlier WHERE earlier.ticket_id = tickets.id))"
     ATTRIBUTION_JOIN = "INNER JOIN referral_attributions ON referral_attributions.order_id = %s"
+    HELD_SQL = "NOT EXISTS (SELECT 1 FROM reconciliation_exceptions held WHERE held.order_id = %<table>s.order_id " \
+      "AND held.code = '#{FinancialIntegrity::SALE_EFFECTS_HELD_CODE}' AND held.status = #{ReconciliationException.statuses.fetch('open')} " \
+      "AND held.details->>'source_type' = '%<type>s' AND held.details->>'source_id' = %<table>s.id::text)"
+    COMMISSION_BASE = "Earned on organizer proceeds from tickets and items (donations excluded), less refund reversals. " \
+      "Payouts are shown separately."
 
     CSV_WIDTH = 16 + (DISPUTE_BUCKETS.length * 2) + CommissionSummary::EMPTY.length
     CSV_DATED_COLUMNS = { visits: 5, sales: 6, gross: 7, refunds: 8, refunded: 9 }.freeze
@@ -47,6 +54,7 @@ module PartnerLinks
     def self.sales(event)
       orders = Order.excluding_test_payments.where(event_id: event.id, never_fulfilled_at: nil).where.not(status: UNFULFILLED_STATUSES)
         .where("orders.completed_at IS NOT NULL OR orders.status IN (?)", SETTLED_STATUSES.map { |status| Order.statuses.fetch(status) })
+        .where.not(Commerce::NeverFulfilledCapture.order_sql)
       ReferralAttribution.where(promoter_id: event.promoters.select(:id), order_id: orders.select(:id))
     end
 
@@ -55,7 +63,7 @@ module PartnerLinks
     def initialize(event:, at: Time.current)
       @event = event
       @calculated_at = at
-      @zone = ActiveSupport::TimeZone[event.timezone.presence || "Pacific/Guam"] || ActiveSupport::TimeZone["Pacific/Guam"]
+      @zone = event.event_time_zone
     end
 
     def as_json(*)
@@ -67,7 +75,8 @@ module PartnerLinks
         rows = partners.map { |partner| partner_row(partner) }
         {
           event: { id: event.id, timezone: zone.tzinfo.identifier, currency: "usd" },
-          calculated_at: calculated_at.iso8601,
+          calculated_at: calculated_at.in_time_zone(zone).iso8601,
+          commission_base: COMMISSION_BASE,
           partners: rows,
           totals: totals(rows),
           visits_by_date: dated(visits_by_date, :visits),
@@ -82,7 +91,8 @@ module PartnerLinks
       header = ["Row", "Partner", "Code", "Category", "Date (#{tz})", "Visits", "Sales", "Gross charged", "Refunds", "Refunded",
         "Net charged", "Units sold", "Units refunded or cancelled", "Net units", "Admission credentials", "Admitted",
         *DISPUTE_BUCKETS.flat_map { |bucket| ["#{bucket.humanize} disputes", "#{bucket.humanize} dispute amount"] },
-        "Commission earned", "Commission reversed", "Booked commission balance", "Commission paid out"]
+        "Commission earned", "Commission reversed", "Booked commission (earned less reversed)", "Commission paid out (separate)",
+        "Calculated at (#{tz})"]
       names = partners.index_by(&:id)
       rows = report[:partners].map { |row| csv_total("Partner total", row, names[row[:partner_id]]) }
       rows << csv_total("All partners", report[:totals], nil)
@@ -93,6 +103,7 @@ module PartnerLinks
       report[:refunds_by_refund_date].each do |row|
         rows << csv_dated("Refund date", row, names, refunds: row[:refunds], refunded: money(row[:refunded_cents]))
       end
+      rows.each { |row| row << report[:calculated_at] }
       [header, rows]
     end
 
@@ -157,9 +168,7 @@ module PartnerLinks
     def refunds_by_date
       @refunds_by_date ||= begin
         date = local_date("COALESCE(refunds.succeeded_at, refunds.created_at)")
-        Refund.succeeded.on_sale.owned_by_sale.excluding_repayment_fenced
-          .where(order_id: attributions.select(:order_id))
-          .joins(format(ATTRIBUTION_JOIN, "refunds.order_id"))
+        sale_refunds.joins(format(ATTRIBUTION_JOIN, "refunds.order_id"))
           .group("referral_attributions.promoter_id", Arel.sql(date))
           .pluck("referral_attributions.promoter_id", Arel.sql(date), Arel.sql("COUNT(*)"), Arel.sql("SUM(refunds.amount_cents)"))
           .to_h { |promoter_id, day, count, cents| [[promoter_id, day], { refunds: count, refunded_cents: cents.to_i }] }
@@ -169,7 +178,7 @@ module PartnerLinks
     # Ticket and pass roots: an admission child is never a purchased unit.
     def unit_totals
       @unit_totals ||= sale_tickets.where(parent_ticket_id: nil).group("referral_attributions.promoter_id")
-        .pluck("referral_attributions.promoter_id", Arel.sql("COUNT(*)"), Arel.sql("COUNT(*) FILTER (WHERE #{RETURNED_TICKET_SQL})"))
+        .pluck("referral_attributions.promoter_id", Arel.sql("COUNT(*)"), Arel.sql("COUNT(*) FILTER (WHERE #{returned_ticket_sql})"))
         .to_h { |promoter_id, sold, returned| [promoter_id, [sold, returned]] }
     end
 
@@ -178,6 +187,18 @@ module PartnerLinks
       @admission_totals ||= sale_tickets.scannable.group("referral_attributions.promoter_id")
         .pluck("referral_attributions.promoter_id", Arel.sql("COUNT(*)"), Arel.sql("COUNT(*) FILTER (WHERE #{ADMITTED_SQL})"))
         .to_h { |promoter_id, credentials, admitted| [promoter_id, [credentials, admitted]] }
+    end
+
+    # Succeeded refunds the sale owns. A ticket is returned when it was
+    # cancelled or one of these refunds selected it.
+    def sale_refunds
+      Refund.succeeded.on_sale.owned_by_sale.excluding_repayment_fenced.where(format(HELD_SQL, table: "refunds", type: "Refund"))
+        .where(order_id: attributions.select(:order_id))
+    end
+
+    def returned_ticket_sql
+      @returned_ticket_sql ||= "tickets.status = #{Ticket.statuses.fetch('cancelled')} OR tickets.id IN " \
+        "(#{RefundTicket.active.where(refund_id: sale_refunds.select(:id)).select(:ticket_id).to_sql})"
     end
 
     def sale_tickets
@@ -192,7 +213,8 @@ module PartnerLinks
         bucket = "CASE WHEN disputes.status = #{Dispute.statuses.fetch('open')} THEN 'open' " \
           "WHEN disputes.status = #{Dispute.statuses.fetch('won')} THEN 'won' " \
           "WHEN disputes.loss_reversed_at IS NOT NULL THEN 'late_win' ELSE 'lost' END"
-        Dispute.on_sale.excluding_repayment_fenced.where(order_id: attributions.select(:order_id))
+        Dispute.on_sale.owned_by_sale.excluding_repayment_fenced.where(format(HELD_SQL, table: "disputes", type: "Dispute"))
+          .where(order_id: attributions.select(:order_id))
           .joins(format(ATTRIBUTION_JOIN, "disputes.order_id"))
           .group("referral_attributions.promoter_id", Arel.sql(bucket))
           .pluck("referral_attributions.promoter_id", Arel.sql(bucket), Arel.sql("COUNT(*)"), Arel.sql("SUM(disputes.amount_cents)"))
@@ -205,7 +227,7 @@ module PartnerLinks
     end
 
     def local_date(timestamp_sql)
-      "((#{timestamp_sql}) AT TIME ZONE 'UTC' AT TIME ZONE #{ActiveRecord::Base.connection.quote(zone.tzinfo.identifier)})::date"
+      ActiveRecord::Base.sanitize_sql_array(["((#{timestamp_sql}) AT TIME ZONE 'UTC' AT TIME ZONE ?)::date", zone.tzinfo.identifier])
     end
 
     def dated(facts, *fields)

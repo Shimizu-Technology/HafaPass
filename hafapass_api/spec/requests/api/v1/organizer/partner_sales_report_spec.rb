@@ -230,11 +230,78 @@ RSpec.describe "Organizer partner sales report", type: :request do
     expect(alpha_row["commission"]).to include("earned_cents" => 2040, "booked_cents" => 1890)
   end
 
+  it "leaves refunds and disputes the sale does not own, or that wait on a hold, out of the report and CSV" do
+    baseline = report_json["partners"].find { |row| row["code"] == "BETA" }
+
+    # A legacy sale with two live captures: neither payment positively owns it.
+    dual = sale(beta, completed_at: utc("2026-12-02T14:00"), subtotal: 2000)
+    first = live_payment(dual, at: utc("2026-12-02T14:00"))
+    second = live_payment(dual, at: utc("2026-12-02T14:05"))
+    ticket(dual, line(dual, general, quantity: 1, unit: 2000))
+    refund(dual, 2000, at: utc("2026-12-03T00:00"), payment: second)
+    dispute(dual, 2000, status: :lost, payment: second)
+    dispute(dual, 2000, status: :open, payment: first)
+    # A single-capture sale whose refund and dispute still wait on a sale-effect hold.
+    held = sale(beta, completed_at: utc("2026-12-02T15:00"), subtotal: 1500)
+    live_payment(held, at: utc("2026-12-02T15:00"))
+    ticket(held, line(held, general, quantity: 1, unit: 1500))
+    Commerce::SaleEffectHold.hold!(refund(held, 500, at: utc("2026-12-03T01:00")), reason: "spec_unproven_owner")
+    Commerce::SaleEffectHold.hold!(dispute(held, 1500, status: :open), reason: "spec_unproven_owner")
+
+    row = report_json["partners"].find { |item| item["code"] == "BETA" }
+    expect(row).to include("sales" => 3, "gross_charged_cents" => 6125, "refunds" => 0, "refunded_cents" => 0,
+      "net_charged_cents" => 6125, "units_sold" => 3, "units_returned" => 0)
+    expect(row["disputes"]).to eq(baseline["disputes"])
+    expect(response.parsed_body["refunds_by_refund_date"].map { |item| item["partner_id"] }).not_to include(beta.id)
+    total = report_csv.find { |item| item["Row"] == "Partner total" && item["Code"] == "BETA" }
+    expect(total.to_h.values_at("Refunds", "Refunded", "Open disputes", "Lost disputes", "Late win disputes"))
+      .to eq(%w[0 0.00 0 0 1])
+  end
+
+  it "leaves a legacy never-fulfilled order out before it is classified" do
+    legacy_late = sale(alpha, status: :refunded, completed_at: nil, subtotal: 5000)
+    capture = live_payment(legacy_late, at: utc("2026-12-01T06:00"))
+    ReconciliationException.create!(order: legacy_late, payment: capture, code: "late_payment_success_after_hold_expiry",
+      actual_amount_cents: 5000, actual_currency: "usd")
+    refund(legacy_late, 5000, at: utc("2026-12-01T07:00"), payment: capture)
+    expect(legacy_late.reload.never_fulfilled_at).to be_nil
+
+    row = report_json["partners"].find { |item| item["code"] == "ALPHA" }
+    expect(row).to include("sales" => 4, "gross_charged_cents" => 17_050, "refunds" => 2, "refunded_cents" => 1500)
+    expect(response.parsed_body["sales_by_completion_date"].sum { |item| item["sales"] }).to eq(5)
+  end
+
+  it "keeps partner commission payouts out of the booked balance everywhere" do
+    commission(fixture[:multi], alpha, :payout, -200)
+
+    body = report_json
+    expect(body["partners"].first["commission"]).to eq("earned_cents" => 1050, "reversed_cents" => 150, "booked_cents" => 900,
+      "paid_out_cents" => 200)
+    total = report_csv.find { |row| row["Row"] == "Partner total" && row["Code"] == "ALPHA" }
+    expect(total.to_h.values_at("Booked commission (earned less reversed)", "Commission paid out (separate)")).to eq(%w[9.00 2.00])
+    get "/api/v1/organizer/events/#{event.id}/promoters", headers: headers_for(owner)
+    expect(response.parsed_body["promoters"].find { |item| item["code"] == "ALPHA" }).to include("net_commission_cents" => 900)
+  end
+
+  it "neutralizes spreadsheet formulas in partner names and codes" do
+    names = { "=SUM(1+1)" => "EQ", "+1 Club" => "PLUS", "-Minus Lounge" => "-DASH", "@Handle Gym" => "AT" }
+    names.each { |name, code| create(:promoter, event: event, name: name, code: code) }
+
+    rows = report_csv.select { |row| row["Row"] == "Partner total" }.index_by { |row| row["Partner"] }
+    names.each_key { |name| expect(rows).to have_key("\t#{name}") }
+    expect(rows["\t-Minus Lounge"]["Code"]).to eq("\t-DASH")
+    expect(rows["\tAlpha Bar"]).to be_nil
+  end
+
   it "exports a CSV with exactly the report's quantities and cents" do
     body = report_json
     csv = report_csv
     expect(response.headers["Content-Disposition"]).to include("#{event.slug}-partner-sales.csv")
-    expect(csv.headers).to include("Date (Pacific/Guam)", "Late win disputes", "Booked commission balance")
+    expect(csv.headers).to include("Date (Pacific/Guam)", "Late win disputes", "Booked commission (earned less reversed)",
+      "Commission paid out (separate)", "Calculated at (Pacific/Guam)")
+    expect(body["calculated_at"]).to end_with("+10:00")
+    expect(body["commission_base"]).to include("less refund reversals", "Payouts are shown separately")
+    expect(csv.map { |row| row["Calculated at (Pacific/Guam)"] }.uniq).to eq([body["calculated_at"]])
 
     totals = csv.select { |row| row["Row"] == "Partner total" }
     expect(totals.map { |row| row["Code"] }).to eq(%w[ALPHA BETA IDLE])
@@ -249,7 +316,8 @@ RSpec.describe "Organizer partner sales report", type: :request do
         expect([row["#{label} disputes"].to_i, cents(row["#{label} dispute amount"])])
           .to eq(json["disputes"][bucket].values_at("count", "amount_cents"))
       end
-      expect([row["Commission earned"], row["Commission reversed"], row["Booked commission balance"], row["Commission paid out"]]
+      expect([row["Commission earned"], row["Commission reversed"], row["Booked commission (earned less reversed)"],
+        row["Commission paid out (separate)"]]
         .map { |value| cents(value) }).to eq(json["commission"].values_at("earned_cents", "reversed_cents", "booked_cents", "paid_out_cents"))
     end
 

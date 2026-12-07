@@ -342,6 +342,15 @@ function DatedTable({ label, rows, names, columns }) {
   </section>
 }
 
+function calculatedAt(value, timezone) {
+  if (!value) return null
+  try {
+    return new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: timezone || undefined }).format(new Date(value))
+  } catch {
+    return value
+  }
+}
+
 export function PartnerSalesReport({ data }) {
   const partners = data.partners || []
   const totals = data.totals
@@ -358,6 +367,10 @@ export function PartnerSalesReport({ data }) {
     <p className="text-neutral-700">
       Visits count each visitor once per day. Charged amounts include buyer fees and tax, and net charged subtracts refunds.
       Disputes are listed separately. Dates use the event&apos;s time zone{data.event?.timezone ? ` (${data.event.timezone})` : ''}.
+    </p>
+    <p className="text-neutral-700">
+      {data.calculated_at && <>Calculated {calculatedAt(data.calculated_at, data.event?.timezone)}. </>}
+      Booked commission: {data.commission_base || 'earned commission less refund reversals. Payouts are shown separately.'}
     </p>
     {partners.length === 0 ? <p>No partner links yet. Add them in Sales Tools.</p>
       : <Table label="Sales by partner">

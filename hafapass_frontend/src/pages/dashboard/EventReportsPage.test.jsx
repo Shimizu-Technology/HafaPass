@@ -32,6 +32,8 @@ const responses = {
 }
 const partnerSales = {
   event: { id: 37, timezone: 'Pacific/Guam', currency: 'usd' },
+  calculated_at: '2026-12-07T09:30:00+10:00',
+  commission_base: 'Earned on organizer proceeds from tickets and items (donations excluded), less refund reversals. Payouts are shown separately.',
   partners: [
     { partner_id: 5, name: 'Alpha Bar', code: 'ALPHA', active: true, visits: 3, sales: 4, gross_charged_cents: 17050, refunded_cents: 1500,
       net_charged_cents: 15550, net_units: 4, admitted: 3,
@@ -196,6 +198,8 @@ describe('EventReportsPage', () => {
     expect(within(table).getByText(/IDLE · inactive/)).toBeInTheDocument()
     expect(within(table).getAllByText('$9.00')[0]).toBeInTheDocument()
     expect(screen.getByText(/\(Pacific\/Guam\)/)).toBeInTheDocument()
+    expect(screen.getByText(/Calculated Dec 7, 2026, 9:30 AM\./)).toBeInTheDocument()
+    expect(screen.getByText(/Booked commission: Earned on organizer proceeds .* Payouts are shown separately\./)).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Sales by completion date' })).toHaveTextContent('2026-11-20')
     expect(screen.getByRole('region', { name: 'Refunds by refund date' })).toHaveTextContent('$10.00')
     expect(screen.queryByRole('combobox', { name: 'Ticket type' })).not.toBeInTheDocument()
@@ -206,6 +210,14 @@ describe('EventReportsPage', () => {
     expect(apiClient.get).toHaveBeenCalledWith(`${base}/partner_sales_report/export.csv`, expect.objectContaining({
       responseType: 'blob', params: {},
     }))
+  })
+
+  it('leaves shared filters from another tab out of the partner sales printout', async () => {
+    setup({ permissions: { view_finance: true } })
+    mount('?tab=partners&ticket_type_id=14&channel=box_office')
+    await screen.findByRole('region', { name: 'Sales by partner' })
+    expect(screen.queryByText('Alumni · Box office')).not.toBeInTheDocument()
+    expect(apiClient.get).toHaveBeenCalledWith(`${base}/partner_sales_report`, expect.objectContaining({ params: {} }))
   })
 
   it('keeps the other reports usable when the API does not serve partner sales yet', async () => {
