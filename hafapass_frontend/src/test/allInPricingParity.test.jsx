@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { HelmetProvider } from 'react-helmet-async'
 import i18next from 'i18next'
+import { I18nextProvider } from 'react-i18next'
 import en from '../locales/en.json'
 import { configureEnabledLanguages, setActiveLanguage } from '../utils/locale'
 import EventCard from '../components/EventCard'
+import HeroFannedDeck from '../components/HeroFannedDeck'
 import TicketTypesSection from '../components/TicketTypesSection'
 import { AllInPriceNote, SellerLine } from '../components/PriceDisclosure'
 import CheckoutPage from '../pages/CheckoutPage'
@@ -40,22 +42,28 @@ const amounts = node => node.textContent.match(MONEY) || []
 // Both catalogs keep the English words, so one query finds a control in either language.
 const increase = name => screen.getByRole('button', { name: label => label.includes('Increase quantity for') && label.includes(name) })
 
-async function switchLanguage(language) {
-  configureEnabledLanguages(['en', 'ja'])
-  i18next.options.supportedLngs = ['en', 'ja', 'cimode']
-  i18next.services.languageUtils.supportedLngs = ['en', 'ja', 'cimode']
-  i18next.services.languageUtils.resolveHierarchyCache = {}
-  await act(() => i18next.changeLanguage(language))
-  if (language === 'ja') i18next.addResourceBundle('ja', 'translation', pseudoJapanese(en), true, true)
-  setActiveLanguage(language)
-}
+const pseudoJaCatalog = pseudoJapanese(en)
 
-// Renders the same screen in English and simulated Japanese and returns what each showed.
+// Renders the same screen in English and simulated Japanese using an isolated
+// i18next instance (no lazyLocales backend, so tracked ja.json is never read).
 async function inBothLanguages(renderScreen) {
+  configureEnabledLanguages(['en', 'ja'])
   const shown = {}
   for (const language of ['en', 'ja']) {
-    await switchLanguage(language)
-    shown[language] = await renderScreen()
+    const testI18n = i18next.createInstance()
+    await testI18n.init({
+      lng: language,
+      fallbackLng: 'en',
+      supportedLngs: ['en', 'ja'],
+      resources: {
+        en: { translation: en },
+        ja: { translation: pseudoJaCatalog },
+      },
+      interpolation: { escapeValue: false },
+    })
+    setActiveLanguage(language)
+    const wrap = ui => <I18nextProvider i18n={testI18n}>{ui}</I18nextProvider>
+    shown[language] = await renderScreen(wrap)
     cleanup()
   }
   return shown
@@ -67,13 +75,8 @@ beforeEach(() => {
   window.localStorage.clear()
 })
 
-afterEach(async () => {
-  i18next.removeResourceBundle('ja', 'translation')
+afterEach(() => {
   configureEnabledLanguages('en')
-  i18next.options.supportedLngs = ['en', 'cimode']
-  i18next.services.languageUtils.supportedLngs = ['en', 'cimode']
-  i18next.services.languageUtils.resolveHierarchyCache = {}
-  await i18next.changeLanguage('en')
   setActiveLanguage('en')
 })
 
@@ -87,8 +90,8 @@ const seller = { seller_name: 'Island Events', ticketing_service: 'HåfaPass' }
 
 describe('all-in pricing parity between English and Japanese', () => {
   it('leads event cards with the same fee-inclusive lowest price', async () => {
-    const shown = await inBothLanguages(() => {
-      const { container } = render(<MemoryRouter><EventCard event={{ id: 1, title: 'Guam Night', slug: 'guam-night', status: 'published', ticket_types: [vip, earlyBird] }} /></MemoryRouter>)
+    const shown = await inBothLanguages((wrap) => {
+      const { container } = render(wrap(<MemoryRouter><EventCard event={{ id: 1, title: 'Guam Night', slug: 'guam-night', status: 'published', ticket_types: [vip, earlyBird] }} /></MemoryRouter>))
       return { amounts: amounts(container), text: container.textContent }
     })
     expect(shown.en.amounts).toEqual(['$22.00', '$2.00'])
@@ -98,14 +101,32 @@ describe('all-in pricing parity between English and Japanese', () => {
     expect(shown.ja.text).toContain('【ja】$2.00：Includes service fee')
   })
 
+  it('preserves the <Trans> label span and all-in price in HeroFannedDeck when reordered', async () => {
+    const heroEvent = {
+      id: 1, title: 'Guam Night', slug: 'guam-night', status: 'published',
+      venue_name: 'Tumon Bay', starts_at: '2026-11-20T09:00:00Z', timezone: 'Pacific/Guam',
+      ticket_types: [vip, earlyBird],
+    }
+    const shown = await inBothLanguages((wrap) => {
+      const { container } = render(wrap(<MemoryRouter><HeroFannedDeck events={[heroEvent]} /></MemoryRouter>))
+      const priceLabel = Array.from(container.querySelectorAll('span')).find(node => node.textContent === 'From')
+      return { amounts: amounts(container), text: container.textContent, labelClass: priceLabel?.className }
+    })
+    expect(shown.en.amounts).toEqual(['$22.00'])
+    expect(shown.ja.amounts).toEqual(shown.en.amounts)
+    expect(shown.en.text).toContain('From $22.00')
+    expect(shown.ja.text).toContain('【ja】$22.00：From')
+    expect(shown.ja.labelClass).toContain('text-neutral-700')
+  })
+
   it('shows the same all-in prices, component breakdown, promotions and selected total on event detail', async () => {
-    const shown = await inBothLanguages(async () => {
+    const shown = await inBothLanguages(async (wrap) => {
       const onCheckout = vi.fn()
-      const { container } = render(<MemoryRouter>
+      const { container } = render(wrap(<MemoryRouter>
         <TicketTypesSection ticketTypes={[earlyBird, vip, comp]} onCheckout={onCheckout} />
         <AllInPriceNote ticketTypes={[earlyBird, vip, comp]} />
         <SellerLine seller={seller} />
-      </MemoryRouter>)
+      </MemoryRouter>))
       const user = userEvent.setup()
       await user.click(increase('General Admission'))
       await user.click(increase('General Admission'))
@@ -148,10 +169,10 @@ describe('all-in pricing parity between English and Japanese', () => {
       ? Promise.resolve({ data: { valid: true, promo_code_id: 41, code: 'ISLAND', discount_cents: 400, description: 'Island discount' } })
       : new Promise(() => {}))
 
-    const shown = await inBothLanguages(async () => {
-      render(<HelmetProvider><MemoryRouter initialEntries={[{ pathname: '/checkout/paid-event', search: '?code=ISLAND', state: {
+    const shown = await inBothLanguages(async (wrap) => {
+      render(wrap(<HelmetProvider><MemoryRouter initialEntries={[{ pathname: '/checkout/paid-event', search: '?code=ISLAND', state: {
         event, lineItems: [{ ticket_type_id: 8, quantity: 2 }, { ticket_type_id: 10, quantity: 1 }], catalogSelections: { 90: { quantity: 1 } },
-      } }]}><Routes><Route path="/checkout/:slug" element={<CheckoutPage />} /></Routes></MemoryRouter></HelmetProvider>)
+      } }]}><Routes><Route path="/checkout/:slug" element={<CheckoutPage />} /></Routes></MemoryRouter></HelmetProvider>))
       await screen.findByText(content => content.includes('Island discount'))
       const summary = screen.getByRole('heading', { name: /Order summary/i }).parentElement
       expect(within(summary).getByText('ISLAND')).toBeInTheDocument()
@@ -186,8 +207,8 @@ describe('all-in pricing parity between English and Japanese', () => {
     }
     apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { launch_capabilities: {} } : order }))
 
-    const shown = await inBothLanguages(async () => {
-      const { container } = render(<MemoryRouter initialEntries={['/orders/922/confirmation']}><Routes><Route path="/orders/:id/confirmation" element={<OrderConfirmationPage />} /></Routes></MemoryRouter>)
+    const shown = await inBothLanguages(async (wrap) => {
+      const { container } = render(wrap(<MemoryRouter initialEntries={['/orders/922/confirmation']}><Routes><Route path="/orders/:id/confirmation" element={<OrderConfirmationPage />} /></Routes></MemoryRouter>))
       await screen.findByTestId('receipt-seller')
       const total = screen.getAllByText('$69.00').find(node => node.parentElement.className.includes('text-lg'))
       expect(total.parentElement).toHaveClass('font-bold')

@@ -10,6 +10,7 @@ const pages = [
   'TicketPage', 'MyTicketsPage', 'OrderRecoveryPage', 'TicketTransferAcceptPage', 'WaiverSignPage', 'PolicyPage',
   'PrivacyRequestsPage', 'HostPage', 'OrganizerPage', 'VenuePage', 'SavedPage', 'CollectionsPage', 'CollectionPage',
   'PrivatePreviewPage', 'SignInPage', 'SignUpPage',
+  'DistributionRedirectPage', 'DoorPaymentReturnPage', 'EmailPreferencesPage', 'UnsubscribePage',
 ]
 const components = [
   'Navbar', 'Footer', 'Layout', 'HomeHero', 'HeroFannedDeck', 'BrandTicketCover', 'EventCard', 'EventCatalogSection',
@@ -20,11 +21,13 @@ const components = [
   'checkout/AgeDisclosureSection', 'checkout/RegistrationQuestionField', 'PassTicketCard', 'BuyerTicketPass', 'Ticket',
   'TicketSwitcher', 'TranslatedTicketContent', 'PerforatedStubStory', 'QRCode', 'TransferTicketDialog', 'PendingTransfer',
   'PolicyLanguageNotice', 'MachineTranslationNotice', 'LanguageSwitcher', 'InstallAppHelp', 'SupportLink',
-  'EmailPreferencesLink', 'FormErrorSummary', 'EmptyInventory', 'ErrorFallback', 'PageLoading', 'RouteLoading',
+  'EmailPreferencesLink', 'OrganizerEmailOptIn', 'GuamPhoto', 'ProtectedRoute', 'SEO',
+  'FormErrorSummary', 'EmptyInventory', 'ErrorFallback', 'PageLoading', 'RouteLoading',
   'NotFound', 'EnvironmentBanner', 'ClerkProviderWrapper', 'NoTranslate',
 ]
-// Not audited: ServiceCheck owns the staff-only offline scanner; FeeTermsNote,
-// EventAccessNotice and VerificationNotice are organizer workspace notices; and
+// Not audited: src/ServiceCheck.jsx owns the staff-only offline scanner;
+// FeeTermsNote, EventAccessNotice, VerificationNotice, AudienceMailingsPage,
+// and PlatformInvitationAcceptPage are staff/organizer surfaces; and
 // DemoPreviewBanner only renders in fictional demo builds.
 const files = [...pages.map(name => `pages/${name}.jsx`), ...components.map(name => `components/${name}.jsx`)]
 // The product name (also split across styled spans) and Stripe's test card number stay as written.
@@ -38,7 +41,11 @@ function renderedStrings(node) {
   if (!node) return []
   switch (node.type) {
     case 'Literal': return typeof node.value === 'string' ? [[node, node.value]] : []
-    case 'TemplateLiteral': return node.quasis.map(quasi => [quasi, quasi.value.cooked || ''])
+    case 'TemplateLiteral':
+      return [
+        ...node.quasis.map(quasi => [quasi, quasi.value.cooked || '']),
+        ...node.expressions.flatMap(renderedStrings),
+      ]
     case 'ConditionalExpression': return [...renderedStrings(node.consequent), ...renderedStrings(node.alternate)]
     case 'LogicalExpression': return [...renderedStrings(node.left), ...renderedStrings(node.right)]
     default: return []
@@ -90,7 +97,7 @@ describe('buyer interface extraction', () => {
       return <div className="text-sm">
         <ChipRow ariaLabel="Event actions" />
         <button aria-label={'Close dialog'} title={open ? t('a') : 'Open menu'}>{open || 'Nothing yet'}</button>
-        <p>{\`Only \${open} left\`} HåfaPass {t('b', 'Fallback copy')} {t('c', { defaultValue: 'Default copy' })}</p>
+        <p>{\`Only \${open ? 'Active' : 'Closed'} left\`} HåfaPass {t('b', 'Fallback copy')} {t('c', { defaultValue: 'Default copy' })}</p>
       </div>
     }`
     expect(lint('components/Sample.jsx', source).map(result => result.message)).toEqual([
@@ -99,6 +106,8 @@ describe('buyer interface extraction', () => {
       'Extract buyer copy: Open menu',
       'Extract buyer copy: Nothing yet',
       'Extract buyer copy: Only',
+      'Extract buyer copy: Active',
+      'Extract buyer copy: Closed',
       'Extract buyer copy: left',
       'Extract buyer copy from a t() default string',
       'Extract buyer copy from defaultValue',
