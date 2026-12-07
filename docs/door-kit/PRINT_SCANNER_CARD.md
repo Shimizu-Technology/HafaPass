@@ -1,7 +1,7 @@
 # Copa de Marianas 2027 — Door Scanner Card (1 Double-Sided Letter Sheet)
 
 **Saturday, Jan 30, 2027 · UOG Calvo Field House** *(Print [PRINT_SCANNER_CARD.html](PRINT_SCANNER_CARD.html) double-sided on Letter paper — 1 copy per lane)*  
-*Screens from the Nov 24 builds — refresh before printing.*
+*Button names checked against the app code on Dec 7, 2026. Re-check on the real build before printing.*
 
 ---
 
@@ -27,8 +27,8 @@
 | **Green — Admitted** *(clears in ~1 s)* | Welcome **1 person** in. Stamp wrist/hand now *(Option B only)*. |
 | **Blue — Exited** *(Option A only)* | Guest checked out; they can scan back in later. |
 | **Amber — Check ticket / Already inside / Wait to re-enter** *(stays until tapped)* | **Hold guest.** Tap to dismiss, read the reason below the camera, send to **Door lead**. |
-| **Amber — Can’t verify on this phone** *(stays until tapped)* | Ticket not on this phone’s list; it may be newer. **Do not admit yet.** Try **Find an attendee**, else send to the **help table** (Manager Desk) or reconnect and rescan. |
-| **Red — Do not admit / Invalid ticket / Re-entry limit reached** *(stays until tapped)* | **Do not admit.** Tap to dismiss, try **Find an attendee**, or send to **Door lead**. |
+| **Amber — Can’t verify on this phone** *(stays until tapped)* | Ticket not on this phone’s list. It may be newer, or from another event or day: **offline, this phone can’t tell which.** **Do not admit yet, and don’t say it’s fake.** Try **Find an attendee**, else send to the **help table** (Manager Desk) or reconnect and rescan. |
+| **Red — Do not admit / Invalid ticket / Re-entry limit reached** *(stays until tapped)* | **Do not admit.** Tap to dismiss, try **Find an attendee**, or send to **Door lead**. *(Red **Invalid ticket** shows only when the phone is online and has just re-checked the newest list. A wrong-event ticket scanned offline is amber.)* |
 | **No working QR** | Scroll to **Find an attendee**, search name or `HP-T...`, confirm match, tap **Admit**. Works offline from the saved list. |
 
 ### Re-entry or Hand-Stamp Rule — CHOOSE ONE BEFORE EVENT DAY (do not mix)
@@ -41,7 +41,18 @@
 > **[ ] Option B — Hand stamp + Re-entry Off**  
 > Scan QR once on first arrival, then stamp hand/wrist. Returning guests show their stamp at the marked re-entry lane (**do not re-scan QR**).
 
-**Override rule:** **Only the Door lead (signed in with a lead role) can override. Volunteers never override.** Never override on a guest's word alone — the reason records what the Door lead checked.
+### Door lead tools
+
+**Volunteers never override or undo.** Never act on a guest's word alone.
+
+**Option B (Re-entry Off, the Copa default): there is no Lead override form and no re-entry block to override.** The Door lead's tools are:
+
+- **Find an attendee**: search by name or `HP-T...`, check the match, tap **Admit**.
+- **Recent admissions** → **Undo**: reverses a check-in made by mistake (Owner, Manager, Event manager or Box office login; Door scanner and Scanner lead volunteers don't see it). The row then says **Reversed**.
+- **Door totals** → **Conflicts**: two phones admitted the same ticket offline. Note them for the closeout.
+- Your own judgment: hold, ask for ID, or send to the help table.
+
+**Option A (Exit scan):** when the Door lead is online, tap **Lead override**, pick **Admit (re-entry)** or **Clear inside status**, and type what you checked in **Reason for override**. **Flagged offline conflicts** (clear or override with a reason) also shows only under Option A. Both need an **Online** phone.
 
 ---
 
@@ -74,7 +85,7 @@
 ### End-of-Night Checklist
 
 - [ ] Confirm **Online**, tap **Sync now**, wait until **Waiting to sync: 0**.
-- [ ] Door lead checks **Flagged offline conflicts** and **Recent admissions**.
+- [ ] Door lead checks **Door totals → Conflicts** and **Recent admissions** (and **Flagged offline conflicts** under Option A).
 - [ ] Return printed lists and exception log to Door lead (organizer deletes backup CSVs).
 - [ ] Wait for Door lead all-clear before signing out; plug phone and battery pack in to charge.
 

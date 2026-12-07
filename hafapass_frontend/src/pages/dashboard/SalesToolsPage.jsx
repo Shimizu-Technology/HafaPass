@@ -1,7 +1,8 @@
 import EventWorkspace from '../../components/EventWorkspace'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { Check, ChevronDown, ChevronUp, Download, Link2, Loader2, Pencil, Plus, Send, Trash2 } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, Download, Link2, Loader2, Pencil, Plus, QrCode, Send, Trash2 } from 'lucide-react'
+import { QRCodeCanvas } from 'qrcode.react'
 import apiClient from '../../api/client'
 import EventAccessNotice from '../../components/EventAccessNotice'
 import { useLaunchCapabilityState } from '../../hooks/useLaunchCapabilities'
@@ -82,7 +83,15 @@ function questionScopeSummary(item, ticketTypes) {
   return [item.scope === 'ticket' ? 'For each ticket' : 'Once per order', names.length ? names.join(', ') : 'All ticket types'].join(' · ')
 }
 const emptyWaiver = { title: '', version: '1.0', body: '', required: true, ticket_type_ids: [], collect_minor_age_mode: 'none' }
-const emptyPromoter = { name: '', email: '', code: '', commission: '10' }
+const emptyPromoter = { name: '', email: '', code: '', category: '', commission: '0' }
+const PARTNER_CATEGORIES = [
+  { value: 'bar', label: 'Bar' },
+  { value: 'gym', label: 'Gym' },
+  { value: 'business', label: 'Business' },
+  { value: 'promoter', label: 'Promoter' },
+  { value: 'other', label: 'Other' },
+]
+const PARTNER_CATEGORY_LABELS = Object.fromEntries(PARTNER_CATEGORIES.map(({ value, label }) => [value, label]))
 const emptyCampaign = { name: '', subject: '', body: '', segment: 'all_attendees', ticket_type_id: '', scheduled_at: '' }
 
 function Section({ title, description, children }) {
@@ -136,6 +145,7 @@ function SalesToolsSession({ eventId, identity }) {
   const [promoterCodeChoice, setPromoterCodeChoice] = useState({})
   const [copiedPromoterId, setCopiedPromoterId] = useState(null)
   const [copyFallbackPromoterId, setCopyFallbackPromoterId] = useState(null)
+  const qrCanvasRefs = useRef({})
   const [campaigns, setCampaigns] = useState([])
   const [segments, setSegments] = useState(null)
   const [catalogForm, setCatalogForm] = useState(emptyCatalog)
@@ -154,7 +164,7 @@ function SalesToolsSession({ eventId, identity }) {
   const resourcePermissions = { catalog_items: 'manage_inventory', registration_questions: 'manage_events', event_waivers: 'manage_events', promoters: 'manage_marketing', communication_campaigns: 'manage_marketing' }
   const resourceAllowed = resource => {
     const hasPerm = permission(resourcePermissions[resource])
-    if (resource === 'registration_questions' || resource === 'event_waivers') return hasPerm
+    if (resource === 'registration_questions' || resource === 'event_waivers' || resource === 'promoters') return hasPerm
     return advancedSalesEnabled && hasPerm
   }
   const clearPending = () => {
@@ -181,10 +191,10 @@ function SalesToolsSession({ eventId, identity }) {
         ['catalog_items', adv && saved.permissions?.manage_inventory === true, false],
         ['registration_questions', saved.permissions?.manage_events === true, false],
         ['event_waivers', saved.permissions?.manage_events === true, false],
-        ['promoters', adv && saved.permissions?.manage_marketing === true, false],
+        ['promoters', saved.permissions?.manage_marketing === true, false],
         ['communication_campaigns', adv && saved.permissions?.manage_marketing === true, false],
         ['crm/segments', adv && saved.permissions?.view_attendees === true, false],
-        ['promo_codes', adv && saved.permissions?.manage_marketing === true, true],
+        ['promo_codes', saved.permissions?.manage_marketing === true, true],
       ]
       const responses = await Promise.all(resources.map(([path, canLoad, optional]) => {
         if (!canLoad) return Promise.resolve(null)
@@ -359,8 +369,8 @@ function SalesToolsSession({ eventId, identity }) {
   }, [translating, statusPoll, eventId, beginRequest])
   if (loading) return <div role="status" aria-label="Loading sales tools" className="flex justify-center py-20"><Loader2 className="h-8 w-8 animate-spin text-brand-500" /></div>
   if (!event) return <div className="mx-auto max-w-xl p-8"><p role="alert" className="text-red-700">{error || 'Sales tools could not be loaded.'}</p><button disabled={refreshing} className="btn-secondary mt-4" onClick={load}>Retry sales tools</button></div>
-  const canUseRegistrationTools = permission('manage_events')
-  if (!advancedSalesEnabled && !canUseRegistrationTools) {
+  const canUseBaselineTools = permission('manage_events') || permission('manage_marketing')
+  if (!advancedSalesEnabled && !canUseBaselineTools) {
     if (capabilityStatus === 'loading') return <div role="status" aria-label="Loading sales tools" className="flex justify-center py-20"><Loader2 className="h-8 w-8 animate-spin text-brand-500" /></div>
     if (capabilityStatus === 'error') return <CapabilityCheckFailed feature="advanced sales tools" onRetry={retryCapabilities} />
     return <EventAccessNotice event={event} message="Advanced sales tools are not enabled for this platform." />
@@ -369,11 +379,21 @@ function SalesToolsSession({ eventId, identity }) {
   const locked = busy || Boolean(pending)
   const contentLanguages = [...CONTENT_LANGUAGES, ...LEGACY_CONTENT_LANGUAGES.filter(({ code }) => savedSettings?.supported_locales?.includes(code))]
   const hasDraft = Boolean(editingCampaignId) || Boolean(editingQuestionId) || JSON.stringify(settings) !== JSON.stringify(savedSettings) || [catalogForm.name, questionForm.prompt, waiverForm.title, waiverForm.body, promoterForm.name, campaignForm.name, campaignForm.subject, campaignForm.body].some(Boolean)
+  const baselineTitle = permission('manage_events') && permission('manage_marketing')
+    ? 'Registration, waivers & partner links'
+    : permission('manage_marketing')
+      ? 'Partner links'
+      : 'Registration & waivers'
+  const baselineDescription = permission('manage_events') && permission('manage_marketing')
+    ? `Configure registration questions, waivers and partner links for ${event.title}.`
+    : permission('manage_marketing')
+      ? `Create shareable partner links and QR codes for ${event.title}.`
+      : `Configure registration questions and waivers for ${event.title}.`
 
   return <EventWorkspace eventId={eventId} event={event} hasUnsavedChanges={hasDraft || Boolean(pending)}><div className="mx-auto max-w-5xl space-y-6">
     <div>
-      <h2 className="text-2xl font-bold text-neutral-900">{advancedSalesEnabled ? 'Sales, registration and audience' : 'Registration & waivers'}</h2>
-      <p className="mt-1 text-sm text-neutral-500">{advancedSalesEnabled ? `Configure revenue extras, policies, referrals and attendee communication for ${event.title}.` : `Configure registration questions and waivers for ${event.title}.`}</p>
+      <h2 className="text-2xl font-bold text-neutral-900">{advancedSalesEnabled ? 'Sales, registration and audience' : baselineTitle}</h2>
+      <p className="mt-1 text-sm text-neutral-500">{advancedSalesEnabled ? `Configure revenue extras, policies, partner links and attendee communication for ${event.title}.` : baselineDescription}</p>
     </div>
     {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</div>}
 
@@ -518,14 +538,23 @@ function SalesToolsSession({ eventId, identity }) {
       })}</div>
     </Section>)}
 
-    {(advancedSalesEnabled && permission('manage_marketing')) && (<Section title="Promoters and referral commission" description="Referral codes attribute orders and commission entries reverse automatically with refunds.">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5"><Field label="Promoter name"><input className="input font-normal" placeholder="e.g. Maria Cruz" value={promoterForm.name} onChange={e => setPromoterForm({ ...promoterForm, name: e.target.value })} /></Field><Field label="Promoter email"><input className="input font-normal" type="email" placeholder="e.g. maria@example.com" value={promoterForm.email} onChange={e => setPromoterForm({ ...promoterForm, email: e.target.value })} /></Field><Field label="Referral code"><input className="input font-normal uppercase" placeholder="e.g. MARIA10" value={promoterForm.code} onChange={e => setPromoterForm({ ...promoterForm, code: e.target.value.toUpperCase() })} /></Field><Field label="Commission (%)"><input className="input font-normal" type="number" placeholder="e.g. 10" value={promoterForm.commission} onChange={e => setPromoterForm({ ...promoterForm, commission: e.target.value })} /></Field><button className={addButtonClass} onClick={() => create('promoters', { name: promoterForm.name, email: promoterForm.email, code: promoterForm.code, commission_bps: Math.round(Number(promoterForm.commission) * 100) }, () => setPromoterForm(emptyPromoter))}>Add promoter</button></div>
+    {(permission('manage_marketing')) && (<Section title="Partner links" description="Create shareable partner links and downloadable QR codes. Commission defaults to 0% for tracking-only links; set an optional percentage to track commission.">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+        <Field label="Partner name"><input className="input font-normal" placeholder="e.g. Tumon Bay Bar" value={promoterForm.name} onChange={e => setPromoterForm({ ...promoterForm, name: e.target.value })} /></Field>
+        <Field label="Category (optional)"><select className="input font-normal" value={promoterForm.category} onChange={e => setPromoterForm({ ...promoterForm, category: e.target.value })}><option value="">None</option>{PARTNER_CATEGORIES.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}</select></Field>
+        <Field label="Partner email"><input className="input font-normal" type="email" placeholder="e.g. maria@example.com" value={promoterForm.email} onChange={e => setPromoterForm({ ...promoterForm, email: e.target.value })} /></Field>
+        <Field label="Referral code"><input className="input font-normal uppercase" placeholder="e.g. MARIA10" value={promoterForm.code} onChange={e => setPromoterForm({ ...promoterForm, code: e.target.value.toUpperCase() })} /></Field>
+        <Field label="Commission (%)"><input className="input font-normal" type="number" min="0" max="100" step="0.01" placeholder="0" value={promoterForm.commission} onChange={e => setPromoterForm({ ...promoterForm, commission: e.target.value })} /></Field>
+        <button type="button" className={addButtonClass} onClick={() => create('promoters', { name: promoterForm.name, email: promoterForm.email, code: promoterForm.code, category: promoterForm.category || null, commission_bps: Math.round(Number(promoterForm.commission || 0) * 100) }, () => setPromoterForm(emptyPromoter))}>Add partner link</button>
+      </div>
       <div className="mt-4 divide-y divide-neutral-100">{promoters.map(item => {
         const usableCodes = promoCodes.filter(pc => pc.usable === true && !pc.batch_id)
         const selectedCode = promoterCodeChoice[item.id] || ''
         const linkParams = new URLSearchParams({ ref: item.code })
         if (selectedCode) linkParams.set('code', selectedCode)
         const shareUrl = event.slug ? `${eventLinkUrl(event.slug)}?${linkParams.toString()}` : ''
+        const categoryLabel = item.category ? (PARTNER_CATEGORY_LABELS[item.category] || item.category) : null
+        const commissionPercent = ((Number(item.commission_bps) || 0) / 100).toFixed((Number(item.commission_bps) || 0) % 100 === 0 ? 0 : 2)
         const copyLink = async () => {
           if (!shareUrl) return
           try {
@@ -537,13 +566,52 @@ function SalesToolsSession({ eventId, identity }) {
             setCopyFallbackPromoterId(item.id)
           }
         }
+        const downloadQrPng = () => {
+          if (!shareUrl) return
+          const canvas = qrCanvasRefs.current[item.id]?.querySelector('canvas')
+          if (!canvas || typeof canvas.toDataURL !== 'function') {
+            setError('Unable to generate the PNG QR code in this browser.')
+            return
+          }
+          try {
+            const dataUrl = canvas.toDataURL('image/png')
+            const link = document.createElement('a')
+            const safeCode = item.code.toLowerCase().replace(/[^a-z0-9_-]/g, '')
+            const safeAttached = selectedCode ? `-${selectedCode.toLowerCase().replace(/[^a-z0-9_-]/g, '')}` : ''
+            link.href = dataUrl
+            link.download = `${event.slug}-partner-${safeCode}${safeAttached}-qr.png`
+            link.click()
+          } catch {
+            setError('Unable to download the PNG QR code.')
+          }
+        }
         return <div key={item.id} className="space-y-2.5 py-3 text-sm">
           <div className="flex items-center justify-between gap-2">
-            <span className="min-w-0 break-words"><strong>{item.name}</strong> · <code>{item.code}</code> · {item.attributed_orders} orders · ${(item.net_commission_cents / 100).toFixed(2)} net</span>
+            <span className="min-w-0 break-words">
+              <strong>{item.name}</strong>
+              {categoryLabel && <span className="ml-2 inline-flex items-center rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-700">{categoryLabel}</span>}
+              {' · '}<code>{item.code}</code> · {commissionPercent}% commission · {item.attributed_orders} orders · ${(item.net_commission_cents / 100).toFixed(2)} net
+            </span>
             <button type="button" aria-label={`Remove ${item.name}`} className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg hover:bg-red-50" onClick={() => remove('promoters', item.id)}><Trash2 aria-hidden="true" className="h-4 w-4 text-red-500" /></button>
           </div>
           {shareUrl && (
-            <div className="flex flex-col gap-2 rounded-xl bg-neutral-50 p-3 sm:flex-row sm:items-end sm:justify-between">
+            <div className="flex flex-col gap-3 rounded-xl bg-neutral-50 p-3 sm:flex-row sm:items-center sm:justify-between">
+              <div
+                ref={node => { if (node) qrCanvasRefs.current[item.id] = node; else delete qrCanvasRefs.current[item.id] }}
+                className="flex shrink-0 flex-col items-center self-start rounded-lg border border-neutral-200 bg-white p-2"
+              >
+                <QRCodeCanvas
+                  value={shareUrl}
+                  size={512}
+                  level="M"
+                  marginSize={4}
+                  bgColor="#ffffff"
+                  fgColor="#000000"
+                  style={{ width: 96, height: 96 }}
+                  role="img"
+                  aria-label={`QR code for ${item.name}`}
+                />
+              </div>
               <div className="min-w-0 flex-1 space-y-2">
                 {usableCodes.length > 0 && (
                   <label className="block text-xs font-medium text-neutral-700">
@@ -554,7 +622,7 @@ function SalesToolsSession({ eventId, identity }) {
                       value={selectedCode}
                       onChange={e => setPromoterCodeChoice(prev => ({ ...prev, [item.id]: e.target.value }))}
                     >
-                      <option value="">Promoter link only</option>
+                      <option value="">Partner link only</option>
                       {usableCodes.map(pc => (
                         <option key={pc.id} value={pc.code}>{pc.code} ({pc.kind === 'access' ? 'access code' : 'promo code'})</option>
                       ))}
@@ -562,16 +630,27 @@ function SalesToolsSession({ eventId, identity }) {
                   </label>
                 )}
                 <code className="block text-xs text-neutral-600 [overflow-wrap:anywhere]">{shareUrl}</code>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={copyLink}
+                    aria-label={`Copy link for ${item.name}`}
+                    className="btn-secondary inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 px-3.5 text-sm"
+                  >
+                    {copiedPromoterId === item.id ? <Check aria-hidden="true" className="h-4 w-4 text-emerald-600" /> : <Link2 aria-hidden="true" className="h-4 w-4" />}
+                    {copiedPromoterId === item.id ? 'Copied' : 'Copy link'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={downloadQrPng}
+                    aria-label={`Download PNG QR for ${item.name}`}
+                    className="btn-secondary inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 px-3.5 text-sm"
+                  >
+                    <QrCode aria-hidden="true" className="h-4 w-4" />
+                    Download PNG QR
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={copyLink}
-                aria-label={`Copy link for ${item.name}`}
-                className="btn-secondary inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 px-3.5 text-sm"
-              >
-                {copiedPromoterId === item.id ? <Check aria-hidden="true" className="h-4 w-4 text-emerald-600" /> : <Link2 aria-hidden="true" className="h-4 w-4" />}
-                {copiedPromoterId === item.id ? 'Copied' : 'Copy link'}
-              </button>
             </div>
           )}
           {copyFallbackPromoterId === item.id && shareUrl && (

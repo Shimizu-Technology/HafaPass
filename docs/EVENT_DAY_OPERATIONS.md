@@ -44,7 +44,7 @@ The named event-day lead must complete these steps while every device is online:
 5. Download and print the emergency door list. Store it with the event lead, not in a public area.
 6. If accepting cash, prepare the cash-control process and staff sign-off. If accepting cards at the door, check the switch that matches your payment path:
    - **Stripe online door card sales (`online_door_card_enabled`):** Enable **Online door card sales** for the event in **Admin → Events → Launch reviews**. Confirm `live_money_proof_candidate` is `false` and `GET /api/v1/organizer/events/:id` returns `online_door_card_enabled: true` (Box office shows **Pay on buyer’s phone** and **Enter card on this device**). This switch is independent of `HAFAPASS_LAUNCH_CAPABILITIES` (`door_card`).
-   - **Bank of Hawaii Clover hardware reader (`door_card` launch capability):** Confirm `launch_capabilities.door_card` is enabled and the UI says the Bank of Hawaii Clover account is `verified` and `payment_ready`; otherwise Clover reader sales must remain disabled.
+   - **Bank of Hawaii Clover hardware reader (`door_card` launch capability):** Confirm `launch_capabilities.door_card` is enabled and the UI says the Bank of Hawaii Clover account is `verified` and `payment_ready`; otherwise Clover reader sales must remain disabled. **These Clover checks apply only when the door uses a Clover reader.** An event that takes cards only through Stripe (**Pay on buyer’s phone**, **Enter card on this device**) skips them: the **Card at Door** button stays greyed out and the Stripe switch above is the only card setting to check.
 7. Confirm alerts reach the platform owner's phone: Admin → Monitoring & alerts shows Stripe webhooks healthy and Sentry configured, and the scanner and box-office alert rules in [Monitoring setup](MONITORING_SETUP.md) have been tested. A scanner or box-office alert on event day means switch to the offline manifest and emergency list first, then diagnose.
 8. Run the three-device conflict drill below. Do not open doors if signatures, device authorization, queue sync, counts, or the fallback list fail.
 
@@ -223,7 +223,7 @@ Record the actual physical rehearsal and its named operator. The [Gate G evidenc
 - [ ] Named event lead, technical escalation owner, spare devices/batteries, and venue-network fallback assigned.
 - [ ] Emergency list printed immediately before doors and handled as restricted attendee data.
 - [ ] Cash handling/variance procedure approved.
-- [ ] BOH/Clover merchant, app, device, OAuth, sandbox certification, and live transaction gates complete—or the Clover `door_card` capability remains disabled (Stripe online door card sales use the separate per-event `online_door_card_enabled` switch).
+- [ ] **Only if the door uses a Clover reader:** BOH/Clover merchant, app, device, OAuth, sandbox certification, and live transaction gates complete. Otherwise leave the Clover `door_card` capability disabled and skip this item; Stripe pay-link and keyed card sales (**Pay on buyer’s phone**, **Enter card on this device**) use the separate per-event `online_door_card_enabled` switch, checked in step 6 of **Before doors open**.
 - [ ] Reconciliation queue is empty before settlement closeout.
 
 

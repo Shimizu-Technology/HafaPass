@@ -10,7 +10,7 @@ import { useTranslation } from 'react-i18next'
 import { Calendar, MapPin, Clock, ArrowRight } from 'lucide-react'
 import { WhosGoingBadge } from './WhosGoing'
 import { formatEventDate, formatEventTimeRange } from '../utils/eventTime'
-import { formatTicketPrice, priceSummary, isTicketPurchasable, remainingTickets, ticketServiceFeeCents } from '../utils/ticketPricing'
+import { formatTicketPrice, priceSummary, isTicketPurchasable, isTicketSaleUnavailable, remainingTickets, ticketServiceFeeCents } from '../utils/ticketPricing'
 
 export default function EventCard({ event }) {
   const { t } = useTranslation()
@@ -23,8 +23,20 @@ export default function EventCard({ event }) {
   const priceLabel = !summary ? ''
     : summary.kind === 'free' ? t('events.free')
     : `${t('events.from')} ${formatTicketPrice(summary.cents)}`
-  const hasAvailability = !event.ticket_types || event.ticket_types.some(isTicketPurchasable)
-  const hasInventory = !event.ticket_types || event.ticket_types.some(ticket => remainingTickets(ticket) === null || remainingTickets(ticket) > 0)
+  const saleTypes = event.ticket_types?.filter(ticket => !isTicketSaleUnavailable(ticket))
+  const hasAvailability = !saleTypes || saleTypes.some(isTicketPurchasable)
+  const hasInventory = saleTypes?.some(ticket => {
+    const remaining = remainingTickets(ticket)
+    return remaining === null || remaining > 0
+  })
+  const allSalesPaused = saleTypes?.length === 0 && event.ticket_types.length > 0
+  const opensAt = !hasAvailability && hasInventory ? nextSalesOpening(saleTypes) : null
+  let availabilityLabel = t('events.soldOut')
+  if (hasAvailability) availabilityLabel = t('events.ticketsAvailable')
+  else if (opensAt) availabilityLabel = t('eventActions.cardOnSale', {
+    date: formatEventDate(opensAt, event.timezone, { month: 'short', year: undefined }),
+  })
+  else if (hasInventory || allSalesPaused) availabilityLabel = t('events.salesUnavailable')
 
   return (
     <Link
@@ -120,8 +132,7 @@ export default function EventCard({ event }) {
               <>
                 <span className={`w-1.5 h-1.5 rounded-full ${hasAvailability ? 'bg-emerald-400' : 'bg-neutral-300'}`} />
                 <span className={`text-xs font-medium ${hasAvailability ? 'text-emerald-700' : 'text-neutral-600'}`}>
-                  {hasAvailability ? t('events.ticketsAvailable') : hasInventory
-                    ? nextSalesOpening(event.ticket_types) ? t('eventActions.cardOnSale', { date: formatEventDate(nextSalesOpening(event.ticket_types), event.timezone, { month: 'short', year: undefined }) }) : t('events.salesUnavailable') : t('events.soldOut')}
+                  {availabilityLabel}
                 </span>
               </>
             )}

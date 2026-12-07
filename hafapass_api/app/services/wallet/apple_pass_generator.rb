@@ -122,23 +122,24 @@ module Wallet
 
     def visible_payload
       event = ticket.event
+      event_title = state.event_title
       {
         formatVersion: 1,
         passTypeIdentifier: ENV.fetch("APPLE_PASS_TYPE_IDENTIFIER"),
         serialNumber: wallet_pass.serial_number,
         teamIdentifier: ENV.fetch("APPLE_TEAM_IDENTIFIER"),
         organizationName: "HåfaPass",
-        description: state.label(:description, event: event.title),
+        description: state.label(:description, event: event_title),
         logoText: "HåfaPass",
         foregroundColor: "rgb(255, 255, 255)",
         backgroundColor: "rgb(14, 124, 123)",
         relevantDate: event.starts_at&.iso8601,
         expirationDate: (event.ends_at || event.starts_at)&.iso8601,
-        locations: pass_locations(event),
+        locations: pass_locations(event, event_title: event_title),
         voided: state.voided?,
         eventTicket: {
           headerFields: [{ key: "status", label: state.label(:status), value: state.status_label, changeMessage: state.label(:status_change) }],
-          primaryFields: [{ key: "event", label: state.label(:event), value: event.title }],
+          primaryFields: [{ key: "event", label: state.label(:event), value: event_title }],
           secondaryFields: [
             { key: "date", label: state.label(:date), value: event.starts_at&.iso8601, dateStyle: "PKDateStyleMedium",
               timeStyle: "PKDateStyleShort", changeMessage: state.label(:date_change) },
@@ -155,6 +156,10 @@ module Wallet
             { key: "address", label: state.label(:address), value: event.venue_address.to_s },
             if (public_notes = VenueDirections.public_location(event)&.getting_there_notes)
               { key: "getting_there", label: state.label(:getting_there), value: public_notes }
+            end,
+            if state.english_details_notice?
+              { key: "language_notice", label: state.label(:english_details_notice_header),
+                value: state.label(:english_details_notice_body) }
             end
           ].compact
         },
@@ -167,11 +172,11 @@ module Wallet
       state.current_credential?
     end
 
-    def pass_locations(event)
+    def pass_locations(event, event_title: event.title)
       public_loc = VenueDirections.public_location(event)
       return unless public_loc&.coordinates?
 
-      relevant_text = [event.venue_name, event.title].compact_blank.join(" — ").presence
+      relevant_text = [event.venue_name, event_title].compact_blank.join(" — ").presence
       [{
         latitude: public_loc.latitude,
         longitude: public_loc.longitude,

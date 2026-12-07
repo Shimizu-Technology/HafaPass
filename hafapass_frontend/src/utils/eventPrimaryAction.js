@@ -1,8 +1,8 @@
-import { remainingTickets } from './ticketPricing'
+import { isTicketSaleUnavailable, remainingTickets } from './ticketPricing'
 import { getServerNow } from './serverClock'
 
 export function nextSalesOpening(ticketTypes = [], now = getServerNow()) {
-  const openings = ticketTypes.filter(ticket => ticket.on_sale === false)
+  const openings = ticketTypes.filter(ticket => ticket.on_sale === false && !isTicketSaleUnavailable(ticket))
     .map(ticket => ticket.pricing_schedule?.next_tier?.starts_at || ticket.next_tier?.starts_at)
     .filter(value => Date.parse(value) > now)
     .sort((a, b) => Date.parse(a) - Date.parse(b))
@@ -14,7 +14,7 @@ export function getPrimaryAction(event, summary, now = getServerNow()) {
   if (['cancelled', 'postponed'].includes(event.status)) return { kind: 'closed' }
   const end = event.ends_at ? Date.parse(event.ends_at) : Date.parse(event.starts_at) + 4 * 3600000
   if (event.status === 'completed' || end < now) return { kind: 'past', labelKey: 'eventActions.ended' }
-  const tickets = event.ticket_types || []
+  const tickets = (event.ticket_types || []).filter(ticket => !isTicketSaleUnavailable(ticket))
   if (event.status === 'published' && tickets.length && tickets.every(ticket => remainingTickets(ticket) === 0)) {
     return { kind: 'waitlist', labelKey: 'eventActions.joinWaitlist', target: 'waitlist', actionable: true }
   }

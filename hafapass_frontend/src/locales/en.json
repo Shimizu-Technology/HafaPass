@@ -393,6 +393,7 @@
   "checkout": {
     "title": "Checkout",
     "backToEvent": "Back to event",
+    "ticketSelectionUnavailable": "A selected ticket option is currently unavailable.",
     "yourInfo": "Your info",
     "payment": "Payment",
     "orderSummary": "Order summary",
@@ -2511,8 +2512,8 @@
       "working": "Undoing…",
       "done": "Sale {{reference}} undone. Hand back {{amount}}.",
       "doneFree": "Sale {{reference}} undone.",
-      "error": "The sale could not be undone. Ask a manager to use Refunds.",
-      "help": "Only your most recent cash sale, for 5 minutes, before anyone scans its tickets. Managers can refund other sales.",
+      "error": "The sale could not be undone. Ask an Owner or Finance user to use Refunds.",
+      "help": "Only your most recent cash sale, for 5 minutes, before anyone scans its tickets. An Owner or Finance user can refund other sales.",
       "alreadyUndoneFree": "This sale was already undone at {{time}} by {{name}}.",
       "unconfirmed": "We couldn't confirm whether {{reference}} was undone. Check the sale before handing back any cash.",
       "checkSale": "Check {{reference}}",
@@ -2721,6 +2722,19 @@
       "minorAgeModeAge": "Ask minor's age (0–17)",
       "minorAgeModeDob": "Ask minor's date of birth"
     }
+  },
+  "ageDisclosure": {
+    "heading": "Age requirement & photo ID",
+    "historicalHeading": "Age disclosure recorded at purchase",
+    "historicalNoRefundPrefix": "Recorded at purchase for the listed item(s): {{notice}}",
+    "historicalPhotoIdPrefix": "Recorded at purchase for the listed item(s): {{notice}}",
+    "restrictedPassNights_one": "Restricted night on this pass:",
+    "restrictedPassNights_other": "Restricted nights on this pass:",
+    "passNightsApplyNotice": "Age and photo ID checks apply on each restricted night listed above.",
+    "confirmRequired": "Confirm the age and photo ID requirement to continue",
+    "updatedRefreshNotice": "Age requirements were updated. Please review and confirm again.",
+    "newlyRequiredRefreshNotice": "Age requirements apply to this order. Please review and confirm before continuing.",
+    "refreshCheckFailed": "We couldn't verify current age requirements. Please try again."
   },
   "directions": {
     "getDirections": "Get directions",

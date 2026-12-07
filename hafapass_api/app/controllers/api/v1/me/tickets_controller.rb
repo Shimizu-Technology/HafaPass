@@ -56,16 +56,17 @@ class Api::V1::Me::TicketsController < ApplicationController
     end
 
     pagy, paginated_tickets = paginate(tickets)
+    policy_approval = AgeRestrictions::Resolver.read_only_policy_approval
 
     render json: {
-      tickets: paginated_tickets.map { |ticket| ticket_json(ticket, now: now) },
+      tickets: paginated_tickets.map { |ticket| ticket_json(ticket, now: now, policy_approval: policy_approval) },
       meta: pagination_meta(pagy)
     }
   end
 
   private
 
-  def ticket_json(ticket, now: Time.current)
+  def ticket_json(ticket, now: Time.current, policy_approval: AgeRestrictions::Resolver.read_only_policy_approval)
     anchored_ends_at = effective_ends_at_for(ticket)
     json = {
       id: ticket.id,
@@ -118,10 +119,17 @@ class Api::V1::Me::TicketsController < ApplicationController
         pass_transfer_available: Passes::Transfer.block_reason(ticket).nil?,
         admissions_per_night: ticket.ticket_type.admissions_per_night,
         pass_nights_count: sorted_children.map(&:event_id).uniq.size,
+        age_disclosure: AgeRestrictions::Presenter.for_pass_parent(
+          ticket,
+          children: sorted_children,
+          policy_approval: policy_approval
+        ),
         child_tickets: sorted_children.map { |child|
-          Passes::TicketPayload.child_json(child, expose_credential: true)
+          Passes::TicketPayload.child_json(child, expose_credential: true, policy_approval: policy_approval)
         }
       )
+    else
+      json[:age_disclosure] = AgeRestrictions::Presenter.for_ticket(ticket, policy_approval: policy_approval)
     end
 
     json

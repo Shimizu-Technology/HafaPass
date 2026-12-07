@@ -21,4 +21,17 @@ describe('registration answer checks', () => {
     expect(answerPayload({ kind: 'checkbox' }, undefined)).toBe(false)
     expect(answerPayload({ kind: 'number' }, ' 1998 ')).toBe(1998)
   })
+
+  it('requires literal true for a required checkbox and allows an unchecked optional one', () => {
+    const required = { kind: 'checkbox', required: true }
+    const optional = { kind: 'checkbox', required: false }
+
+    expect(questionAnswerError(required, true, t)).toBeNull()
+    expect(answerPayload(required, true)).toBe(true)
+    for (const value of [undefined, false, 'yes']) {
+      expect(questionAnswerError(required, value, t)).toBe('buyer.Checkout.checkThisBoxToContinue')
+      expect(questionAnswerError(optional, value, t)).toBeNull()
+      expect(answerPayload(optional, value)).toBe(false)
+    }
+  })
 })

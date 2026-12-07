@@ -11,6 +11,7 @@ en:
       date_format: "%A, %B %-d, %Y"
       time_format: "%-I:%M %p"
       seller_line: "Sold by %{seller} · Tickets by %{service}"
+      age_badge: "%{age}+ · photo ID required"
       get_directions: "Get directions"
     wallet:
       description: "Ticket for %{event}"
@@ -38,3 +39,5 @@ en:
       event_postponed: "Event postponed"
       valid: "Valid"
       invalid: "Not valid for entry"
+      english_details_notice_header: "Language notice"
+      english_details_notice_body: "Event, venue, and ticket names may appear in English as entered by the organizer."

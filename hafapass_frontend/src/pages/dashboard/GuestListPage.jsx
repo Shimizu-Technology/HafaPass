@@ -44,7 +44,7 @@ function GuestListSession({ eventId, identity }) {
   const validQuantity = form.quantity !== '' && Number.isInteger(Number(form.quantity))
     && Number(form.quantity) >= 1 && Number(form.quantity) <= 10
   const availableHolds = (event?.inventory_allocations || []).filter(hold =>
-    String(hold.ticket_type_id) === String(form.ticket_type_id) && hold.remaining_quantity > 0)
+    !hold.sponsor_package_id && String(hold.ticket_type_id) === String(form.ticket_type_id) && hold.remaining_quantity > 0)
   const saving = activeMutation === 'add_guest'
   const clearPrivateState = useCallback(() => {
     setConfirmation(null); setEvent(null); setEntries([]); setTicketTypes([]); setShowForm(false)
@@ -265,9 +265,9 @@ function GuestListSession({ eventId, identity }) {
         <button disabled={mutationsLocked} onClick={() => handleRedeem(entry)} className="btn-primary text-sm !px-3 gap-1.5">
          <Check className="w-3 h-3" /> Create tickets
         </button>
-        <button disabled={mutationsLocked} aria-label={`Remove guest ${entry.guest_name}`} onClick={() => handleDelete(entry)} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:ring-offset-2 disabled:opacity-50 transition-colors">
+        {!entry.sponsor_package_id && <button disabled={mutationsLocked} aria-label={`Remove guest ${entry.guest_name}`} onClick={() => handleDelete(entry)} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:ring-offset-2 disabled:opacity-50 transition-colors">
          <Trash2 className="w-4 h-4" />
-        </button>
+        </button>}
        </div>
       </div>
      ))}

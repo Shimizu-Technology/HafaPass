@@ -89,8 +89,11 @@ module Api
               status: :unprocessable_entity
           end
 
-          @event_series.destroy!
-          head :no_content
+          if @event_series.destroy
+            head :no_content
+          else
+            render json: { errors: @event_series.errors.full_messages }, status: :unprocessable_entity
+          end
         end
 
         def add_event
@@ -146,8 +149,22 @@ module Api
           membership = @event_series.event_series_memberships.find_by(event_id: params[:event_id])
           return render json: { error: "Event is not in this series" }, status: :not_found unless membership
 
-          membership.destroy!
-          head :no_content
+          removed = EventSeriesMembership.transaction do
+            current_organization.lock!("FOR KEY SHARE")
+            membership.event.lock!("FOR NO KEY UPDATE")
+            membership.lock!
+            linked = SponsorPackageLine.joins(:sponsor_package)
+              .exists?(event_id: membership.event_id, sponsor_packages: { event_series_id: @event_series.id })
+            next false if linked
+
+            membership.destroy!
+          end
+          if removed
+            head :no_content
+          else
+            render json: { error: "Unlink this event's sponsor holds before removing it from the series." },
+              status: :unprocessable_entity
+          end
         end
 
         private

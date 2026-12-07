@@ -1179,7 +1179,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.integer "offline_reserved_quantity", default: 0, null: false
+    t.bigint "sponsor_package_id"
     t.index ["auto_release_at"], name: "index_unsettled_allocations_on_auto_release_at", where: "((auto_release_at IS NOT NULL) AND (quantity > (issued_quantity + released_quantity)))"
+    t.index ["sponsor_package_id"], name: "index_inventory_allocations_on_sponsor_package_id", where: "(sponsor_package_id IS NOT NULL)"
     t.index ["ticket_type_id"], name: "index_inventory_allocations_on_ticket_type_id"
     t.check_constraint "offline_reserved_quantity >= 0", name: "inventory_allocations_offline_reserved_nonnegative"
     t.check_constraint "quantity > 0 AND issued_quantity >= 0 AND released_quantity >= 0 AND (issued_quantity + released_quantity) <= quantity", name: "inventory_allocations_valid_quantities"
@@ -1493,13 +1495,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.integer "stage", null: false
     t.datetime "updated_at", null: false
     t.string "visitor_hash", null: false
+    t.bigint "promoter_id"
+    t.date "event_local_date"
     t.index ["distribution_link_id"], name: "index_marketplace_funnel_events_on_distribution_link_id"
     t.index ["event_id", "stage", "occurred_at"], name: "index_funnel_event_stage_time"
     t.index ["event_id"], name: "index_marketplace_funnel_events_on_event_id"
     t.index ["event_referral_id"], name: "index_marketplace_funnel_events_on_event_referral_id"
     t.index ["order_id", "stage"], name: "index_funnel_order_stage_unique", unique: true, where: "(order_id IS NOT NULL)"
     t.index ["order_id"], name: "index_marketplace_funnel_events_on_order_id"
+    t.index ["promoter_id", "stage", "event_local_date"], name: "index_marketplace_funnel_events_on_promoter_stage_local_date", where: "(promoter_id IS NOT NULL)"
+    t.index ["promoter_id", "visitor_hash", "event_local_date"], name: "index_marketplace_funnel_events_on_promoter_landing_daily", unique: true, where: "((promoter_id IS NOT NULL) AND (stage = 0))"
     t.index ["visitor_hash", "occurred_at"], name: "index_funnel_visitor_time"
+    t.check_constraint "promoter_id IS NULL OR distribution_link_id IS NULL AND event_referral_id IS NULL", name: "marketplace_funnel_events_promoter_exclusive"
+    t.check_constraint "promoter_id IS NULL OR stage <> 0 OR event_local_date IS NOT NULL AND btrim(visitor_hash::text) <> ''::text", name: "marketplace_funnel_events_promoter_landing_fields"
     t.check_constraint "stage = ANY (ARRAY[0, 1, 2, 3])", name: "marketplace_funnel_stage_valid"
   end
 
@@ -1558,6 +1566,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.string "superseded_reason", limit: 64
     t.datetime "content_finalized_at"
     t.datetime "content_purged_at"
+    t.bigint "sponsor_package_id"
     t.index "lower((recipient)::text)", name: "index_message_deliveries_lower_recipient"
     t.index ["audience_mailing_id"], name: "index_message_deliveries_on_audience_mailing_id"
     t.index ["communication_campaign_id"], name: "index_message_deliveries_on_communication_campaign_id"
@@ -1576,6 +1585,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.index ["requested_by_id"], name: "index_message_deliveries_on_requested_by_id"
     t.index ["retention_anonymized_at"], name: "index_message_deliveries_on_retention_anonymized_at"
     t.index ["roster_participant_ticket_id"], name: "index_message_deliveries_on_roster_participant_ticket_id", where: "(roster_participant_ticket_id IS NOT NULL)"
+    t.index ["sponsor_package_id"], name: "index_message_deliveries_on_sponsor_package_id", where: "(sponsor_package_id IS NOT NULL)"
     t.index ["status", "updated_at"], name: "index_message_deliveries_on_status_and_updated_at"
     t.index ["supersedes_message_delivery_id"], name: "index_message_deliveries_on_supersedes_unique", unique: true, where: "(supersedes_message_delivery_id IS NOT NULL)"
     t.index ["ticket_id"], name: "index_message_deliveries_on_ticket_id"
@@ -1585,7 +1595,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.check_constraint "content_purged_at IS NULL OR content_replay_blocked_at IS NOT NULL AND content_replay_block_reason IS NOT NULL AND outbound_payload = '{}'::jsonb AND encrypted_outbound_payload IS NULL AND outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NULL", name: "message_deliveries_content_purge_clears_content"
     t.check_constraint "content_replay_blocked_at IS NULL AND content_replay_block_reason IS NULL OR content_replay_blocked_at IS NOT NULL AND content_replay_block_reason IS NOT NULL AND (content_replay_block_reason::text = ANY (ARRAY['privacy_redacted'::text, 'content_purged'::text]))", name: "message_deliveries_content_replay_block_consistency"
     t.check_constraint "delivery_lane::text = ANY (ARRAY['standard'::character varying::text, 'bulk_transactional'::character varying::text])", name: "message_deliveries_delivery_lane_valid"
-    t.check_constraint "order_id IS NOT NULL OR ticket_id IS NOT NULL OR event_id IS NOT NULL OR organization_membership_id IS NOT NULL OR platform_invitation_id IS NOT NULL OR privacy_request_id IS NOT NULL OR audience_mailing_id IS NOT NULL OR platform_subscriber_id IS NOT NULL", name: "message_deliveries_subject_present_email_base"
+    t.check_constraint "order_id IS NOT NULL OR ticket_id IS NOT NULL OR event_id IS NOT NULL OR organization_membership_id IS NOT NULL OR platform_invitation_id IS NOT NULL OR privacy_request_id IS NOT NULL OR audience_mailing_id IS NOT NULL OR platform_subscriber_id IS NOT NULL OR sponsor_package_id IS NOT NULL", name: "message_deliveries_subject_present_sponsor_package"
     t.check_constraint "outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NULL OR outbound_wire_body IS NOT NULL AND encrypted_outbound_wire_body IS NULL AND wire_body_digest IS NOT NULL AND wire_body_digest::text = encode(sha256(convert_to(outbound_wire_body, 'UTF8'::name)), 'hex'::text) OR outbound_wire_body IS NULL AND encrypted_outbound_wire_body IS NOT NULL AND encrypted_outbound_wire_body <> ''::text AND wire_body_digest IS NOT NULL AND wire_body_digest::text ~ '^[0-9a-f]{64}$'::text", name: "message_deliveries_dual_wire_digest_valid"
     t.check_constraint "status = ANY (ARRAY[0, 1, 2, 3, 4, 5, 6, 7, 8])", name: "message_deliveries_status_valid"
     t.check_constraint "superseded_at IS NULL AND superseded_reason IS NULL OR superseded_at IS NOT NULL AND superseded_reason IS NOT NULL", name: "message_deliveries_superseded_consistency"
@@ -2446,8 +2456,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.bigint "event_id", null: false
     t.string "name", null: false
     t.datetime "updated_at", null: false
+    t.string "category", limit: 32
     t.index ["event_id", "code"], name: "index_promoters_on_event_id_and_code", unique: true
     t.index ["event_id"], name: "index_promoters_on_event_id"
+    t.check_constraint "category IS NULL OR (category::text = ANY (ARRAY['bar'::character varying::text, 'gym'::character varying::text, 'business'::character varying::text, 'promoter'::character varying::text, 'other'::character varying::text]))", name: "promoters_category_valid"
     t.check_constraint "commission_bps >= 0 AND commission_bps <= 10000", name: "promoters_commission_valid"
   end
 
@@ -3335,6 +3347,59 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
     t.index ["key"], name: "index_solid_queue_semaphores_on_key", unique: true
   end
 
+  create_table "sponsor_package_lines", force: :cascade do |t|
+    t.bigint "sponsor_package_id", null: false
+    t.bigint "event_id", null: false
+    t.bigint "ticket_type_id", null: false
+    t.bigint "inventory_allocation_id", null: false
+    t.integer "per_type_cap"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["event_id"], name: "index_sponsor_package_lines_on_event_id"
+    t.index ["inventory_allocation_id"], name: "index_sponsor_package_lines_on_inventory_allocation_id", unique: true
+    t.index ["sponsor_package_id", "ticket_type_id"], name: "idx_on_sponsor_package_id_ticket_type_id_d640074b97", unique: true
+    t.check_constraint "per_type_cap > 0", name: "sponsor_package_lines_positive_type_cap"
+  end
+
+  create_table "sponsor_packages", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "sponsor_id", null: false
+    t.bigint "event_id"
+    t.bigint "event_series_id"
+    t.string "name", limit: 160, null: false
+    t.integer "state", default: 0, null: false
+    t.datetime "claim_deadline_at", null: false
+    t.integer "per_claim_cap"
+    t.datetime "closed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.datetime "reminder_24h_sent_at"
+    t.index ["claim_deadline_at"], name: "index_sponsor_packages_on_reminder_due", where: "((state = 1) AND (reminder_24h_sent_at IS NULL))"
+    t.index ["event_id"], name: "index_sponsor_packages_on_event_id", where: "(event_id IS NOT NULL)"
+    t.index ["event_series_id"], name: "index_sponsor_packages_on_event_series_id", where: "(event_series_id IS NOT NULL)"
+    t.index ["organization_id", "state"], name: "index_sponsor_packages_on_organization_id_and_state"
+    t.index ["sponsor_id"], name: "index_sponsor_packages_on_sponsor_id"
+    t.check_constraint "num_nonnulls(event_id, event_series_id) = 1", name: "sponsor_packages_one_selling_scope"
+    t.check_constraint "per_claim_cap > 0", name: "sponsor_packages_positive_claim_cap"
+    t.check_constraint "state = ANY (ARRAY[0, 1, 2])", name: "sponsor_packages_valid_state"
+  end
+
+  create_table "sponsors", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "name", limit: 160, null: false
+    t.string "contact_name", limit: 160
+    t.string "contact_email", limit: 255
+    t.string "contact_phone", limit: 40
+    t.string "tier", limit: 80
+    t.string "agreement_reference", limit: 160
+    t.datetime "archived_at"
+    t.datetime "retention_anonymized_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "organization_id, lower((name)::text)", name: "index_sponsors_on_org_and_lower_name"
+    t.index ["organization_id"], name: "index_sponsors_on_organization_id"
+  end
+
   create_table "stripe_fee_evidences", force: :cascade do |t|
     t.bigint "payment_id", null: false
     t.bigint "fee_component_id"
@@ -3963,6 +4028,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   add_foreign_key "image_upload_receipts", "users", on_delete: :cascade
   add_foreign_key "inventory_allocation_draws", "inventory_allocations"
   add_foreign_key "inventory_allocation_draws", "inventory_holds", on_delete: :cascade
+  add_foreign_key "inventory_allocations", "sponsor_packages"
   add_foreign_key "inventory_allocations", "ticket_types"
   add_foreign_key "inventory_holds", "events", on_delete: :restrict
   add_foreign_key "inventory_holds", "order_items", on_delete: :restrict
@@ -4018,6 +4084,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   add_foreign_key "marketplace_funnel_events", "event_referrals", on_delete: :restrict
   add_foreign_key "marketplace_funnel_events", "events", on_delete: :restrict
   add_foreign_key "marketplace_funnel_events", "orders", on_delete: :restrict
+  add_foreign_key "marketplace_funnel_events", "promoters", on_delete: :nullify
   add_foreign_key "message_deliveries", "audience_mailings"
   add_foreign_key "message_deliveries", "communication_campaigns", on_delete: :restrict
   add_foreign_key "message_deliveries", "events", on_delete: :restrict
@@ -4028,6 +4095,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   add_foreign_key "message_deliveries", "platform_subscribers"
   add_foreign_key "message_deliveries", "privacy_requests", on_delete: :restrict
   add_foreign_key "message_deliveries", "roster_participant_tickets", on_delete: :restrict
+  add_foreign_key "message_deliveries", "sponsor_packages", on_delete: :restrict
   add_foreign_key "message_deliveries", "tickets", on_delete: :restrict
   add_foreign_key "message_deliveries", "users", column: "requested_by_id", on_delete: :nullify
   add_foreign_key "message_provider_events", "message_deliveries", on_delete: :nullify
@@ -4201,6 +4269,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120200) do
   add_foreign_key "solid_queue_ready_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "solid_queue_recurring_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "solid_queue_scheduled_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
+  add_foreign_key "sponsor_package_lines", "events"
+  add_foreign_key "sponsor_package_lines", "inventory_allocations"
+  add_foreign_key "sponsor_package_lines", "sponsor_packages"
+  add_foreign_key "sponsor_package_lines", "ticket_types"
+  add_foreign_key "sponsor_packages", "event_series"
+  add_foreign_key "sponsor_packages", "events"
+  add_foreign_key "sponsor_packages", "organizations"
+  add_foreign_key "sponsor_packages", "sponsors"
+  add_foreign_key "sponsors", "organizations"
   add_foreign_key "stripe_fee_evidences", "fee_components"
   add_foreign_key "stripe_fee_evidences", "payments"
   add_foreign_key "support_notes", "events", on_delete: :restrict

@@ -1,4 +1,8 @@
 class OrganizerProfile < ApplicationRecord
+  include PublicEventCacheBuster
+
+  busts_public_event_cache on: :update, condition: -> { saved_change_to_verification_status? }
+
   VERIFICATION_DETAILS = %w[business_name business_description verification_phone verification_link verification_request_note].freeze
   before_save :stamp_suspension_lifted_at
 

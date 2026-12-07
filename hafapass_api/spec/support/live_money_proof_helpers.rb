@@ -2,6 +2,7 @@ module LiveMoneyProofHelpers
   def stub_live_money_provider_ready
     settings = SiteSetting.instance
     allow(SiteSetting).to receive(:instance).and_return(settings)
+    allow(SiteSetting).to receive(:read_only_instance).and_return(settings)
     allow(settings).to receive(:live_mode?).and_return(true)
     allow(settings).to receive(:payment_mode).and_return("live")
     allow(PlatformCapabilities).to receive(:enabled?).with("stripe_live").and_return(true)

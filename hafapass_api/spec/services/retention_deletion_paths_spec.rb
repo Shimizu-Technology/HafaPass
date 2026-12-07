@@ -57,6 +57,10 @@ RSpec.describe "Deletion path inventory" do
     "services/inventory_allocation_manager.rb" => [
       [/@allocation\.destroy\b/, 1, "exempt: unused organizer hold after locked checks for issues, draws, and guest assignments, with deletion audit"]
     ],
+    "services/sponsors/package_manager.rb" => [
+      [/@lines\.fetch\(hold\.id\)\.destroy!/, 1, "exempt: audited organizer unlink under package and allocation locks, preserving the underlying hold"],
+      [/entry\.destroy!/, 1, "exempt: audited organizer cancellation of an unredeemed assignment under the guest and package locks"]
+    ],
     "services/seating/configuration_activator.rb" => [
       [/event_seats\.destroy_all/, 1, "exempt: unsold draft seats after history check"],
       [/existing\.destroy!/, 1, "exempt: unsold draft configuration after history check"]

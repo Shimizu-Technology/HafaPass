@@ -3,7 +3,7 @@
 **Saturday, January 30, 2027 · UOG Calvo Field House (Mangilao)**  
 **Spectator tickets:** Child **$12** · Adult **$17** · **Under 5 free** *(Child / Under 5 age: ask the Door lead, don't guess.)*
 
-> **Notice:** **Screens from the Nov 24 builds — refresh before printing.** *(See [Screenshot Sources](#screenshot-sources-and-deeper-runbooks) for which build each screen comes from.)*  
+> **Notice:** **Screenshots are from the Nov 24 builds — refresh before printing.** *(See [Screenshot Sources](#screenshot-sources-and-deeper-runbooks) for which build each screen comes from.)* Sections for **Undo last sale**, offline cash, the **Buy here** sign, the **Drawer report** and the **End-of-night summary** have no screenshots yet. Their button names were checked against the app code on Dec 7, 2026.  
 > **Demo data · all names fictional.** Screenshots come from fictional preview events (*Isla Demo Open 2027 (demo)*, *Tumon Bay Acoustic Sessions (demo)*, and *FD Alumni Basketball (demo)*). Prices, counts, emails, and attendee names shown on screen are not real.
 
 ## Jump to your role
@@ -27,7 +27,7 @@ Fill in before doors open. Keep attendee details off public chats.
 
 | Role | Name & Phone | When to call |
 | --- | --- | --- |
-| **Door lead** | `[Door lead name / phone]` | Duplicate scans, re-entry overrides, age questions, refunds/transfers, cash questions, paper fallback |
+| **Door lead** | `[Door lead name / phone]` | Duplicate scans, re-entry overrides, age questions, refunds/transfers (refunds need an **Owner or Finance** login), cash questions, paper fallback |
 | **Backup lead** | `[Backup door lead / phone]` | When the Door lead is busy at another gate |
 | **HåfaPass on-call** | `[HåfaPass on-call]` | App outage, sync stuck, expired ticket list, card payment stuck waiting for confirmation |
 | **Venue contact** | `[Venue contact]` | UOG Calvo Field House doors, power, Wi-Fi, crowd flow, parking |
@@ -48,6 +48,8 @@ Fill in before doors open. Keep attendee details off public chats.
 - [ ] **Run one test scan:** Tap **Start camera**, allow camera permission, scan one test QR, and try typing a code under **Enter a ticket QR code**.
 - [ ] **Confirm today's re-entry rule:** Make sure everyone knows whether today is **Option A (Exit scan)** or **Option B (Hand stamp)**.
 - [ ] **Check the box office:** Count the starting cash float with the Door lead, check small bills, confirm whether pay-by-card options are turned on, and check printer paper/battery if printing tickets.
+- [ ] **Offline cash and the sign:** If the Door lead says offline cash is on today, tap **Prepare this device** on each cash phone while online ([how](#if-the-signal-drops-offline-cash)). Print the **Buy here** sign or have it ready on a phone ([how](#the-buy-here-sign)).
+- [ ] **Name the refund login:** Write the **Owner or Finance** person (and phone) who can issue refunds under **Escalation Contacts**. A Manager, Event manager or Box office login can't.
 - [ ] **Check the Manager Desk backup:** Confirm the backup attendee CSV (on the organizer's laptop) and printed door list plus numbered exception log are ready and kept private.
 
 ---
@@ -74,8 +76,8 @@ Point the camera at the guest's QR code (phone screen, screenshot, or printed ti
 | **Green — Admitted** | Valid ticket. Clears in about 1 second. | Welcome **one person** in. Stamp their wrist/hand now *(Option B only)*. |
 | **Blue — Exited** | Guest scanned out *(Option A only)*. Clears in about 1 second. | Let them step out. They can scan back in later. |
 | **Amber — Check ticket** | Already scanned, already inside, or waiting to re-enter. Stays until tapped. | **Do not wave them in.** Tap to dismiss, read the reason under the camera, and send them to the **Door lead**. |
-| **Amber — Can’t verify on this phone** | The QR is not on this phone’s saved ticket list, and the phone could not get a newer list (offline or weak signal). The ticket may have been bought after your list was updated. Stays until tapped. | **Do not admit yet, and do not tell the guest the ticket is fake.** Send them to the **help table** (Manager Desk), or reconnect and scan again. |
-| **Red — Do not admit** | Wrong event/day, QR not on the just-updated list, cancelled, refunded, transferred, re-entry limit reached, or **Old ticket code** (a screenshot of a code the buyer has since replaced). Stays until tapped. | **Do not admit.** Tap to dismiss, read the reason, try **Find an attendee**, or send them to the **Door lead**. |
+| **Amber — Can’t verify on this phone** | The QR is not on this phone’s saved ticket list, and the phone could not get a newer list (offline or weak signal). The ticket may have been bought after your list was updated, **or it may be for another event or day: offline, the phone can’t tell which.** Stays until tapped. | **Do not admit yet, and do not tell the guest the ticket is fake.** Send them to the **help table** (Manager Desk), or reconnect and scan again. |
+| **Red — Do not admit** | **Invalid ticket**: the phone was online, re-checked the newest list just now, and the QR still isn't on it (this includes a ticket for another event or day). Also cancelled, refunded, transferred, re-entry limit reached, or **Old ticket code** (a screenshot of a code the buyer has since replaced). Stays until tapped. | **Do not admit.** Tap to dismiss, read the reason, try **Find an attendee**, or send them to the **Door lead**. |
 
 #### Green: Admitted
 
@@ -87,10 +89,10 @@ Point the camera at the guest's QR code (phone screen, screenshot, or printed ti
 ![Amber full-screen Check ticket overlay with Tap to continue prompt. Demo data, all names fictional.](img/03-scanner-already-used-390.png)  
 *Already scanned in single-entry mode. Tap to dismiss, read the reason under the camera, and send the guest to the Door lead. Demo data · all names fictional.*
 
-#### Red: Wrong event / day, not found, or cancelled
+#### Red: Invalid ticket (not found, wrong event / day), or cancelled
 
 ![Red full-screen Do not admit overlay with Tap to continue prompt. Demo data, all names fictional.](img/04-scanner-invalid-not-found-390.png)  
-*QR not in this event's ticket list, wrong day/event, or cancelled/refunded. Tap to dismiss and try **Find an attendee** or ask the Door lead. Demo data · all names fictional.*
+*QR not in this event's ticket list (including wrong day/event, after a fresh online check), or cancelled/refunded. Tap to dismiss and try **Find an attendee** or ask the Door lead. Demo data · all names fictional.*
 
 #### Amber: Can’t verify on this phone
 
@@ -100,6 +102,18 @@ Each phone keeps a saved copy of the ticket list. A ticket bought after your pho
 2. Tap to dismiss, then try **Find an attendee** by the guest's name. If they are on your saved list, admit from there.
 3. If they are not on the list, send them to the **help table** (Manager Desk). The Door lead can check the ticket on a connected device or the backup list.
 4. If your phone gets signal again, scan the ticket again. The phone downloads the newest list first, and a ticket that is still not on it shows red.
+
+#### Ticket for the wrong event or day (red online, amber offline)
+
+A QR from another event or day is simply not on this event's list. What you see depends on whether the phone can check a fresh list:
+
+| Phone state | What the scanner shows | What you do |
+| --- | --- | --- |
+| **Online** | **Checking the latest ticket list** (hold the guest), then red **Invalid ticket**: *This QR code is not in the verified ticket list for this event.* | **Do not admit.** Check the date and event on their ticket. Try **Find an attendee**, or send them to the **Door lead**. |
+| **Offline** or weak signal (the fresh check can't finish) | Amber **Can’t verify on this phone**. The phone can't tell a wrong-event ticket from one bought after your list updated. | **Do not admit yet**, and don't say it's fake. Send them to the **help table**, or reconnect and rescan. |
+| **Online, but the list check is paused** (another unknown code was checked in the last 5 seconds or so, or the last check failed) | Amber **Ticket not verified yet**: *Ticket-list refresh is paused briefly. Wait a few seconds and retry, or use Sync now. Do not admit until verified.* | Wait a few seconds, **scan again**, or tap **Sync now**. Don't admit until it shows green or red. |
+
+Amber and red both mean **don't admit**. Only the red **Invalid ticket** is a firm answer, and only after a fresh online check.
 
 #### Offline mode (weak gym signal)
 
@@ -149,12 +163,24 @@ When Exit scan is on, you see big **ENTRY** and **EXIT** buttons plus the live *
 ![Amber Wait to re-enter overlay reading Scanned 2 min ago wait 13 min for fictional guest Greer Halvorsen. Demo data, all names fictional.](img/09-scanner-reentry-cooldown-390.png)  
 *Wait warning when Cool-down mode is active. Demo data · all names fictional.*
 
-#### Re-entry limit reached & Door lead override
+### Step 4: Door lead tools (Door lead only)
 
-**Override rule (one rule for every gate):** **Only the Door lead (signed in with a lead role) can override. Volunteers never override.**
+**Volunteers never override or undo.** Never act on a guest's word alone: the Door lead checks the ticket or guest first, and what they type is saved permanently in the event log.
+
+#### Option B (Re-entry Off, the Copa default): no Lead override
+
+With Re-entry **Off** there is no re-entry block, so **the Lead override form never appears**, and neither does the **Flagged offline conflicts** panel. The Door lead's tools are:
+
+1. **Find an attendee:** scroll to **Find an attendee**, search the name or `HP-T...`, check the match and tap **Admit**. This also works offline from the saved list.
+2. **Recent admissions → Undo:** scroll down to **Recent admissions**, find the guest's row and tap **Undo** to reverse a check-in made by mistake. The button then reads **Reversed**. Only an **Owner, Manager, Event manager or Box office** login sees this section. **Door scanner** and **Scanner lead** logins don't. If the phone is offline the undo waits in **Waiting to sync**: don't scan that ticket again until it has synced.
+3. **Door totals → Conflicts:** counts tickets that two phones admitted offline. Note them for the closeout; the Door lead reviews who was admitted under **Recent admissions**.
+4. **Judgment:** hold the guest, check ID, or send them to the help table. A wristband is the only re-entry check under Option B, so the lead decides.
+
+#### Option A (Exit scan or Cool-down): Lead override and flagged conflicts
+
+If the organizer picked Option A, these appear for **Owner, Manager, Event manager, Box office and Scanner lead** logins:
 
 - If you see **Re-entry limit reached**, **Already inside**, or **Re-entry closed**, send the guest to the **Door lead**.
-- **Never override on a guest's word alone.** The Door lead checks the ticket/guest first, then types what they actually verified in the **Reason for override** box (saved permanently in the event log).
 - Overrides require an **Online** connection.
 
 1. Tap to dismiss the red or amber overlay.
@@ -163,10 +189,12 @@ When Exit scan is on, you see big **ENTRY** and **EXIT** buttons plus the live *
 4. Type what you checked in **Reason for override** (required).
 5. Tap **Confirm override & Admit** (or **Confirm override & Clear**).
 
-![Red Re-entry limit reached panel for fictional guest Calla Yorke with expanded Scanner lead override audited form showing Admit re-entry, Clear inside status, and required reason field. Demo data, all names fictional.](img/10-scanner-reentry-cap-override-390.png)  
-*Re-entry limit reached with the Door lead override form open. Note: the grey placeholder inside the box ("e.g., Verified wristband…") is only a sample format — record what you actually checked, and do not quote it to guests. Demo data · all names fictional.*
+**Flagged offline conflicts** lists tickets that two gates admitted while offline. Review each one and clear it or override it with a reason (online only).
 
-*(Organizer note: In HåfaPass, the **Lead override** button appears only when online, re-entry is on, and the signed-in account has Owner, Manager, Box office, or event-assigned Scanner lead permissions.)*
+![Red Re-entry limit reached panel for fictional guest Calla Yorke with expanded Scanner lead override audited form showing Admit re-entry, Clear inside status, and required reason field. Demo data, all names fictional.](img/10-scanner-reentry-cap-override-390.png)  
+*Re-entry limit reached with the Door lead override form open (Option A only). Note: the grey placeholder inside the box ("e.g., Verified wristband…") is only a sample format — record what you actually checked, and do not quote it to guests. Demo data · all names fictional.*
+
+*(Organizer note: In HåfaPass, the **Lead override** button and **Flagged offline conflicts** appear only when online, **re-entry is on**, and the signed-in account has Owner, Manager, Box office, or event-assigned Event manager or Scanner lead permissions.)*
 
 ---
 
@@ -315,10 +343,77 @@ Stripe received the payment, and HåfaPass is finishing the tickets.
 
 #### Checking your totals (Door sales summary)
 
-Scroll to **Door sales summary** at the bottom of Box office to see running totals for **Cash**, **Card** *(reader — should be `$0.00` unless the Door lead says otherwise)*, **Phone checkout**, and **Staff-keyed checkout**.
+Scroll to **Door sales summary** in Box office to see running totals for **Cash**, **Card** *(reader — should be `$0.00` unless the Door lead says otherwise)*, **Phone checkout**, and **Staff-keyed checkout**.
+
+#### Drawer report (your cash by seller)
+
+*(No screenshot yet. Checked against the app code on Dec 7, 2026.)*
+
+At the very bottom of Box office, tap **Drawer report** to open it. A seller sees their own sales. An Owner, Manager or Finance login sees every seller and location.
+
+- **Cash** is cash sales only, minus anything handed back by **Undo last sale** or a refund (the **refunded** note shows how much). It does **not** include your starting float, so count your cash, subtract your float by hand, and compare.
+- **By seller** and **By location** tables show **Orders**, **Tickets**, **Cash**, **Card** and **Total**. Use **Shift start** / **Shift end** and **Apply shift filter** for one shift. Times use the event's time zone.
+- **Download CSV** saves the report. **Refresh** reloads it.
+- A warning that a device **may have unsynced cash** means an offline phone hasn't synced or ended its shift yet. Reconnect it, **Sync saved sales**, then **End offline shift** before counting.
 
 ![Door sales summary card listing Total orders, Total tickets, Cash, Card, Phone checkout, Staff-keyed checkout, and Total revenue. Demo data, all names fictional.](img/22-box-office-summary-390.png)  
 ***Door sales summary** by payment method. Demo data · all names fictional.*
+
+### Step 3: Wrong tickets? Undo last sale
+
+*(No screenshot yet. Checked against the app code on Dec 7, 2026.)*
+
+Use this only for a mistake you notice right away, such as the wrong ticket type or count.
+
+1. In Box office, find the **Last cash sale** panel above **Recent sales**. It shows your sale's reference, tickets, total and **Undo available for M:SS**.
+2. Tap **Undo last sale**, then **Yes, undo sale**. (**Keep sale** cancels.)
+3. When the screen says **Sale HP-… undone. Hand back $X.**, hand back **exactly that amount**. Don't hand cash back before you see that message.
+4. If the phone loses signal while undoing, it says it couldn't confirm. Tap **Check HP-…** and read the answer before handing back any cash.
+5. If the screen says the sale was **already undone** by someone, confirm the cash was handed back before giving any more.
+
+**Undo only works for:** your own most recent cash sale, within **5 minutes**, before anyone scans its tickets. It does **not** work for passes, a sale recorded offline, a sale that already has a refund, or any sale once you have tapped **End offline shift** at that location.
+
+**For anything else you can't refund.** Send the buyer to the **Door lead**. A refund needs an **Owner or Finance** login (a Manager, Event manager or Box office login can't issue one), so the Door lead needs that person's phone number.
+
+### If the signal drops: offline cash
+
+*(No screenshot yet. Checked against the app code on Dec 7, 2026.)*
+
+Offline cash lets a cash phone keep selling and admitting without signal. **The Door lead decides whether it is on today.** It covers **fixed-price general admission only** (no passes, assigned seating, tiered prices or door-verification tickets), only for a location with a named **Box office** hold, and there is **no undo** for an offline sale.
+
+**Before doors open (online):**
+
+1. Sign in as yourself, open Box office and pick your location (for example **Door**).
+2. Tap **Prepare this device**, enter how many tickets of each type this phone may sell, and tap **Download allotment**. If it says to ask your event manager to set a named box office hold for this location, tell the Door lead.
+3. Prepare on event day, at the venue. A prepared pack ends when the door window closes or 48 hours after you download it, whichever is first.
+
+**While offline:**
+
+1. The page switches to **Offline mode · Cash only. Card payments require a connection.** If your browser still shows a connection but the API can't be reached, tap **Use offline cash**.
+2. Tap **+** for each ticket, take and count the cash, pick the tender, then tap **Sell and admit**.
+3. Wait for the confirmation with the change due, then admit the group. The sale already admitted them, so they don't need a scan.
+4. Don't sign out, switch accounts or clear browser data. The sales are saved only on this phone.
+5. If a sale shows **A saved sale needs confirmation**, reconnect and check its status before taking another payment.
+
+**Back online:**
+
+1. Tap **Sync saved sales** and wait until it shows **0 unsynced sales**.
+2. Tap **End offline shift** to return unused tickets. Do this **before** handing over the drawer.
+3. A sale under **Needs attention** (a sale the server refused) blocks ending the shift. Download it with **Download sales needing attention**, tell the Door lead and record it by hand, then confirm **Recorded by hand** on that phone.
+
+**The waiver gap:** online, **Sell and admit now** stays off for tickets that need a waiver that isn't signed yet. Offline sales skip that check. If a required waiver covers the ticket, don't sell it offline: ask the Door lead.
+
+### The Buy here sign
+
+*(No screenshot yet. Checked against the app code on Dec 7, 2026.)*
+
+A line helper uses the sign to move people who have a phone and signal into buying for themselves.
+
+1. The Door lead (or any Owner, Manager, Event manager or Box office login) opens **Dashboard → Copa de Marianas → Door kit** (sidebar, under **Event day**).
+2. If some tickets are door-only prices, pick the access code under **Access code on the sign**. Only people who manage promo codes can add a code. The default **No code: public prices only** shows public prices.
+3. Tap **Print sign** for paper, or **Show on this phone** to hold the full-screen sign.
+4. The sign says **Buy here**: *Pay with card on your phone, show your ticket at the door.* People scan the QR with the phone camera, buy, then join the scan line.
+5. If the page says tickets aren't on sale online right now, the sign won't work yet. Tell the Door lead.
 
 ---
 
@@ -415,9 +510,11 @@ Use the backup list only when the **Door lead** calls it:
 Finish **before** volunteers sign out or leave:
 
 - [ ] **Sync every scanner to zero:** On every door phone, confirm **Online**, tap **Sync now**, and check **Waiting to sync: 0**. Do **not** clear browser data or sign out until it says `0`.
-- [ ] **Review conflicts and overrides:** Door lead checks **Flagged offline conflicts** and **Recent admissions** on Check-in, plus **Reports → Attendance & Door Pace**.
+- [ ] **Review conflicts and overrides:** Door lead checks **Door totals → Conflicts** and **Recent admissions** on Check-in (plus **Flagged offline conflicts** under Option A) and **Reports → Attendance & Door Pace**.
 - [ ] **Check open card checkouts:** On every box-office device, tap **Open card checkouts** and confirm nothing is stuck in `Waiting for payment…` or `Paid — waiting for confirmation`.
-- [ ] **Count cash with two people:** Count physical cash minus the starting float.
+- [ ] **End offline shifts:** On every cash phone that used offline cash, **Sync saved sales** to zero, then **End offline shift**.
+- [ ] **Count cash with two people:** Count physical cash minus the starting float *(the app doesn't record a float, so subtract it by hand)*. Compare it to **Cash** in each seller's **Drawer report** row.
+- [ ] **Open the End-of-night summary:** The Door lead opens the event sidebar → **Reports** → **End-of-night summary** (an Owner, Manager or Finance login shows the amounts; a Box office login shows counts only). It must say it **matches the drawer report and payout statement**. If it says the numbers **do not match**, **stop**, don't close out, and call HåfaPass on-call. Tap **Print** or **Download CSV** for the organizer's records. **Cash expected** by seller and by location is what each drawer is counted against.
 - [ ] **Match Box Office totals by method:** Open **Box office → Door sales summary** and write down:
   - **Cash:** `$________` *(must match net counted cash; note any difference)*
   - **Card (reader):** `$________` *(should be **$0** unless the Door lead says otherwise)*

@@ -1135,6 +1135,27 @@
         "fee_details"
       ]
     },
+    "sponsors": {
+      "category": "operational",
+      "period": "account_lifetime",
+      "trigger": "archived_at",
+      "action": "keep",
+      "pii_columns": ["name", "contact_name", "contact_email", "contact_phone", "agreement_reference"]
+    },
+    "sponsor_packages": {
+      "category": "operational",
+      "period": "account_lifetime",
+      "trigger": "created_at",
+      "action": "keep",
+      "pii_columns": ["name"]
+    },
+    "sponsor_package_lines": {
+      "category": "operational",
+      "period": "account_lifetime",
+      "trigger": "created_at",
+      "action": "keep",
+      "pii_columns": []
+    },
     "support_notes": {
       "category": "organizer PII",
       "period": "7_years_after_year_end",
@@ -2269,6 +2290,7 @@
     },
     "inventory_allocations": {
       "id": "system",
+      "sponsor_package_id": "system",
       "ticket_type_id": "system",
       "name": "pii",
       "purpose": "non-personal",
@@ -2484,10 +2506,12 @@
       "created_at": "system",
       "distribution_link_id": "system",
       "event_id": "system",
+      "event_local_date": "system",
       "event_referral_id": "system",
       "medium": "pii",
       "occurred_at": "system",
       "order_id": "system",
+      "promoter_id": "system",
       "source": "pii",
       "stage": "non-personal",
       "updated_at": "system",
@@ -2544,6 +2568,7 @@
       "content_purged_at": "system",
       "delivery_lane": "non-personal",
       "roster_participant_ticket_id": "system",
+      "sponsor_package_id": "system",
       "supersedes_message_delivery_id": "system",
       "release_reference": "pii",
       "correction_reference": "pii",
@@ -3163,6 +3188,7 @@
     "promoters": {
       "id": "system",
       "active": "non-personal",
+      "category": "non-personal",
       "code": "pii",
       "commission_bps": "financial",
       "created_at": "system",
@@ -3593,6 +3619,45 @@
       "last_error_code": "pii",
       "next_attempt_at": "system",
       "verified_at": "system",
+      "created_at": "system",
+      "updated_at": "system"
+    },
+    "sponsors": {
+      "id": "system",
+      "organization_id": "system",
+      "name": "pii",
+      "contact_name": "pii",
+      "contact_email": "pii",
+      "contact_phone": "pii",
+      "tier": "non-personal",
+      "agreement_reference": "pii",
+      "archived_at": "system",
+      "retention_anonymized_at": "system",
+      "created_at": "system",
+      "updated_at": "system"
+    },
+    "sponsor_packages": {
+      "id": "system",
+      "organization_id": "system",
+      "sponsor_id": "system",
+      "event_id": "system",
+      "event_series_id": "system",
+      "name": "pii",
+      "state": "system",
+      "claim_deadline_at": "system",
+      "per_claim_cap": "non-personal",
+      "closed_at": "system",
+      "reminder_24h_sent_at": "system",
+      "created_at": "system",
+      "updated_at": "system"
+    },
+    "sponsor_package_lines": {
+      "id": "system",
+      "sponsor_package_id": "system",
+      "event_id": "system",
+      "ticket_type_id": "system",
+      "inventory_allocation_id": "system",
+      "per_type_cap": "non-personal",
       "created_at": "system",
       "updated_at": "system"
     },

@@ -26,12 +26,12 @@ class Api::V1::Organizer::PromotersController < Api::V1::Organizer::EventResourc
   end
 
   def record_params
-    params.permit(:name, :email, :code, :commission_bps, :active)
+    params.permit(:name, :email, :code, :category, :commission_bps, :active)
   end
 
   def serialize(item)
     entries = item.promoter_commission_entries
-    item.as_json(only: [:id, :name, :email, :code, :commission_bps, :active]).merge(
+    item.as_json(only: [:id, :name, :email, :code, :category, :commission_bps, :active]).merge(
       attributed_orders: item.referral_attributions.count,
       earned_cents: entries.earned.sum(:amount_cents),
       reversed_cents: entries.refund_reversal.sum(:amount_cents).abs,

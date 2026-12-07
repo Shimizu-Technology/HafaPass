@@ -54,6 +54,7 @@ module Api
             @sales_context = Event.sales_context.merge(
               archive_from_statuses: Event.latest_archive_from_statuses_by_event_id(archived_pass_night_ids)
             )
+            @partner_links_counts_by_event_id = Promoter.where(event_id: full_events.map(&:id)).group(:event_id).count
             preload_accessible_included_event_ids(full_events)
           end
           render json: {
@@ -1064,6 +1065,7 @@ module Api
             custom_slug: event.custom_slug,
             slug_follows_title: event.slug_follows_title?,
             ever_published: event.ever_published?,
+            partner_links_count: partner_links_count_for(event),
             description: event.description,
             short_description: event.short_description,
             cover_image_url: event.cover_image_url,
@@ -1198,13 +1200,21 @@ module Api
                 is_pass: tt.is_pass?,
                 included_event_ids: sorted_links.map(&:included_event_id),
                 included_events: sorted_links.filter_map do |link|
-                  link.included_event && Passes::TicketPayload.included_event_json(link.included_event)
+                  link.included_event && Passes::TicketPayload.included_event_json(
+                    link.included_event,
+                    ticket_type: tt,
+                    policy_approval: age_policy_approval
+                  )
                 end
               }
             end
           end
 
           json
+        end
+
+        def age_policy_approval
+          @age_policy_approval ||= AgeRestrictions::Resolver.read_only_policy_approval
         end
 
         def add_box_office_ticket_limits(json)
@@ -1256,6 +1266,12 @@ module Api
             .each_with_object({}) do |((type_id, location), remaining), by_type|
               (by_type[type_id] ||= []) << { sales_location: location, remaining_quantity: remaining.to_i }
             end
+        end
+
+        def partner_links_count_for(event)
+          return @partner_links_counts_by_event_id.fetch(event.id, 0) if @partner_links_counts_by_event_id
+
+          event.promoters.count
         end
 
         def listing_settings

@@ -781,6 +781,16 @@ function EditEventSession({ id, identity }) {
               <span className="min-w-0">This event is already public. After you save, the old link (<span className="break-all">{eventLinkUrl(event.slug)}</span>) keeps working and sends people to the new one. Update the link anywhere you can, like posters and social posts.</span>
             </p>
           )}
+          {(linkChanged || (event?.slug_follows_title && form.title.trim() !== (event.title || '').trim())) && Number(event?.partner_links_count || 0) > 0 && (
+            <p role="status" className="mt-3 flex gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="min-w-0">
+                This event has {event.partner_links_count} {Number(event.partner_links_count) === 1 ? 'partner link' : 'partner links'}. Printed partner URLs and QR codes still use the old link (<span className="break-all">{eventLinkUrl(event.slug)}</span>). {event?.ever_published
+                  ? 'Old published links redirect to the new link, but re-download partner QR codes and update flyers where you can.'
+                  : 'Because this event has not been published yet, printed links using the old address will stop working after you save. Re-download partner QR codes and update flyers.'}
+              </span>
+            </p>
+          )}
         </section>
 
         {canManage && <>

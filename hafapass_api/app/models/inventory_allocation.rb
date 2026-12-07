@@ -5,7 +5,7 @@ class InventoryAllocation < ApplicationRecord
   include PublicEventCacheBuster
 
   PURPOSES = %w[sponsor team host_class comps box_office other].freeze
-  AUDIT_FIELDS = %w[ticket_type_id quantity purpose auto_release_at issued_quantity released_quantity].freeze
+  AUDIT_FIELDS = %w[ticket_type_id quantity purpose auto_release_at issued_quantity released_quantity sponsor_package_id].freeze
 
   UNSETTLED_SQL = "inventory_allocations.quantity > inventory_allocations.issued_quantity + inventory_allocations.released_quantity".freeze
 
@@ -31,6 +31,9 @@ class InventoryAllocation < ApplicationRecord
   UNASSIGNED_SELECT_SQL = "#{UNASSIGNED_SQL} AS unassigned_quantity".freeze
   UNASSIGNED_POSITIVE_SQL = "#{UNASSIGNED_SQL} > 0".freeze
 
+  LINKED_WRITE_ERROR = "Manage this linked hold from its sponsor package.".freeze
+
+  belongs_to :sponsor_package, optional: true
   belongs_to :ticket_type
   has_many :inventory_allocation_draws, dependent: :restrict_with_error
   has_many :tickets, dependent: :restrict_with_error
@@ -99,7 +102,7 @@ class InventoryAllocation < ApplicationRecord
     guests = guest_quantity
     returned = issued_quantity.zero? ? 0 : tickets.cancelled.count
     { id: id, ticket_type_id: ticket_type_id, name: name, purpose: purpose, sales_location: sales_location,
-      auto_release_at: auto_release_at, quantity: quantity, issued_quantity: issued_quantity,
+      auto_release_at: auto_release_at, sponsor_package_id: sponsor_package_id, quantity: quantity, issued_quantity: issued_quantity,
       returned_quantity: returned, net_issued_quantity: issued_quantity - returned,
       deletable: deletable?,
       released_quantity: released_quantity, pending_quantity: pending, guest_quantity: guests,
@@ -116,7 +119,7 @@ class InventoryAllocation < ApplicationRecord
   end
 
   def deletable?
-    !roster_reserved? && issued_quantity.zero? && offline_reserved_quantity.zero? && !guest_list_entries.exists? && !inventory_allocation_draws.exists?
+    sponsor_package_id.nil? && !roster_reserved? && issued_quantity.zero? && offline_reserved_quantity.zero? && !guest_list_entries.exists? && !inventory_allocation_draws.exists?
   end
 
   private
@@ -139,7 +142,7 @@ class InventoryAllocation < ApplicationRecord
     end
     return if deletable?
 
-    errors.add(:base, "Only holds without issued tickets, checkout draws, or guest assignments can be deleted.")
+    errors.add(:base, sponsor_package_id ? LINKED_WRITE_ERROR : "Only holds without issued tickets, checkout draws, or guest assignments can be deleted.")
     throw :abort
   end
 

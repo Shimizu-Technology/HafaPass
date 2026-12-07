@@ -19,9 +19,13 @@ class TicketPdfGenerator
     @scan_credential = ticket.scan_credential
     @seller = SellerIdentity.for_event(@event)
     @locale = AppLocale.enabled_i18n_locale(ticket.order&.locale)
-    @labels = I18n.t("ticket_documents.pdf", locale: :en).merge(I18n.t("ticket_documents.pdf", locale: @locale))
-    @seller_line = I18n.t("ticket_documents.pdf.seller_line", locale: @locale,
-      seller: @seller.seller_name, service: @seller.ticketing_service)
+    @labels = resolved_labels
+    @seller_line = resolved_seller_line
+    @age_lines = AgeRestrictions::Presenter.plain_lines_for_ticket(
+      AgeRestrictions::Presenter.for_ticket(ticket, locale: @locale),
+      locale: @locale,
+      pdf: true
+    )
   end
 
   def generate
@@ -30,7 +34,7 @@ class TicketPdfGenerator
       # font can draw raises instead of printing missing-glyph boxes.
       public_location = VenueDirections.public_location(@event)
       @unsupported = PdfFonts.configure(pdf, texts: [@event.title, @event.venue_name, @event.venue_address, public_location&.getting_there_notes,
-        @ticket_type.name, @ticket.seat_label, @seller_line, *@labels.values], locale: @ticket.order&.locale, strict: false)
+        @ticket_type.name, @ticket.seat_label, @seller_line, *@age_lines, *@labels.values], locale: @ticket.order&.locale, strict: false)
       # Reserve the header in the page margin so flowing text cannot overlap
       # repeated branding or rehearsal labels on continuation pages.
       pdf.repeat(:all, dynamic: true) do
@@ -123,6 +127,12 @@ class TicketPdfGenerator
     pdf.font "TicketSans", style: :bold, size: 11
     pdf.text safe_text(@ticket_type.name)
     pdf.text safe_text(@ticket.seat_label) if @ticket.seat_label.present?
+    if @age_lines.any?
+      pdf.move_down 4
+      pdf.fill_color BRAND_CORAL
+      pdf.font "TicketSans", style: :bold, size: 10
+      @age_lines.each { |line| pdf.text safe_text(line) }
+    end
 
     pdf.move_down 4
     pdf.fill_color MUTED_TEXT
@@ -188,5 +198,30 @@ class TicketPdfGenerator
 
   def format_time(datetime)
     datetime.strftime(@labels.fetch(:time_format))
+  end
+
+  def resolved_labels
+    english = I18n.t("ticket_documents.pdf", locale: :en)
+    return english if @locale == :en
+
+    localized = I18n.t("ticket_documents.pdf", locale: @locale, default: {})
+    return english unless localized.is_a?(Hash)
+
+    valid_localized = localized.select { |key, value| english.key?(key) && value.is_a?(String) && !value.strip.empty? }
+    english.merge(valid_localized)
+  end
+
+  def resolved_seller_line
+    key = "ticket_documents.pdf.seller_line"
+    params = { seller: @seller.seller_name, service: @seller.ticketing_service }
+    english = I18n.t(key, locale: :en)
+    localized = I18n.t(key, locale: @locale, fallback: false, default: "")
+    if I18nTargetFallback.compatible_string?(english, localized)
+      return I18n.interpolate(localized, params)
+    end
+
+    I18n.interpolate(english, params)
+  rescue I18n::MissingInterpolationArgument, I18n::ReservedInterpolationKey
+    I18n.t(key, locale: :en, **params)
   end
 end

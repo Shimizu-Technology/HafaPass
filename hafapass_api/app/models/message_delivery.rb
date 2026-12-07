@@ -15,6 +15,7 @@ class MessageDelivery < ApplicationRecord
   belongs_to :platform_invitation, optional: true
   belongs_to :privacy_request, optional: true
   belongs_to :roster_participant_ticket, optional: true
+  belongs_to :sponsor_package, optional: true
   belongs_to :supersedes_message_delivery, class_name: "MessageDelivery", optional: true
   has_one :superseded_by_message_delivery, class_name: "MessageDelivery",
     foreign_key: :supersedes_message_delivery_id, inverse_of: :supersedes_message_delivery,
@@ -77,7 +78,7 @@ class MessageDelivery < ApplicationRecord
     "refund_reconciliation_digest" => :transactional, "guest_list" => :transactional,
     "ticket_transfer" => :transactional, "waiver_sign_link" => :transactional,
     "waiver_reminder" => :transactional, "event_reminder" => :transactional,
-    "ticket_reminder" => :transactional,
+    "ticket_reminder" => :transactional, "sponsor_deadline_reminder" => :transactional,
     "verification_request" => :transactional, "verification_decision" => :transactional,
     "payout_method_decision" => :transactional,
     "organization_invitation" => :transactional,
@@ -816,8 +817,9 @@ class MessageDelivery < ApplicationRecord
   end
 
   def subject_present
-    subjects = [audience_mailing_id, platform_subscriber_id, order_id, ticket_id, event_id, organization_membership_id, platform_invitation_id, privacy_request_id]
-    errors.add(:base, "Order, ticket, event, or invitation is required") if subjects.all?(&:blank?)
+    subjects = [audience_mailing_id, platform_subscriber_id, order_id, ticket_id, event_id, organization_membership_id,
+      platform_invitation_id, privacy_request_id, sponsor_package_id]
+    errors.add(:base, "Order, ticket, event, sponsor package, or invitation is required") if subjects.all?(&:blank?)
   end
 
   def assign_idempotency_key

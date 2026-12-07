@@ -13,7 +13,7 @@ This is the lock contract for code that changes admissions, staff authority, wai
 | 3a | Ticket rows, then ticket transfer rows; sort each set by ID. Guest list redemption and edits lock the guest entry at this rank. |
 | 4 | Waitlist advisory transaction lock keyed by entry ID, then offer, entry, and delivery rows |
 | 5 | Ticket type rows, then named inventory allocation rows, then pricing tier rows, then seat session and seat rows; sort each set by ID |
-| 6 | Promo or access code row (an order carries at most one), after every inventory and catalog row; its ticket type links are read, never locked, after it |
+| 6 | `Promoter` row (when `referral_code` is present), then promo or access code row (an order carries at most one), after every inventory and catalog row; the code's ticket type links are read, never locked, after it |
 
 `WaitlistLocks.with` owns the rank 1 → 2 → 4 prefix for standalone waitlist operations. A caller with a claimed offer must acquire ranks 1 and 2 before rank 3, and call `WaitlistLocks.with` before taking any inventory lock. An ordinary order starts at rank 2. The advisory lock stabilizes the active-offer lookup before the offer and entry rows are locked. Its transaction scope prevents an unsubscribe, rejoin, receipt, or new alert round from slipping between lookup and mutation. The order lifecycle holds the claimed offer's rank 4 locks through conversion or release; it does not return to rank 4 after ticket types or the seat session.
 
@@ -112,12 +112,54 @@ changes holders. A late offline admit with a revoked credential and a time
 before an accepted transfer is saved as a conflict in the door journal. It
 does not change admission state.
 
+### Sponsor package holds
+
+Package operations take organization `FOR KEY SHARE` → selling and included
+pass events in ascending event ID with `FOR NO KEY UPDATE` → ticket types in
+ID order → allocations in ID order with `FOR NO KEY UPDATE` → package
+`FOR NO KEY UPDATE`. Linked guest redemption, update and cancellation take
+the guest entry at rank 3a, between the event locks and rank-5 inventory.
+Checkout acquires its attempt before the prefix when present. Package composition
+and pass nights are read before locking and rechecked after the package lock.
+A changed lock set retries the whole prefix. Series event removal locks the
+selling event and refuses removal while a package in that series links a hold.
+
+The sweep dispatches linked candidates before generic hold locking. If a generic
+candidate was linked while waiting for its locks, the generic transaction exits
+before dispatching it through the package prefix. The package deadline is the
+source of truth. Release rereads it under lock and subtracts named guest
+reservations. Cancellation or reduction at or after cutoff advances the
+allocation's released counter in the same transaction. Before cutoff the
+freed quantity goes back to the package. Waitlists are checked once per affected
+event after commit. A named guest can redeem their existing reserved quantity
+after cutoff, including after a sweep. Generic hold and guest writes refuse
+linked rows.
+
+New linking requires `HAFAPASS_SPONSOR_PACKAGE_LINKING_ENABLED=true`. Enable
+it only after every serving API and scheduled worker, including the rollback
+build, supports the linked guards and package-aware release and redemption.
+Switching linking off preserves those paths for existing links. After the first
+linked write, retain the additive schema and roll back only to a linked-aware
+build.
+
+The hourly deadline reminder (`Sponsors::DeadlineReminders.journal!`) takes
+organization `FOR KEY SHARE` → the package's selling events in ascending ID with
+`FOR KEY SHARE` → package `FOR NO KEY UPDATE`. It skips ranks 3 to 5 and never
+locks inventory. It rereads state, deadline, created time, sponsor contact and
+`reminder_24h_sent_at` under the package lock, and retries the prefix if the
+linked events changed. The stamp, the `MessageDelivery` row (unique key
+`sponsor-deadline-reminder/<package>/<deadline>`) and the audit commit together.
+`MessageDeliveryJob` is enqueued after commit and sends outside every lock. A
+deadline extension clears the stamp under the package prefix, so the new
+deadline gets one reminder under a new key. The delivery gate cancels a queued
+reminder for an older deadline.
+
 ## Path order
 
 | Path | Lock order |
 | --- | --- |
 | Offer issuance | Organization → event and candidate pass nights in event-ID order → advisory → active offer → entry → ticket type → tier. |
-| Checkout with offer | Checkout attempt (preflight owner, never reacquired later) → organization → event → advisory → offer → entry → ticket types → tiers → seat session → code row (when the order carries a code). A new order and its payment/holds are created while those parent locks are held. |
+| Checkout with offer | Checkout attempt (preflight owner, never reacquired later) → organization → event → advisory → offer → entry → ticket types → tiers → seat session → catalog items (ascending ID) → promoter (when `referral_code` present) → code row (when the order carries a code). A new order and its payment/holds are created while those parent locks are held. |
 | Checkout without offer | Checkout attempt → organization (`FOR KEY SHARE`) → event → ticket types → tiers → seat session → catalog items (ascending ID) → promoter (when `referral_code` present) → code row (when the order carries a code); new order, holds and code redemption are created under the event lock. Catalog-only checkouts omit ticket types, tiers, seat session, and event capacity queries; unlimited donation-only checkouts also bypass `CheckoutWaitingRooms::Admission`. |
 | Multi-night pass checkout and box office cash sale without admission | Checkout attempt (when keyed) → organization (`FOR KEY SHARE` on checkout without waitlist offer and on `Commerce::CashSaleCreator`; `FOR UPDATE` with waitlist offer) → all involved events (`[pass_event, *included_events].uniq(&:id).sort_by(&:id)`) locked in ascending ID order with `FOR NO KEY UPDATE` → ticket types → tiers. |
 | Multi-night pass completion, cancellation, failure, or expiry (`Commerce::OrderLifecycle.lock_event_context!`) | Without a claimed offer: all involved events (`[pass_event, *included_events].uniq(&:id).sort_by(&:id)`) locked in ascending ID order with `FOR NO KEY UPDATE` (no organization lock, matching single-event no-offer lifecycle) → order → payment and holds → ticket types → tiers. With a claimed offer: organization (`FOR UPDATE`) → all involved events locked in ascending ID order with `FOR NO KEY UPDATE` → order → payment and holds → advisory → offer → entry → ticket types → tiers. |
