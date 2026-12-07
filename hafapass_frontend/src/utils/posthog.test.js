@@ -108,6 +108,10 @@ describe('PostHog configuration and gating', () => {
     expect(sanitizeUrlForAnalytics('https://hafapass.app/Partner-Stats#secret-token')).toBe(
       'https://hafapass.app/Partner-Stats',
     )
+    // Percent-encoded path: /%70artner-stats decodes to /partner-stats
+    expect(sanitizeUrlForAnalytics('https://hafapass.app/%70artner-stats#secret-token')).toBe(
+      'https://hafapass.app/%70artner-stats',
+    )
     // Other pages with bare fragments should NOT have them stripped
     expect(sanitizeUrlForAnalytics('https://hafapass.app/events/guam-fest#tickets')).toBe(
       'https://hafapass.app/events/guam-fest#tickets',

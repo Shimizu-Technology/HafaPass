@@ -210,4 +210,29 @@ describe('Partner stats link controls on SalesToolsPage', () => {
       { promoter_id: 7 },
     ))
   })
+
+  it('shows accessible error and keeps active controls when revoke API rejects', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    apiClient.get.mockImplementation(path => {
+      if (path === '/organizer/events/42') return Promise.resolve({ data: mockEvent({ view_finance: true }) })
+      if (path.endsWith('/promoters')) {
+        return Promise.resolve({ data: { promoters: [{ id: 7, name: 'Test Partner', category: 'bar', code: 'TEST1', commission_bps: 500, attributed_orders: 2, net_commission_cents: 100 }] } })
+      }
+      if (path.endsWith('/partner_stats_links')) {
+        return Promise.resolve({ data: { links: [{ id: 1, promoter_id: 7, event_id: 42, active: true, expires_at: '2027-03-08T00:00:00Z', created_at: '2026-12-08T00:00:00Z' }] } })
+      }
+      if (path.endsWith('/promo_codes')) return Promise.resolve({ data: [] })
+      const resource = path.split('/').at(-1)
+      return Promise.resolve({ data: { [resource]: [] } })
+    })
+    apiClient.post.mockRejectedValueOnce(new Error('Network error'))
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByText('partnerStats.revokeLink'))
+    // Error alert is accessible
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
+    // Active link controls are still present for retry
+    expect(screen.getByText('partnerStats.copyStatsLink')).toBeInTheDocument()
+    expect(screen.getByText('partnerStats.revokeLink')).toBeInTheDocument()
+  })
 })

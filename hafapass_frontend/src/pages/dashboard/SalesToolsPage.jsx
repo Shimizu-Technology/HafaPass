@@ -150,6 +150,7 @@ function SalesToolsSession({ eventId, identity }) {
   const [statsLinks, setStatsLinks] = useState({})
   const [statsLinkBusy, setStatsLinkBusy] = useState({})
   const [statsLinkCopied, setStatsLinkCopied] = useState(null)
+  const statsLinksMutationGenRef = useRef({})
   const qrCanvasRefs = useRef({})
   const [campaigns, setCampaigns] = useState([])
   const [segments, setSegments] = useState(null)
@@ -172,6 +173,7 @@ function SalesToolsSession({ eventId, identity }) {
     try {
       const res = await apiClient.post(`/organizer/events/${eventId}/partner_stats_links`, { promoter_id: promoterId })
       setStatsLinks(prev => ({ ...prev, [promoterId]: res.data }))
+      statsLinksMutationGenRef.current = { ...statsLinksMutationGenRef.current, [promoterId]: (statsLinksMutationGenRef.current[promoterId] || 0) + 1 }
     } catch { setError('Unable to create stats link.') }
     finally { setStatsLinkBusy(prev => ({ ...prev, [promoterId]: false })) }
   }
@@ -192,6 +194,7 @@ function SalesToolsSession({ eventId, identity }) {
     try {
       const res = await apiClient.post(`/organizer/events/${eventId}/partner_stats_links/rotate`, { promoter_id: promoterId })
       setStatsLinks(prev => ({ ...prev, [promoterId]: res.data }))
+      statsLinksMutationGenRef.current = { ...statsLinksMutationGenRef.current, [promoterId]: (statsLinksMutationGenRef.current[promoterId] || 0) + 1 }
     } catch { setError('Unable to rotate stats link.') }
     finally { setStatsLinkBusy(prev => ({ ...prev, [promoterId]: false })) }
   }
@@ -201,6 +204,7 @@ function SalesToolsSession({ eventId, identity }) {
     try {
       await apiClient.post(`/organizer/events/${eventId}/partner_stats_links/revoke`, { promoter_id: promoterId })
       setStatsLinks(prev => ({ ...prev, [promoterId]: null }))
+      statsLinksMutationGenRef.current = { ...statsLinksMutationGenRef.current, [promoterId]: (statsLinksMutationGenRef.current[promoterId] || 0) + 1 }
     } catch { setError('Unable to revoke stats link.') }
     finally { setStatsLinkBusy(prev => ({ ...prev, [promoterId]: false })) }
   }
@@ -252,15 +256,24 @@ function SalesToolsSession({ eventId, identity }) {
       const loadedPromoters = responses[3]?.data.promoters || []
       setPromoters(loadedPromoters)
       if (saved.permissions?.view_finance === true && loadedPromoters.length > 0) {
+        const startGen = { ...statsLinksMutationGenRef.current }
         apiClient.get(`/organizer/events/${eventId}/partner_stats_links`)
           .then(res => {
             const map = {}
             for (const link of (res.data?.links || [])) map[link.promoter_id] = link
             for (const p of loadedPromoters) { if (!Object.hasOwn(map, p.id)) map[p.id] = null }
-            // Merge fetched data under locally-known state: a create/rotate/revoke action
-            // that happened between the request start and this response must not be overwritten
-            // by the stale GET result.
-            setStatsLinks(prev => ({ ...map, ...prev }))
+            // Per-promoter gen check: if no mutation happened since the GET started, take the
+            // fresh server value; if a create/rotate/revoke fired while in-flight, keep the
+            // locally-updated value so the mutation is never overwritten by a stale GET.
+            setStatsLinks(prev => {
+              const result = { ...prev }
+              for (const p of loadedPromoters) {
+                if ((statsLinksMutationGenRef.current[p.id] || 0) === (startGen[p.id] || 0)) {
+                  result[p.id] = map[p.id]
+                }
+              }
+              return result
+            })
           })
           .catch(() => {})
       }

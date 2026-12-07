@@ -71,6 +71,11 @@ describe('PartnerStatsPage', () => {
     expect(screen.getByText('$7.00')).toBeInTheDocument()
     expect(screen.getByText('50')).toBeInTheDocument()
     expect(screen.getByText('$100.00')).toBeInTheDocument()
+
+    // Table column headers and footer use i18n keys (t mock returns key as-is)
+    expect(screen.getAllByText('partnerStats.date').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText(/partnerStats\.event/)).toBeInTheDocument()
+    expect(screen.getByText(/partnerStats\.calculated/)).toBeInTheDocument()
   })
 
   it('POSTs with JSON content-type, credential in body, no credential in URL', async () => {

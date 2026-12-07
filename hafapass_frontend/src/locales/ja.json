@@ -325,7 +325,7 @@
     "confirmRotate": "Rotate this stats link? The old link will stop working immediately.",
     "visitsByDate": "Visits by Date",
     "salesByDate": "Sales by Completion Date",
-    "refundsByDate": "Refunds by Date",
+    "refundsByDate": "日付別の返金",
     "date": "日付",
     "event": "イベント",
     "calculated": "計算日"

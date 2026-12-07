@@ -77,7 +77,7 @@ export default function PartnerStatsPage() {
         .catch(err => {
           if (err.name !== 'AbortError') setError('errorLoading')
         })
-        .finally(() => setLoading(false))
+        .finally(() => { if (!controller.signal.aborted) setLoading(false) })
 
       return controller
     }
