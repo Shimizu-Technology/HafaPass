@@ -123,4 +123,31 @@ describe('event link editing', () => {
     await screen.findByText('Event updated successfully.')
     expect(apiClient.put.mock.calls[0][1]).not.toHaveProperty('slug')
   })
+
+  it('warns about printed partner URLs and QR codes before renaming a slug with partner links', async () => {
+    const user = userEvent.setup()
+    mount({ ...published, partner_links_count: 2 })
+    const field = await screen.findByLabelText('Link name')
+    expect(screen.queryByText(/Printed partner URLs and QR codes/)).not.toBeInTheDocument()
+
+    await user.clear(field)
+    await user.type(field, 'reef-night-2027')
+
+    expect(screen.getByText(/This event has 2 partner links\./)).toHaveTextContent(
+      `Printed partner URLs and QR codes still use the old link (${PUBLIC_WEB_URL}/events/reef-night).`,
+    )
+  })
+
+  it('warns on draft events with partner links that printed links will stop working after a slug change', async () => {
+    const user = userEvent.setup()
+    mount({ ...published, status: 'draft', ever_published: false, slug_follows_title: false, partner_links_count: 1 })
+    const field = await screen.findByLabelText('Link name')
+
+    await user.clear(field)
+    await user.type(field, 'reef-night-draft-new')
+
+    expect(screen.getByText(/This event has 1 partner link\./)).toHaveTextContent(
+      'printed links using the old address will stop working after you save',
+    )
+  })
 })

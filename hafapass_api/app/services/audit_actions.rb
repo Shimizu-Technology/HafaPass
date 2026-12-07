@@ -866,7 +866,7 @@ class AuditActions
 
     define registry, area: "promotions", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
-      snapshots: %w[event_id commission_bps active], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {
+      snapshots: %w[event_id category commission_bps active], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {
         "promoter.created" => "Created a promoter.",
         "promoter.updated" => "Updated a promoter.",
         "promoter.deleted" => "Deleted a promoter."
