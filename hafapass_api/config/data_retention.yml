@@ -794,6 +794,16 @@
         "b_notice_identity_digest"
       ]
     },
+    "partner_stats_links": {
+      "category": "credential/access",
+      "period": "7_years_after_year_end",
+      "trigger": "created_at",
+      "action": "anonymize",
+      "pii_columns": [
+        "token_digest",
+        "salt"
+      ]
+    },
     "payment_events": {
       "category": "financial record",
       "period": "7_years_after_year_end",
@@ -2885,6 +2895,20 @@
       "validation_identity_digest": "pii",
       "tin_match_identity_digest": "pii",
       "b_notice_identity_digest": "pii"
+    },
+    "partner_stats_links": {
+      "id": "system",
+      "promoter_id": "system",
+      "event_id": "system",
+      "token_digest": "pii",
+      "salt": "pii",
+      "key_version": "system",
+      "created_by_user_id": "system",
+      "revoked_by_user_id": "system",
+      "revoked_at": "system",
+      "expires_at": "system",
+      "created_at": "system",
+      "updated_at": "system"
     },
     "payment_events": {
       "id": "system",
