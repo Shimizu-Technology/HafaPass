@@ -55,6 +55,12 @@
   "events": {
     "from": {
       "context": "Price prefix: 'From $25', the lowest ticket price."
+    },
+    "fromPrice": {
+      "context": "Lowest all-in ticket price on an event card. {{price}} is a formatted US dollar amount that already includes mandatory fees; place it where the language puts a starting price."
+    },
+    "fromPriceLabel": {
+      "context": "Lowest all-in ticket price on the home page featured pass. Keep the <label> tags around the word for 'from' (it is shown smaller); {{price}} is a formatted US dollar amount that already includes mandatory fees."
     }
   },
   "pricing": {
@@ -435,6 +441,9 @@
     },
     "imageTooLargeToPrepare": {
       "context": "Shown to an event organizer who picks a cover photo too large for the browser to resize safely. Keep the numbers 25 MB and 50 megapixels."
+    },
+    "labelValue": {
+      "context": "Joins a short label to its value on buyer receipts and order history, e.g. 'Subtotal: $65.00' or 'Payment method: Visa ending 4242'. Localize only the punctuation and order; {{value}} may be a formatted US dollar amount."
     }
   },
   "pass": {
@@ -513,6 +522,9 @@
       },
       "dateAndVillage": {
         "context": "Button on phones that shows the date and village filters for the event search on the home page."
+      },
+      "carousel": {
+        "context": "Screen-reader role description (aria-roledescription) for the rotating featured-events deck on the home page. Lowercase noun."
       }
     },
     "install": {
@@ -1290,6 +1302,9 @@
     },
     "mapPreviewAttribution": {
       "context": "Required map data attribution caption shown below the static venue map preview. Keep OpenStreetMap and Geoapify names."
+    },
+    "gettingThereLabel": {
+      "context": "Bold label before the organizer's free-text arrival notes (parking, entrance) on event, ticket and order pages; the notes follow after a space."
     }
   },
   "auth": {
@@ -1381,6 +1396,31 @@
     "errors": {
       "checkoutAttemptConflict": {
         "context": "Error shown when a buyer changes checkout details while an earlier checkout attempt is still unconfirmed."
+      }
+    }
+  },
+  "passTicket": {
+    "card": {
+      "label": {
+        "context": "Accessible name of a multi-night pass card on the buyer's ticket list. {{name}} is the organizer's ticket type name."
+      },
+      "nights_one": {
+        "context": "Badge on a multi-night pass card showing how many event nights the pass includes."
+      },
+      "nights_other": {
+        "context": "Badge on a multi-night pass card showing how many event nights the pass includes."
+      },
+      "viewTicketFor": {
+        "context": "Accessible link name to open one night's ticket from a multi-night pass. {{event}} is that night's event title."
+      },
+      "nightNumber": {
+        "context": "Fallback name for a pass night with no event title; {{id}} is the ticket number."
+      },
+      "appleWallet": {
+        "context": "Button that adds the ticket to Apple Wallet. Keep Apple's product name as Apple localizes it."
+      },
+      "googleWallet": {
+        "context": "Button that adds the ticket to Google Wallet. Keep Google's product name as Google localizes it."
       }
     }
   }

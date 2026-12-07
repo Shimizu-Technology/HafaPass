@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { I18nextProvider } from 'react-i18next'
 import i18next from 'i18next'
+import en from '../locales/en.json'
 import LanguageSwitcher from './LanguageSwitcher'
 import { configureEnabledLanguages } from '../utils/locale'
 
@@ -11,7 +12,7 @@ afterEach(() => configureEnabledLanguages('en'))
 
 async function renderSwitcher(lng = 'en') {
   const i18n = i18next.createInstance()
-  await i18n.init({ lng, resources: {} })
+  await i18n.init({ lng, fallbackLng: 'en', resources: { en: { translation: en } } })
   render(<I18nextProvider i18n={i18n}><LanguageSwitcher /><button>Outside</button></I18nextProvider>)
   return i18n
 }
@@ -61,7 +62,7 @@ it('offers the six buyer languages by native name and hides CHamoru until it is 
 it('only lists enabled languages and is hidden while English is the only one', async () => {
   configureEnabledLanguages('ko')
   const user = userEvent.setup()
-  const { unmount } = render(<I18nextProvider i18n={await (async () => { const i18n = i18next.createInstance(); await i18n.init({ lng: 'en', resources: {} }); return i18n })()}><LanguageSwitcher /></I18nextProvider>)
+  const { unmount } = render(<I18nextProvider i18n={await (async () => { const i18n = i18next.createInstance(); await i18n.init({ lng: 'en', resources: { en: { translation: en } } }); return i18n })()}><LanguageSwitcher /></I18nextProvider>)
   await user.click(screen.getByRole('button', { name: 'Change language, English' }))
   expect(within(screen.getByRole('group')).getAllByRole('button').map(option => option.getAttribute('data-language'))).toEqual(['en', 'ko'])
   unmount()

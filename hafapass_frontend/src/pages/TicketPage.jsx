@@ -436,7 +436,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
                     {loc.venue_address && <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">{loc.venue_address}</p>}
                     {loc.getting_there_notes && (
                       <p className="mt-1.5 text-xs text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
-                        <span className="font-semibold text-neutral-900">{t('directions.gettingThere')}: </span>
+                        <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
                         {loc.getting_there_notes}
                       </p>
                     )}
@@ -602,7 +602,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
                     )}
                     {hasDirections(event) && event.getting_there_notes && (
                       <p className="mt-1.5 rounded-lg bg-neutral-50 px-2.5 py-1.5 text-xs text-neutral-700 font-sans whitespace-pre-line [overflow-wrap:anywhere]">
-                        <span className="font-semibold text-neutral-900">{t('directions.gettingThere')}: </span>
+                        <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
                         {event.getting_there_notes}
                       </p>
                     )}

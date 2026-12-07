@@ -511,7 +511,7 @@ function OrderConfirmationContent() {
 
         {(change || showCancelledRefundStatus) && (
           <section id="order-event-change" className="mb-6 scroll-mt-24 rounded-2xl border border-amber-200 bg-amber-50 p-5">
-            <h2 className="font-semibold text-amber-950">{t('buyerAccount.orderConfirmationPage.event', { change: t(`buyerAccount.orderConfirmationPage.eventStatus.${change?.change_type || 'cancelled'}`, { defaultValue: change?.change_type || 'cancelled' }) })}</h2>
+            <h2 className="font-semibold text-amber-950">{t('buyerAccount.orderConfirmationPage.event', { change: t([`buyerAccount.orderConfirmationPage.eventStatus.${change?.change_type}`, 'buyerAccount.orderConfirmationPage.eventStatus.cancelled']) })}</h2>
             <p className="mt-1 text-sm text-amber-900">{change?.reason || t('buyerAccount.orderConfirmationPage.theOrganizerChangedThisEventReviewTheUpdated')}</p>
             {change?.response && <p className="mt-3 text-sm font-medium text-amber-950">{t('buyerAccount.orderConfirmationPage.yourResponse', { response: t(`buyerAccount.orderConfirmationPage.changeResponse.${change.response}`, { defaultValue: change.response.replace('_', ' ') }) })}</p>}
             {showCancelledRefundStatus && <p role="status" className="mt-3 text-sm font-semibold text-amber-950">{cancelledRefund.status === 'refunded'
@@ -709,7 +709,7 @@ function OrderConfirmationContent() {
             <p className="text-sm text-neutral-600">{event.venue_name}{event.venue_address ? ` · ${event.venue_address}` : ''}</p>
             {hasDirections(event) && event.getting_there_notes && (
               <p className="mt-2 rounded-xl bg-neutral-50 px-3 py-2 text-sm text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
-                <span className="font-semibold text-neutral-900">{t('directions.gettingThere')}: </span>
+                <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
                 {event.getting_there_notes}
               </p>
             )}
@@ -741,7 +741,7 @@ function OrderConfirmationContent() {
             {order.discount_cents > 0 && <div className="flex justify-between text-emerald-700"><span>{t('buyerAccount.orderConfirmationPage.discount')}</span><span>−{formatPrice(order.discount_cents)}</span></div>}
             <div className="flex justify-between gap-4 border-t border-neutral-200 pt-4 text-lg font-bold text-neutral-950"><span>{t('buyerAccount.orderConfirmationPage.total')}</span><span>{formatPrice(order.total_cents)}</span></div>
             {order.refunded_cents > 0 && <div className="flex justify-between text-sm font-medium text-red-700"><span>{t('buyerAccount.orderConfirmationPage.refunded')}</span><span>−{formatPrice(order.refunded_cents)}</span></div>}
-            {order.payment_method && <p className="border-t border-neutral-100 pt-3 text-sm text-neutral-600">{t('buyerAccount.orderConfirmationPage.paymentMethod')}: {order.payment_method.card_brand && order.payment_method.last4 ? t('buyerAccount.orderConfirmationPage.cardEnding', { brand: order.payment_method.card_brand, last4: order.payment_method.last4 }) : t(`buyerAccount.orderConfirmationPage.paymentTypes.${order.payment_method.type}`, { defaultValue: t('buyerAccount.orderConfirmationPage.paymentTypes.other') })}</p>}
+            {order.payment_method && <p className="border-t border-neutral-100 pt-3 text-sm text-neutral-600">{t('common.labelValue', { label: t('buyerAccount.orderConfirmationPage.paymentMethod'), value: order.payment_method.card_brand && order.payment_method.last4 ? t('buyerAccount.orderConfirmationPage.cardEnding', { brand: order.payment_method.card_brand, last4: order.payment_method.last4 }) : t(`buyerAccount.orderConfirmationPage.paymentTypes.${order.payment_method.type}`, { defaultValue: t('buyerAccount.orderConfirmationPage.paymentTypes.other') }) })}</p>}
             {order.seller?.seller_name && (
               <p className="border-t border-neutral-100 pt-3 text-xs leading-5 text-neutral-500" data-testid="receipt-seller">{t(order.seller.operator_name ? 'buyerAccount.orderConfirmationPage.sellerWithOperator' : 'buyerAccount.orderConfirmationPage.seller', { seller: order.seller.seller_name, service: order.seller.ticketing_service, operator: order.seller.operator_name })}</p>
             )}
@@ -758,7 +758,7 @@ function OrderConfirmationContent() {
         </section>
 
 
-        <ChipRow role="group" ariaLabel="Order links" className="sm:justify-center">
+        <ChipRow role="group" ariaLabel={t('buyerAccount.orderConfirmationPage.orderLinks')} className="sm:justify-center">
           <button type="button" onClick={fetchOrder} className="chip-ghost !text-neutral-700"><RefreshCw aria-hidden="true" className="h-4 w-4 shrink-0" />{t('buyerAccount.orderConfirmationPage.refresh')}</button>
           <Link to="/events" className="chip-ghost">{t('buyerAccount.orderConfirmationPage.browseEvents')}</Link>
           {!getOrderAccess(id) && <Link to="/my-tickets" className="chip-ghost">{t('buyerAccount.orderConfirmationPage.myTickets')}</Link>}
