@@ -785,6 +785,12 @@ class AuditActions
 
     define registry, area: "tickets", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
+      snapshots: %w[age_restriction_override], metadata: %w[ticket_type_id admission_event_ids previous_override new_override], actions: {
+        "ticket_type.age_rule_tightened" => "Tightened the age restriction override on a ticket type."
+      }
+
+    define registry, area: "tickets", audience: %w[org_owner org_manager],
+      tenant: true, event_required: true,
       snapshots: %w[ticket_type_id price_cents tier_type quantity_limit starts_at ends_at position], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {
         "pricing_tier.created" => "Created a pricing tier.",
         "pricing_tier.updated" => "Updated a pricing tier.",

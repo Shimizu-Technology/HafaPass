@@ -3759,7 +3759,8 @@
       "scanner_show_buyer": "non-personal",
       "sales_paused_at": "system",
       "sales_pause_reason": "pii",
-      "visibility": "non-personal"
+      "visibility": "non-personal",
+      "age_restriction_override": "non-personal"
     },
     "tickets": {
       "id": "system",
