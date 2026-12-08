@@ -312,6 +312,33 @@ RSpec.describe "p1.07 offline cash pack handoff and age-rule fence", type: :requ
     end
   end
 
+  describe "GET /box_office/recover for an uppercase-synced offline order" do
+    it "finds the order by the same box-office-<UUID> key the device used, whatever its case" do
+      event = restricted_event
+      type = create(:ticket_type, event: event, quantity_available: 3, price_cents: 1700)
+      door_hold(event, type, 3)
+      pack = Commerce::OfflineCash::PackManager.issue!(event: event, seller: actor,
+        device_id: SecureRandom.uuid, location: "Door",
+        line_items: [{ ticket_type_id: type.id, quantity: 1 }])
+      device_uuid = SecureRandom.uuid
+      synced = Commerce::OfflineCash::SyncSale.call(pack: pack, key: "box-office-#{device_uuid.upcase}",
+        parameters: { device_id: pack.device_id, line_items: [{ ticket_type_id: type.id, quantity: 1 }],
+          occurred_at: Time.current.iso8601(6), tendered_cents: 1700, change_cents: 0 })
+
+      path = "/api/v1/organizer/events/#{event.id}/box_office/recover"
+      [device_uuid.upcase, device_uuid.downcase].each do |spelling|
+        get path, headers: headers.merge("Idempotency-Key" => "box-office-#{spelling}")
+
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["found"]).to be(true)
+        expect(response.parsed_body["order_id"]).to eq(synced.order.id)
+      end
+
+      get path, headers: headers.merge("Idempotency-Key" => "box-office-#{SecureRandom.uuid}")
+      expect(response.parsed_body["found"]).to be(false)
+    end
+  end
+
   describe "DELETE a draft event after an age edit" do
     # Confirms the `restrict_with_error` on `Event#has_many :age_rule_cutoffs`
     # and `TicketType#has_many :age_rule_cutoffs` does NOT block destroy of a

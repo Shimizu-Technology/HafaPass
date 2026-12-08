@@ -110,15 +110,13 @@ module Commerce
       # permits uploads whose UUID is in the sealed `handoff_journal_entries`,
       # so a provably pre-cutoff sealed record stays recoverable. A manager
       # void does not reject (uploads can still land for reconciliation).
-      # Online sales (CashSaleCreator) store the client's key as sent, so a
-      # recovery upload may differ from the stored key only by case. Exact
+      # Every route stores `box-office-<UUID>` keys in lowercase, but rows from
+      # before that normalization may carry the client's spelling. Exact
       # spellings use the unique index; the case-insensitive match is scoped
       # to this event (LOWER() cannot use that index). Rows that differ only
       # by case are ambiguous and need a person.
       def find_existing_order
-        matches = Order.where(cash_sale_key: [@key, @raw_key].uniq).or(
-          @event.orders.where("LOWER(orders.cash_sale_key) = ?", @key)
-        ).order(:id).to_a
+        matches = OfflineCash.cash_order_matches(@key, @raw_key, event: @event)
         raise Conflict if matches.size > 1
 
         matches.first

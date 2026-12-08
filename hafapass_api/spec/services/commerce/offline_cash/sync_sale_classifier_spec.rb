@@ -195,6 +195,35 @@ RSpec.describe Commerce::OfflineCash::SyncSale, "classifier integration" do
     expect(result.order.offline_cash_details["recovered_online"]).to be(true)
   end
 
+  it "finds an uppercase-synced offline order on the online cash route and conflicts instead of creating a second order" do
+    pack
+    upper_key = "box-office-#{device_id.upcase}"
+    offline = described_class.call(pack: pack.reload, key: upper_key, parameters: sale_params)
+    expect(offline.order.cash_sale_key).to eq(key)
+
+    # The offline sale carries the device's own request digest, so the online
+    # route must recognize the order (not sell again) and refuse the mismatch.
+    expect do
+      expect do
+        Commerce::CashSaleCreator.call(event: event, user: seller, idempotency_key: upper_key,
+          parameters: { line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }], sales_location: "Door",
+            payment_method: "door_cash", buyer_name: "Walk-in", buyer_email: "walkin-upper@boxoffice.local" })
+      end.to raise_error(Commerce::CashSaleCreator::Conflict)
+    end.not_to change(Order, :count)
+  end
+
+  it "keeps non-UUID idempotency keys exact on the online cash route" do
+    pack
+    params = { line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }], sales_location: "Door",
+      payment_method: "door_cash", buyer_name: "Walk-in", buyer_email: "walkin-exact@boxoffice.local" }
+    first = Commerce::CashSaleCreator.call(event: event, user: seller, idempotency_key: "Counter-A", parameters: params)
+    other = Commerce::CashSaleCreator.call(event: event, user: seller, idempotency_key: "counter-a", parameters: params)
+
+    expect(other.replayed).to be(false)
+    expect(other.order.id).not_to eq(first.order.id)
+    expect(first.order.cash_sale_key).to eq("Counter-A")
+  end
+
   it "refuses to guess between rows that differ only by key case" do
     pack
     first = described_class.call(pack: pack.reload, key: key, parameters: sale_params)

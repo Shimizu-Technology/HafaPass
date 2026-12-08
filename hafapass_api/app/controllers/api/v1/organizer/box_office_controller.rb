@@ -412,7 +412,10 @@ module Api
         end
 
         def find_recoverable_order(key)
-          cash_order = @event.orders.where(source: "box_office").find_by(cash_sale_key: key)
+          # An offline upload of `box-office-<UUID>` is stored lowercase, so
+          # match that key case-insensitively; other keys stay exact.
+          cash_order = Commerce::OfflineCash.cash_order_matches(Commerce::OfflineCash.normalize_cash_sale_key(key), key, event: @event)
+            .find { |candidate| candidate.event_id == @event.id && candidate.source == "box_office" }
           return [cash_order, nil] if cash_order
 
           card_attempt = @event.card_present_payment_attempts.includes(:order).find_by(idempotency_key: key)
