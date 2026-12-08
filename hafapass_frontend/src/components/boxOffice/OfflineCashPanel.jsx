@@ -19,9 +19,13 @@ export default function OfflineCashPanel({
   const [exported, setExported] = useState({})
   const [confirming, setConfirming] = useState(null)
   const [clock, setClock] = useState(Date.now)
-  const { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, resolveAttention, releaseUndone } = offline
+  const { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, handoff, resolveAttention, releaseUndone } = offline
   const pack = journal?.pack
-  const prepareTypes = event?.ticket_types?.flatMap(type => {
+  // Match the server-side pack issue rule: offline cash packs are only
+  // allowed for events with an all-ages effective rule. Restricted events
+  // (18+/21+) hide the prepare form before issue even fires.
+  const eventIsRestricted = event?.age_restriction && event.age_restriction !== 'all_ages'
+  const prepareTypes = eventIsRestricted ? [] : event?.ticket_types?.flatMap(type => {
     const holds = event.box_office_held_inventory?.[type.id] ?? []
     const available = holds.filter(hold => hold.sales_location === location)
       .reduce((sum, hold) => sum + hold.remaining_quantity, 0)
@@ -36,7 +40,18 @@ export default function OfflineCashPanel({
 
   const closeTime = Date.parse(pack?.expires_at)
   const packTime = clock + (pack?.clockOffset ?? 0)
-  const unavailable = !pack || pack.voided || pack.terminal || journal.closing || packTime >= closeTime || packTime < Date.parse(pack.opens_at)
+  // A sealed handoff (locally pending OR server-confirmed) also freezes
+  // sales (design-p1.md:122).
+  // Sales that synced but were routed to manager review: the cash was taken
+  // and the order exists, but nobody was admitted automatically. Kept apart
+  // from upload failures so these completed orders are never re-submitted.
+  const reviewSales = [journal?.synced, ...(journal?.archives ?? []).map(archive => archive.synced)]
+    .flatMap(synced => Object.values(synced ?? {}))
+    .filter(sale => sale?.manager_review)
+  const sealPending = Boolean(pack && journal?.handoffPending?.packId === pack.id)
+  const sealed = Boolean(pack?.handoff_confirmed_at) || sealPending
+  const unavailable = !pack || pack.voided || pack.terminal || journal.closing || sealed ||
+    packTime >= closeTime || packTime < Date.parse(pack.opens_at)
   const recoverable = pendingSale?.payload?.payment_method === 'door_cash' && pendingSale.payload.admit_now &&
     !pendingSale.payload.seat_hold_token && pendingSale.payload.sales_location === pack?.sales_location
   const quantities = recoverable
@@ -110,15 +125,51 @@ export default function OfflineCashPanel({
         </form>
       )}
 
-      {error && <p role="alert" className="text-sm text-red-800">{t(`offlineCash.${error}`)}</p>}
+      {error && <p role="alert" className="text-sm text-red-800">
+        {t(`offlineCash.${error}`, { defaultValue: t('offlineCash.genericError', { defaultValue: 'Something went wrong. Try again.' }) })}
+      </p>}
       {pack && (
         <div className="space-y-2">
           <p role="status" className="text-sm font-medium">{t('offlineCash.pending', { count: pendingCount, total: formatMoneyCents(pendingTotal) })}</p>
+          {pack.handoff_confirmed_at && (
+            <p role="status" className="rounded-lg bg-emerald-50 p-2 text-sm text-emerald-950">
+              {t('offlineCash.handoffConfirmed', { defaultValue: 'Stopped and handed off.' })}
+            </p>
+          )}
+          {sealPending && !pack.handoff_confirmed_at && (
+            <p role="status" className="rounded-lg bg-amber-50 p-2 text-sm text-amber-950">
+              {t('offlineCash.handoffPending', { defaultValue: 'Stop queued. Sealing journal and handing off…' })}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             {journal.queue.length > 0 && <button type="button" className="btn-secondary min-h-11" disabled={!online || busy} onClick={sync}>{t('offlineCash.sync')}</button>}
-            {online && pendingCount === 0 && <button type="button" className="btn-secondary min-h-11" disabled={busy || saving}
-              onClick={() => { setPreparing(false); setAllotments({}); void close() }}>{t('offlineCash.close')}</button>}
+            {online && !pack.handoff_confirmed_at && (
+              <button type="button" className="btn-secondary min-h-11" data-testid="handoff-offline-pack" disabled={busy || saving}
+                onClick={async () => { setPreparing(false); setAllotments({}); await handoff() }}>
+                {t('offlineCash.handoff', { defaultValue: 'Stop and hand off' })}
+              </button>
+            )}
+            {online && pendingCount === 0 && pack.handoff_confirmed_at && (
+              <button type="button" className="btn-secondary min-h-11" disabled={busy || saving}
+                onClick={() => { setPreparing(false); setAllotments({}); void close() }}>{t('offlineCash.close')}</button>
+            )}
           </div>
+        </div>
+      )}
+
+      {reviewSales.length > 0 && (
+        <div role="alert" data-testid="manager-review-sales" className="space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+          <h3 className="font-semibold">
+            {t('offlineCash.managerReview', { count: reviewSales.length, defaultValue: 'Needs manager review: nobody was admitted automatically' })}
+          </h3>
+          <p>{t('offlineCash.managerReviewHelp', { defaultValue: 'These sales synced and the cash is recorded, but the age rule changed or the sale time could not be proven. Do not sell again. A manager admits these buyers after checking ID.' })}</p>
+          <ul className="list-disc pl-5">
+            {reviewSales.map(sale => (
+              <li key={sale.key}>
+                {sale.order_reference ?? `#${sale.order_id}`} · {formatMoneyCents(sale.total_cents ?? 0)}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -166,7 +217,9 @@ export default function OfflineCashPanel({
           <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm font-semibold text-amber-950">{t('offlineCash.mode')}</p>
           {!pack && <p className="text-sm text-neutral-700">{t('offlineCash.noPack')}</p>}
           {pack && unavailable && <p role="status" className="text-sm text-neutral-700">
-            {t(pack.voided || pack.terminal === 'voided' ? 'offlineCash.voided' : pack.terminal || journal.closing ? 'offlineCash.closing' : packTime >= closeTime ? 'offlineCash.expired' : 'offlineCash.early')}
+            {sealed
+              ? t('offlineCash.sealed', { defaultValue: 'Offline sales are stopped while the handoff lands.' })
+              : t(pack.voided || pack.terminal === 'voided' ? 'offlineCash.voided' : pack.terminal || journal.closing ? 'offlineCash.closing' : packTime >= closeTime ? 'offlineCash.expired' : 'offlineCash.early')}
           </p>}
           {pack && !unavailable && pack.items.every(type => type.remaining === 0) &&
             <p role="status" className="text-sm font-medium text-amber-950">{t('offlineCash.exhausted')}</p>}

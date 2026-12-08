@@ -441,6 +441,51 @@ All of these are production. `RAILS_ENV` is `production`. Don't rename them as c
 
 Signed offline admissions, device reconciliation, emergency door lists, door inventory, cash sales, and the guarded BOH/Clover card-present path are operated through [Event-Day Operations](EVENT_DAY_OPERATIONS.md). Treat an unknown terminal result like an unknown webhook result: preserve provider identifiers and the original idempotency key, do not duplicate the side effect, and reconcile before issuing inventory.
 
+## Offline cash pack stop and handoff
+
+After p1.07, every offline cash pack needs an explicit stop-and-handoff before an age rule can tighten on any event whose ticket types are inside a signed pack. The handoff is initiated by the seller's authenticated device with its purpose-bound pack token:
+
+1. **Disable local sales** on the device and freeze the pending journal.
+2. **POST the sealed journal digest** (SHA-256 over the canonical queued-record list, or the explicit empty-journal digest) and the bounded UUID/digest list through the handoff endpoint. The server writes `offline_cash_packs.handoff_confirmed_at` and keeps the digest for later replay matching.
+3. **Resubmitting the same digest** returns the original acknowledgement without releasing stock again, so a lost response is safe to retry.
+
+A manager void alone does **not** satisfy the handshake. After a void the cashier must still confirm the stop through the same endpoint; the released reservations do not come back. A pack whose `expires_at` has passed also clears the fence. The organizer screen refuses a tightening edit with `offline_cash_pack_blocking` and lists the pack IDs still unconfirmed and unexpired.
+
+Uploads received after cutoff are classified per line:
+
+- **Eligible** — the trusted bounds (server issue/open time as the lower bound, the receipt or sealed handoff instant as the upper bound) sit wholly inside a proven all-ages segment of the pair's rule timeline. That covers a sale before a known tightening, a sale after a relaxation (`0→18→0`), and an event with no cutoff history that is all-ages today. An event that is restricted today and has no history is never eligible: it reads as ambiguous until the backfill or evidence exists.
+- **Post-cutoff** — a server lower bound at or after the tightening instant proves the sale was taken under the new rule; the journal routes to manager reconciliation with no automatic admission.
+- **Ambiguous** — neither bound proves a side (including any sale under a `preexisting_unknown` baseline without historical evidence); route to manager reconciliation.
+
+Reconciliation staff admit with ordinary current ID rules. A mixed-cart journal with any post-cutoff or ambiguous line sends the whole tender to reconciliation.
+
+### Age rule cutoff baseline backfill
+
+p1.07 ships with `AgeRuleCutoffsBackfillJob`, a bounded resumable job that
+stamps the `preexisting_unknown` baseline on every restricted event + selling
+pass pair that existed before the cutover. Until the job finishes a
+restricted event, the Classifier's read-time fallback routes v1 uploads to
+`:ambiguous` so no sale auto-admits without proof.
+
+Run it at cutover (per organization), passing any known historical evidence
+if you have audit entries for prior tightenings:
+
+```ruby
+AgeRuleCutoffsBackfillJob.perform_later(
+  organization_id: organization.id,
+  batch_size: 25,
+  historical_evidence: { "<admission_event_id>:<selling_ticket_type_id>" => {
+    "effective_at" => "2026-08-17T04:00:00Z",
+    "previous_min_age" => 0
+  } }
+)
+```
+
+The job re-enqueues itself in bounded batches until no more events remain
+above the cursor. A partial final batch stops cleanly without a trailing
+empty enqueue. Evidence rows without a valid `previous_min_age` are
+skipped (the pair falls back to `preexisting_unknown`).
+
 ## Pilot readiness
 
 Communications, support, provider outage, incident, weather, refund, rollback, backup/restore, alert, accessibility, and device/browser pilot procedures are in [Pilot Readiness and Incident Runbook](PILOT_READINESS_RUNBOOK.md). The operative policies and later professional-review items are tracked in [Policy and Professional Review Register](POLICY_REVIEW_REGISTER.md). Other pending external payment and provider evidence remains a release gate, not an engineering test failure to waive.

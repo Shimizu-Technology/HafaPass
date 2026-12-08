@@ -106,6 +106,8 @@ class Event < ApplicationRecord
   # Only events that were once public keep retired links, and those events
   # cannot be deleted; a draft's rows (from a reclaimed link) go with it.
   has_many :slug_redirects, class_name: "EventSlugRedirect", dependent: :delete_all
+  has_many :offline_cash_packs, dependent: :restrict_with_error
+  has_many :age_rule_cutoffs, foreign_key: :admission_event_id, dependent: :restrict_with_error, inverse_of: :admission_event
   public_slug_redirects :slug_redirects
 
   RECURRENCE_RULES = %w[weekly biweekly monthly].freeze

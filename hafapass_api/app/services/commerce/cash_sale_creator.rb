@@ -17,13 +17,14 @@ module Commerce
       @event = event
       @user = user
       @parameters = parameters.to_h.deep_stringify_keys
-      @key = idempotency_key.presence
+      @raw_key = idempotency_key.presence
+      @key = @raw_key && OfflineCash.normalize_cash_sale_key(@raw_key)
       @request = request
     end
 
     def call
       raise OrderCreator::CheckoutError, "Idempotency-Key is too long" if key && key.bytesize > 255
-      if key && (existing = Order.find_by(cash_sale_key: key))
+      if key && (existing = find_existing_order)
         return replay(existing)
       end
       raise OrderCreator::CheckoutError, "Staff identity is required to sell and admit" if admit_now? && user.nil?
@@ -57,7 +58,7 @@ module Commerce
               Passes::Locking.lock_events_for_line_items!(event: event, line_items: parameters["line_items"])
             end
           end
-          existing = Order.find_by(cash_sale_key: key) if key
+          existing = find_existing_order if key
           next replay(existing) if existing
 
           location_entry = event.find_box_office_location(parameters["sales_location"])
@@ -129,7 +130,7 @@ module Commerce
     rescue ActiveRecord::RecordNotUnique
       # Different events hold different row locks. The global unique index is
       # the final guard; its losing transaction has already rolled back.
-      existing = Order.find_by(cash_sale_key: key) if key
+      existing = find_existing_order if key
       raise unless existing
 
       replay(existing)
@@ -142,7 +143,16 @@ module Commerce
 
     private
 
-    attr_reader :event, :user, :parameters, :key, :request
+    attr_reader :event, :user, :parameters, :key, :raw_key, :request
+
+    # UUID-shaped `box-office-` keys are matched case-insensitively within the
+    # event (an offline sync stores them lowercase); other keys stay exact.
+    def find_existing_order
+      matches = OfflineCash.cash_order_matches(key, raw_key, event: event)
+      raise Conflict, "Idempotency-Key matches more than one sale" if matches.size > 1
+
+      matches.first
+    end
 
     def claim_attempt
       digest = Digest::SHA256.hexdigest("box-office-cash/#{key}")
