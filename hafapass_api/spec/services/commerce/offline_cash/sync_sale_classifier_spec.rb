@@ -175,6 +175,37 @@ RSpec.describe Commerce::OfflineCash::SyncSale, "classifier integration" do
     expect(again.order.id).to eq(first.order.id)
   end
 
+  it "recovers an online sale whose stored cash_sale_key differs from the upload only by case" do
+    pack
+    online = Commerce::CashSaleCreator.call(event: event, user: seller,
+      idempotency_key: key,
+      parameters: { line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
+        admit_now: true, sales_location: "Door", payment_method: "door_cash", buyer_name: "Walk-in",
+        buyer_email: "walkin-case@boxoffice.local" })
+    upper_key = "box-office-#{device_id.upcase}"
+    online.order.update_columns(cash_sale_key: upper_key)
+
+    result = nil
+    expect do
+      result = described_class.call(pack: pack.reload, key: key,
+        parameters: sale_params.merge(recover_online: true))
+    end.not_to change(Order, :count)
+
+    expect(result.order.id).to eq(online.order.id)
+    expect(result.order.offline_cash_details["recovered_online"]).to be(true)
+  end
+
+  it "refuses to guess between rows that differ only by key case" do
+    pack
+    first = described_class.call(pack: pack.reload, key: key, parameters: sale_params)
+    expect(first.order.cash_sale_key).to eq(key)
+    create(:order, event: event, cash_sale_key: "box-office-#{device_id.upcase}")
+
+    expect do
+      described_class.call(pack: pack.reload, key: key, parameters: sale_params)
+    end.to raise_error(Commerce::OfflineCash::Conflict)
+  end
+
   it "replays an identical digest and returns the original disposition (no second admission)" do
     pack
     tighten!(previous: 0, current: 18, effective_at: 1.minute.ago)

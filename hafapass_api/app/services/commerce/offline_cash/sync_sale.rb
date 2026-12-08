@@ -38,7 +38,7 @@ module Commerce
       def call
         result = OfflineCash.with_door_locks(@event, @seller) do
           @pack.reload
-          existing = Order.find_by(cash_sale_key: [@key, @raw_key].uniq)
+          existing = find_existing_order
           if existing&.offline_cash_details
             raise Conflict unless existing.offline_cash_details["digest"] == digest
 
@@ -110,6 +110,20 @@ module Commerce
       # permits uploads whose UUID is in the sealed `handoff_journal_entries`,
       # so a provably pre-cutoff sealed record stays recoverable. A manager
       # void does not reject (uploads can still land for reconciliation).
+      # Online sales (CashSaleCreator) store the client's key as sent, so a
+      # recovery upload may differ from the stored key only by case. Exact
+      # spellings use the unique index; the case-insensitive match is scoped
+      # to this event (LOWER() cannot use that index). Rows that differ only
+      # by case are ambiguous and need a person.
+      def find_existing_order
+        matches = Order.where(cash_sale_key: [@key, @raw_key].uniq).or(
+          @event.orders.where("LOWER(orders.cash_sale_key) = ?", @key)
+        ).order(:id).to_a
+        raise Conflict if matches.size > 1
+
+        matches.first
+      end
+
       def validate_sale_time!
         if @pack.closed_at && !@pack.voided_at && !sealed_upload?
           raise Invalid
