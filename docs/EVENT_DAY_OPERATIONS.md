@@ -72,6 +72,15 @@ the API and saved-scan handling for typed ID actions. The updated scanner shows
 **Re-entry · check ID** when fresh proof is required and **Re-entry · check
 wristband** when earlier proof still covers the current rule.
 
+### Same-day age rule tightening
+
+If an organizer tightens a type's age rule (e.g., 18+ → 21+) while doors are open:
+
+1. **All online devices** must refresh their manifest before the next scan. The editor shows a warning to refresh every device.
+2. **Outgoing re-entry** requires the door lead to check photo ID manually on every re-entry for the remainder of the service day, including attendees who were admitted before the change.
+3. **Offline devices** that have already downloaded a manifest with the old rule will show "Age rules not loaded · check ID manually" after their next sync attempt. The door lead must check ID manually until the device obtains the updated manifest.
+4. Holders of the affected ticket types receive an age-change notice email.
+
 ## Three-device offline drill
 
 Use three separate devices or isolated browser profiles and a test event with representative tickets:
