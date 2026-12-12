@@ -152,6 +152,12 @@ class EmailService
         send_platform_invitation(delivery.platform_invitation, delivery: delivery)
       when "fee_change_notice"
         send_fee_change_notice(FeeChangeNotice.find(delivery.metadata.fetch("fee_change_notice_id")), delivery: delivery)
+      when "age_restriction_notice"
+        change = EventChange.find(delivery.metadata.fetch("event_change_id"))
+        send_age_restriction_notice(change, delivery.order, delivery: delivery)
+      when "pass_age_restriction_notice"
+        change = EventChange.find(delivery.metadata.fetch("event_change_id"))
+        send_age_restriction_notice(change, delivery.order, delivery: delivery, pass: true)
       else
         raise ArgumentError, "Unsupported message template"
       end
@@ -487,6 +493,10 @@ class EmailService
     def send_event_change_notifications_async(change)
       return unless change && EventChange::TYPES.include?(change.change_type)
 
+      if change.change_type == "age_restriction_changed"
+        return send_age_restriction_notice_async(change)
+      end
+
       recipients = EventNotices::Recipients.new(change.event, cancellation: change.change_type == "cancelled",
         cutoff: change.occurred_at).call
       recipients.each do |key, target|
@@ -508,6 +518,35 @@ class EmailService
           requested_by: update.actor_user, template: "event_update", recipient: email,
           metadata: { event_update_id: update.id },
           idempotency_key: "event-update/#{update.id}/#{Digest::SHA256.hexdigest(email)}")
+        MessageDeliveryJob.perform_later(delivery.id)
+      end
+      recipients.size
+    end
+
+    def send_age_restriction_notice_async(change)
+      rules = change.after_data.to_h["rules"]
+      return unless rules.is_a?(Array) && rules.any?
+
+      selling_type_ids = rules.map { |r| r["selling_ticket_type_id"] }.compact.uniq
+      admission_event = change.event
+      return if selling_type_ids.empty?
+
+      recipients = AgeRuleCutoffs::NoticeRecipients.new(
+        admission_event: admission_event,
+        selling_ticket_type_ids: selling_type_ids,
+        cutoff: change.occurred_at
+      ).call
+
+      recipients.each do |key, target|
+        pass = target.audience.start_with?("pass_")
+        template = pass ? "pass_age_restriction_notice" : "age_restriction_notice"
+        metadata = { event_change_id: change.id, audience: target.audience }
+        metadata[:pass_event_id] = target.order.event_id if pass
+        delivery = create_delivery(
+          order: target.order, ticket: target.ticket, event: admission_event,
+          template: template, recipient: target.email, metadata: metadata,
+          idempotency_key: "age-notice/#{change.id}/#{target.ticket ? Digest::SHA256.hexdigest(key) : key}"
+        )
         MessageDeliveryJob.perform_later(delivery.id)
       end
       recipients.size
@@ -1074,6 +1113,39 @@ class EmailService
         end
       end
       deliver(to: recipient, subject: subject, html: html, tag: "pass_event_change", delivery: delivery, order_id: order.id)
+    end
+
+    def send_age_restriction_notice(change, order, delivery: nil, pass: false)
+      return unless change&.change_type == "age_restriction_changed"
+
+      rules = change.after_data.to_h["rules"]
+      return unless rules.is_a?(Array) && rules.any?
+
+      event = change.event
+      title = event_title(event)
+      min_age = rules.map { |r| r["min_age"].to_i }.max
+      age_label = min_age >= 21 ? "21+" : "18+"
+
+      holder = delivery&.metadata.to_h["audience"]&.end_with?("_holder", "holder")
+      recipient = delivery&.recipient.presence || order.buyer_email
+      tag = pass ? "pass_age_restriction_notice" : "age_restriction_notice"
+
+      html, subject = in_locale(holder ? AppLocale::DEFAULT : order.locale) do
+        link = holder ? "#{frontend_url}/my-tickets" : order_access_url(order, delivery: delivery)
+        cta = holder ? "View my tickets" : "View your order"
+        heading = "Age requirement updated for #{title}"
+
+        body = email_wrapper(heading) do
+          <<~HTML
+            <h2 style="color: #1f2937; margin: 0 0 8px; font-size: 22px;">#{h(heading)}</h2>
+            <p style="color: #374151; margin: 0 0 16px;">The age requirement for your #{pass ? 'pass night' : 'event'} has been updated to <strong>#{h(age_label)} &middot; photo ID required</strong>.</p>
+            <p style="color: #374151; margin: 0 0 16px;">Please bring a valid photo ID showing you meet the #{h(age_label)} age requirement. Attendees who cannot present a qualifying ID at the door may be turned away.</p>
+            <a href="#{h(link)}" style="display: inline-block; background: #0e7c7b; color: white; text-decoration: none; padding: 14px 28px; border-radius: 10px; font-weight: 600;">#{cta}</a>
+          HTML
+        end
+        [body, safe_subject("Age requirement updated — #{title}")]
+      end
+      deliver(to: recipient, subject: subject, html: html, tag: tag, delivery: delivery, order_id: order.id)
     end
 
     def send_event_update(delivery)
