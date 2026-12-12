@@ -162,6 +162,15 @@ export default function BoxOfficeCardSale({ path, initial, requestApi, current, 
         ))}
       </>}
 
+      {sale.age_alerts?.length > 0 && !sale.tickets?.length && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm">
+          {sale.age_alerts.map((alert, i) => (
+            <p key={i} className="font-semibold text-amber-900">{alert}</p>
+          ))}
+          <p className="mt-1 text-amber-800">Check ID at the door after payment.</p>
+        </div>
+      )}
+
       {sale.status === 'paid' && sale.can_email_tickets && (
         activeEmail.includes(sale.ticket_email_status)
           ? <p role="status" className="text-sm text-neutral-700">{t('boxOfficeCard.ticketEmailQueued')}</p>
@@ -186,6 +195,17 @@ export default function BoxOfficeCardSale({ path, initial, requestApi, current, 
           </button>
         </div>}
       </div>}
+
+      {sale.scan_now && (
+        <div className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4" role="alert">
+          <p className="text-base font-bold text-amber-900">{sale.scan_now.message}</p>
+          {sale.scan_now.restricted_types?.map(rt => (
+            <p key={`${rt.ticket_type_id}-${rt.admission_event_id || ''}`} className="mt-1 text-sm font-semibold text-amber-800">
+              {rt.name} — CHECK ID · {rt.min_age}+
+            </p>
+          ))}
+        </div>
+      )}
 
       {error && <p role="alert" className="break-words text-sm text-red-800">{error}</p>}
       <div className="flex flex-wrap gap-2">
