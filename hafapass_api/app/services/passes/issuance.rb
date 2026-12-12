@@ -35,7 +35,8 @@ module Passes
     def call
       return [] unless parent_ticket.pass_parent?
 
-      events = resolve_included_events.select(&:eligible_pass_night?)
+      resolved_events = resolve_included_events
+      events = child_slots.nil? ? resolved_events.select(&:eligible_pass_night?) : resolved_events
       return [] if events.empty?
 
       existing = parent_ticket.child_tickets.pluck(:event_id, :pass_admission_number, :attendee_name, :attendee_email)

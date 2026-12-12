@@ -102,13 +102,14 @@ module Sponsors
         old_face_value = root.face_value_cents
         original_pass_basis = root.pass_night_event_ids
         original_pass_child_slots = if root.pass_parent?
-          eligible_children = children.select { |child| events.fetch(child.event_id).eligible_pass_night? }
-          active_eligible_children = eligible_children.reject(&:cancelled?)
+          active_eligible_children = children.select do |child|
+            !child.cancelled? && events.fetch(child.event_id).eligible_pass_night?
+          end
           if active_eligible_children.empty?
             raise PackageManager::Invalid, "Cannot correct a pass with no active nights."
           end
 
-          eligible_children.map do |child|
+          children.map do |child|
             {
               event_id: child.event_id,
               pass_admission_number: child.pass_admission_number,

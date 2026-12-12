@@ -368,13 +368,20 @@ RSpec.describe Sponsors::CorrectComp do
 
   it "counts a linked A -> B -> C correction chain as one slot under the live-pilot cap through real paid and comp entry points" do
     allow(Rails.env).to receive(:production?).and_return(true)
-    pilot_profile = create(:organizer_profile, :payout_ready)
-    pilot_org = pilot_profile.organization
+    allow(PlatformCapabilities).to receive(:enabled?).and_call_original
+    gate_h_chain = create_live_money_proof_chain
+    gate_h_submission = LiveMoneyProofReviews::Manager.submit!(
+      organization: gate_h_chain[:organization], attributes: gate_h_chain[:attributes], actor: create(:user, :admin)
+    )
+    LiveMoneyProofReviews::Manager.approve!(submission: gate_h_submission, actor: create(:user, :admin))
+
+    pilot_profile = gate_h_chain[:profile]
+    pilot_org = gate_h_chain[:organization]
     pilot_actor = pilot_profile.user
     pilot_sponsor = pilot_org.sponsors.create!(name: "Pilot Sponsor")
     pilot_event = create(:event, :published, organizer_profile: pilot_profile, organization: pilot_org,
       starts_at: 1.day.from_now, ends_at: 1.day.from_now + 3.hours, max_capacity: 20, timezone: "Pacific/Guam")
-    pilot_type = create(:ticket_type, :free, event: pilot_event, name: "Pilot GA", quantity_available: 20)
+    pilot_type = create(:ticket_type, event: pilot_event, name: "Pilot GA", price_cents: 2_500, quantity_available: 20)
     pilot_hold = pilot_type.inventory_allocations.build
     InventoryAllocationManager.new(pilot_hold).save!(name: "Pilot block", purpose: "sponsor", quantity: 4)
     pilot_package = pilot_org.sponsor_packages.create!(name: "Pilot package", sponsor: pilot_sponsor,
@@ -412,6 +419,8 @@ RSpec.describe Sponsors::CorrectComp do
       sold_by: pilot_actor
     )
     expect(paid_result.order).to be_persisted
+    expect(paid_result.order.total_cents).to eq(2_500)
+    expect(paid_result.order.payments.where(provider: "door_cash", status: :succeeded, amount_cents: 2_500)).to exist
     expect(LivePilot.committed_ticket_quantity(pilot_event)).to eq(2)
 
     # Ordinary paid issuance at cap is rejected by real OrderCreator entry point
@@ -639,5 +648,119 @@ RSpec.describe Sponsors::CorrectComp do
       described_class.call(package: pass_package.reload, ticket: root.reload, actor: actor,
         idempotency_key: "empty-pass-correct-b", recipient: { name: "New", email: "newb@example.test" })
     }.to raise_error(Sponsors::PackageManager::Invalid, /no active nights/i)
+  end
+
+  it "preserves exact archived-night family-pass slots across correction, unarchive, and sync without reviving cancelled slots" do
+    pass_type = create(:ticket_type, event: event, name: "Archived Night Family Pass", price_cents: 12_000,
+      quantity_available: 10, is_pass: true, admissions_per_night: 2)
+    night_a = create(:event, :published, organizer_profile: profile, organization: organization,
+      starts_at: 2.days.ago, ends_at: 2.days.ago + 3.hours, max_capacity: 2)
+    night_b = create(:event, :published, organizer_profile: profile, organization: organization,
+      starts_at: 2.days.from_now, ends_at: 2.days.from_now + 3.hours, max_capacity: 10)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night_a)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night_b)
+
+    pass_hold = pass_type.inventory_allocations.build
+    InventoryAllocationManager.new(pass_hold).save!(name: "Archived family block", purpose: "sponsor", quantity: 1)
+    pass_package = organization.sponsor_packages.create!(name: "Archived family pkg", sponsor: package.sponsor,
+      event: event, claim_deadline_at: 2.days.from_now.change(usec: 0))
+    Sponsors::PackageManager.new(pass_package, actor: actor).link!(pass_hold)
+    Sponsors::PackageManager.new(pass_package.reload, actor: actor).open!
+
+    issued = Sponsors::CompIssuer.call(package: pass_package.reload, actor: actor,
+      idempotency_key: "archived-family-issue",
+      recipients: [{ name: "Original Family", email: "origfam@example.test", lines: [{ allocation_id: pass_hold.id, quantity: 1 }] }])
+    root = issued.orders.sole.tickets.where(parent_ticket_id: nil).sole
+
+    cancelled_at = 1.hour.ago.change(usec: 0)
+    root.child_tickets.find_by!(event_id: night_a.id, pass_admission_number: 1)
+      .update!(status: :cancelled, cancelled_at: cancelled_at, cancellation_reason: "guest_cancelled")
+    expect(EventCapacity.remaining_for(night_a)).to eq(1)
+
+    EventLifecycle.call(event: night_a, action: :complete, actor: actor)
+    Settlements::Finalizer.call(event: night_a.reload, actor: actor)
+    EventLifecycle.call(event: night_a.reload, action: :archive, actor: actor)
+    expect(night_a.reload).to be_archived
+
+    result = described_class.call(package: pass_package.reload, ticket: root.reload, actor: actor,
+      idempotency_key: "archived-family-correct", recipient: { name: "New Family", email: "newfam@example.test" })
+    replacement_root = result.replacement_order.tickets.where(parent_ticket_id: nil).sole
+
+    night_a_active = replacement_root.child_tickets.where(event_id: night_a.id, status: :issued)
+    night_a_cancelled = replacement_root.child_tickets.where(event_id: night_a.id, status: :cancelled)
+    expect(night_a_active.pluck(:pass_admission_number)).to eq([2])
+    expect(night_a_cancelled.pluck(:pass_admission_number)).to eq([1])
+    expect(night_a_cancelled.sole.cancellation_reason).to eq("guest_cancelled")
+    expect(night_a_cancelled.sole.cancelled_at.change(usec: 0)).to eq(cancelled_at)
+    expect(night_a_cancelled.sole.scan_credential_version).to eq(2)
+    expect(night_a_cancelled.sole.display_credential_version).to eq(2)
+    expect(EventCapacity.remaining_for(night_a)).to eq(1)
+
+    # Unarchive night_a (returns to completed, which is eligible_pass_night?) and run holder sync.
+    EventLifecycle.call(event: night_a.reload, action: :unarchive, actor: actor, reason: "Reopen audit")
+    expect(night_a.reload).to be_completed
+    sync_result = Passes::SyncPassHolders.call(ticket_type: pass_type.reload, actor: actor)
+    expect(sync_result.issued_ticket_count).to eq(0)
+
+    expect(replacement_root.child_tickets.where(event_id: night_a.id, status: :issued).pluck(:pass_admission_number)).to eq([2])
+    expect(replacement_root.child_tickets.where(event_id: night_a.id, status: :cancelled).pluck(:pass_admission_number)).to eq([1])
+    expect(EventCapacity.remaining_for(night_a)).to eq(1)
+  end
+
+  it "clears the parent organizer waiver status to signed once the remaining active admission signs on a corrected family pass" do
+    waiver = create(:event_waiver, event: event, title: "Pass Liability Waiver", version: "1.0", required: true, active: true)
+    pass_type = create(:ticket_type, event: event, name: "Waiver Family Pass", price_cents: 12_000,
+      quantity_available: 10, is_pass: true, admissions_per_night: 2)
+    night_a = create(:event, :published, organizer_profile: profile, organization: organization,
+      starts_at: 1.day.from_now, ends_at: 1.day.from_now + 3.hours, max_capacity: 10)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night_a)
+
+    pass_hold = pass_type.inventory_allocations.build
+    InventoryAllocationManager.new(pass_hold).save!(name: "Waiver family block", purpose: "sponsor", quantity: 1)
+    pass_package = organization.sponsor_packages.create!(name: "Waiver family pkg", sponsor: package.sponsor,
+      event: event, claim_deadline_at: 2.days.from_now.change(usec: 0))
+    Sponsors::PackageManager.new(pass_package, actor: actor).link!(pass_hold)
+    Sponsors::PackageManager.new(pass_package.reload, actor: actor).open!
+
+    issued = Sponsors::CompIssuer.call(package: pass_package.reload, actor: actor,
+      idempotency_key: "waiver-family-issue",
+      recipients: [{ name: "Waiver Orig", email: "waiverorig@example.test", lines: [{ allocation_id: pass_hold.id, quantity: 1 }] }])
+    root = issued.orders.sole.tickets.where(parent_ticket_id: nil).sole
+    root.child_tickets.find_by!(event_id: night_a.id, pass_admission_number: 1)
+      .update!(status: :cancelled, cancelled_at: 1.hour.ago, cancellation_reason: "guest_cancelled")
+
+    result = described_class.call(package: pass_package.reload, ticket: root.reload, actor: actor,
+      idempotency_key: "waiver-family-correct", recipient: { name: "Waiver New", email: "waivernew@example.test" })
+    replacement_root = result.replacement_order.tickets.where(parent_ticket_id: nil).sole
+
+    expect(replacement_root.waiver_signing_links.pluck(:pass_admission_number)).to eq([2])
+    before_status = Waivers::TicketStatus.for(replacement_root, include_active_link: true)
+    expect(before_status.waiver_required?).to be true
+    expect(before_status.waiver_signed?).to be false
+    expect(before_status.status).to eq("pending")
+    expect(before_status.active_link&.pass_admission_number).to eq(2)
+
+    WaiverAcceptance.create!(
+      order: replacement_root.order,
+      ticket: replacement_root,
+      event_waiver: waiver,
+      version: waiver.version,
+      content_digest: waiver.content_digest,
+      holder_generation: replacement_root.waiver_generation,
+      pass_admission_number: 2,
+      accepted_at: Time.current,
+      participant_name: "Waiver New",
+      signed_name: "Waiver New",
+      signing_method: "sign_later_link",
+      ip_address: "198.51.100.10",
+      user_agent: "RSpec"
+    )
+
+    after_status = Waivers::TicketStatus.for(replacement_root.reload, include_active_link: true)
+    expect(after_status.waiver_required?).to be true
+    expect(after_status.waiver_signed?).to be true
+    expect(after_status.status).to eq("signed")
+    expect(after_status.pending_waivers).to be_empty
+    expect(after_status.active_link).to be_nil
   end
 end

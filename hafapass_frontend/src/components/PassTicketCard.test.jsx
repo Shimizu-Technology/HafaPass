@@ -227,4 +227,65 @@ describe('PassTicketCard', () => {
     expect(screen.queryByRole('link', { name: /Open Door QR \/ Ticket/ })).not.toBeInTheDocument()
     expect(screen.getByText(/This night's ticket link is unavailable/i)).toBeInTheDocument()
   })
+
+  it('renders a cancelled family-pass child in the spotlight with its cancelled status and no admission link', () => {
+    const guamToday = new Date('2026-11-22T05:00:00Z')
+    const familyEvent = {
+      id: 21,
+      title: 'Family Night',
+      slug: 'family-night',
+      starts_at: '2026-11-22T09:00:00Z',
+      ends_at: '2026-11-22T12:00:00Z',
+      timezone: 'Pacific/Guam',
+      status: 'published',
+      venue_name: 'FD Jungle',
+    }
+    const familyParent = {
+      ...baseParent,
+      id: 200,
+      admissions_per_night: 2,
+      pass_nights_count: 1,
+      ticket_type: { id: 20, name: 'Family Season Pass' },
+      child_tickets: [
+        {
+          id: 201,
+          parent_ticket_id: 200,
+          pass_admission_number: 1,
+          status: 'cancelled',
+          admission_allowed: false,
+          admission_block_reason: null,
+          display_credential: 'family-cancelled-1',
+          display_token: 'family-cancelled-1',
+          display_url: '/tickets/family-cancelled-1',
+          ticket_url: '/tickets/family-cancelled-1',
+          event: familyEvent,
+        },
+        {
+          id: 202,
+          parent_ticket_id: 200,
+          pass_admission_number: 2,
+          status: 'issued',
+          admission_allowed: true,
+          admission_block_reason: null,
+          display_credential: 'family-active-2',
+          display_token: 'family-active-2',
+          display_url: '/tickets/family-active-2',
+          ticket_url: '/tickets/family-active-2',
+          event: familyEvent,
+        },
+      ],
+    }
+
+    render(
+      <MemoryRouter>
+        <PassTicketCard ticket={familyParent} orderId="88" now={guamToday} />
+      </MemoryRouter>,
+    )
+
+    expect(screen.queryByRole('link', { name: 'Admission 1 of 2' })).not.toBeInTheDocument()
+    expect(screen.getByText('Admission 1 of 2 · Cancelled')).toBeInTheDocument()
+
+    const activeLink = screen.getByRole('link', { name: 'Admission 2 of 2' })
+    expect(activeLink).toHaveAttribute('href', '/tickets/family-active-2?order=88')
+  })
 })
