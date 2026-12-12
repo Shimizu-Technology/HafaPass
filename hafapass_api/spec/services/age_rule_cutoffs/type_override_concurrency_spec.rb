@@ -17,7 +17,7 @@ RSpec.describe "p1.08 type override tightening concurrency", :non_transactional 
   after do
     connection = ApplicationRecord.connection
     database = connection.pool.db_config.database
-    raise "Isolated test database required (got #{database})" unless database.match?(/\Ahafapass_(?:p108|api)_test\z/)
+    raise "Isolated test database required (got #{database})" unless database.match?(/\Ahafapass_[a-z0-9_]+_test\z/)
 
     connection.execute("TRUNCATE TABLE audit_logs, age_rule_cutoffs, event_changes, event_notice_dispatches, users, organizer_profiles, events, site_settings, checkout_attempts CASCADE")
   end
