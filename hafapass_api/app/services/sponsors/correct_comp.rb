@@ -92,7 +92,7 @@ module Sponsors
         event = events.fetch(ticket_type.event_id)
         at = Time.current
 
-        raise PackageManager::Invalid, "Cannot correct a comp for a cancelled event." if event.cancelled?
+        raise PackageManager::Invalid, "Cannot correct a comp for a cancelled event." if event.cancelled_or_archived_from_cancelled?
 
         all_members = [root, *children]
 
@@ -101,8 +101,22 @@ module Sponsors
 
         old_face_value = root.face_value_cents
         original_pass_basis = root.pass_night_event_ids
-        original_active_child_event_ids = if root.pass_parent?
-          children.reject(&:cancelled?).map(&:event_id).uniq.sort
+        original_pass_child_slots = if root.pass_parent?
+          eligible_children = children.select { |child| events.fetch(child.event_id).eligible_pass_night? }
+          active_eligible_children = eligible_children.reject(&:cancelled?)
+          if active_eligible_children.empty?
+            raise PackageManager::Invalid, "Cannot correct a pass with no active nights."
+          end
+
+          eligible_children.map do |child|
+            {
+              event_id: child.event_id,
+              pass_admission_number: child.pass_admission_number,
+              cancelled: child.cancelled?,
+              cancelled_at: child.cancelled_at,
+              cancellation_reason: child.cancellation_reason
+            }.freeze
+          end
         end
 
         cancel_original!(root, children, at)
@@ -115,7 +129,7 @@ module Sponsors
           tiers_by_type_id: tiers_by_type_id,
           order_key_digest: order_key, request_digest: request_digest,
           correction_pass_basis: original_pass_basis,
-          correction_pass_child_event_ids: original_active_child_event_ids
+          correction_pass_child_slots: original_pass_child_slots
         )
 
         replacement_order = Commerce::OrderCreator.call(

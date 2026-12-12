@@ -204,4 +204,76 @@ RSpec.describe "Organizer sponsor comp corrections (p1.17c)", type: :request, we
     correct!(second_ticket_id, key: "fresh-after-unlink")
     expect(response).to have_http_status(:not_found)
   end
+
+  it "marks surviving comps non-correctable and rejects fresh correction after cancel -> archive while allowing replay" do
+    orders = issue_comps!(2)
+    committed_id = Order.find(orders.first["id"]).tickets.where(parent_ticket_id: nil).sole.id
+    surviving_id = Order.find(orders.second["id"]).tickets.where(parent_ticket_id: nil).sole.id
+
+    correct!(committed_id, key: "req-archive-replay")
+    expect(response).to have_http_status(:created)
+    original_correction_id = response.parsed_body["correction_id"]
+
+    EventLifecycle.call(event: event, action: :cancel, actor: user, reason: "Storm")
+    event.event_cancellation_refund_run&.update!(status: :completed, completed_at: Time.current)
+    Settlements::Finalizer.call(event: event.reload, actor: user)
+    EventLifecycle.call(event: event.reload, action: :archive, actor: user)
+
+    get "/api/v1/organizer/sponsor_packages/#{package.id}", headers: headers
+    expect(response).to have_http_status(:ok)
+    tickets_by_id = response.parsed_body["lines"].sole["issued_comp_tickets"].index_by { |t| t["id"] }
+    expect(tickets_by_id[surviving_id]["correctable"]).to be false
+
+    correct!(surviving_id, key: "req-archive-fresh")
+    expect(response).to have_http_status(:unprocessable_entity)
+
+    correct!(committed_id, key: "req-archive-replay")
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["replayed"]).to be true
+    expect(response.parsed_body["correction_id"]).to eq(original_correction_id)
+  end
+
+  it "marks pass comps with zero active eligible nights non-correctable and rejects correction" do
+    pass_type = create(:ticket_type, event: event, name: "Multi Night", price_cents: 8000,
+      quantity_available: 10, is_pass: true)
+    night_a = create(:event, :published, organizer_profile: profile, organization: organization,
+      starts_at: 1.day.from_now, ends_at: 1.day.from_now + 3.hours, max_capacity: 10)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night_a)
+
+    pass_hold = pass_type.inventory_allocations.build
+    InventoryAllocationManager.new(pass_hold).save!(name: "Pass hold", purpose: "sponsor", quantity: 1)
+    Sponsors::PackageManager.new(package.reload, actor: user).link!(pass_hold)
+
+    post "/api/v1/organizer/sponsor_packages/#{package.id}/comps",
+      headers: headers.merge("Idempotency-Key" => "req-pass-issue"),
+      params: { recipients: [{ name: "Pass Guest", email: "pass@example.test",
+        lines: [{ allocation_id: pass_hold.id, quantity: 1 }] }] }, as: :json
+    expect(response).to have_http_status(:created)
+    pass_root = Order.find(response.parsed_body["orders"].sole["id"]).tickets.where(parent_ticket_id: nil).sole
+
+    # State (a): all included nights cancelled
+    night_a.update!(status: :cancelled)
+    pass_root.child_tickets.update_all(status: :cancelled, cancelled_at: Time.current, cancellation_reason: "event_cancelled")
+
+    get "/api/v1/organizer/sponsor_packages/#{package.id}", headers: headers
+    expect(response).to have_http_status(:ok)
+    pass_line = response.parsed_body["lines"].find { |l| l["id"] == pass_hold.id }
+    expect(pass_line["issued_comp_tickets"].sole["correctable"]).to be false
+
+    correct!(pass_root.id, key: "req-pass-empty-a")
+    expect(response).to have_http_status(:unprocessable_entity)
+
+    # State (b): an unsynced eligible night B is added while original pass still has zero active children
+    night_b = create(:event, :published, organizer_profile: profile, organization: organization,
+      starts_at: 2.days.from_now, ends_at: 2.days.from_now + 3.hours, max_capacity: 10)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night_b)
+
+    get "/api/v1/organizer/sponsor_packages/#{package.id}", headers: headers
+    expect(response).to have_http_status(:ok)
+    pass_line = response.parsed_body["lines"].find { |l| l["id"] == pass_hold.id }
+    expect(pass_line["issued_comp_tickets"].sole["correctable"]).to be false
+
+    correct!(pass_root.id, key: "req-pass-empty-b")
+    expect(response).to have_http_status(:unprocessable_entity)
+  end
 end

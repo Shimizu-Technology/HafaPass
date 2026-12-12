@@ -300,6 +300,37 @@ RSpec.describe Sponsors::CorrectComp do
     expect(report[:corrected_quantity]).to eq(1)
   end
 
+  it "counts ordinary free-ticket cancellation with reason 'comp_corrected' as returned before and after erasure, unlike real corrections" do
+    orders = issue_comps!(2)
+    corrected_root = orders.first.tickets.where(parent_ticket_id: nil).sole
+    ordinary_root = orders.second.tickets.where(parent_ticket_id: nil).sole
+
+    correct!(corrected_root, key: "sf1-real-correction")
+    Commerce::FreeTicketCancellation.call(
+      order: ordinary_root.order,
+      tickets: [ordinary_root],
+      actor: actor,
+      reason: "comp_corrected",
+      idempotency_key: "sf1-ordinary-cancel"
+    )
+
+    report = hold.reload.report
+    expect(report[:issued_quantity]).to eq(2)
+    expect(report[:returned_quantity]).to eq(1)
+    expect(report[:net_issued_quantity]).to eq(1)
+    expect(report[:corrected_quantity]).to eq(1)
+
+    # Privacy erasure clears cancellation_reason on both cancelled tickets; counts must not drift.
+    Ticket.where(id: [corrected_root.id, ordinary_root.id])
+      .update_all(cancellation_reason: nil, holder_email: nil, attendee_email: nil, attendee_name: nil)
+
+    erased_report = hold.reload.report
+    expect(erased_report[:issued_quantity]).to eq(2)
+    expect(erased_report[:returned_quantity]).to eq(1)
+    expect(erased_report[:net_issued_quantity]).to eq(1)
+    expect(erased_report[:corrected_quantity]).to eq(1)
+  end
+
   it "rejects correction when the selling event is cancelled" do
     orders = issue_comps!(1)
     root = orders.sole.tickets.where(parent_ticket_id: nil).sole
@@ -310,48 +341,101 @@ RSpec.describe Sponsors::CorrectComp do
     }.to raise_error(Sponsors::PackageManager::Invalid, /cancelled event/i)
   end
 
-  it "counts a correction chain as one slot under the live-pilot inventory cap (at cap and 1 below cap)" do
+  it "rejects fresh correction after cancellation then archive while allowing committed replay" do
+    orders = issue_comps!(2)
+    committed_root = orders.first.tickets.where(parent_ticket_id: nil).sole
+    surviving_root = orders.second.tickets.where(parent_ticket_id: nil).sole
+
+    original = correct!(committed_root, key: "replay-archived-cancel")
+    expect(original.replayed).to be false
+
+    EventLifecycle.call(event: event, action: :cancel, actor: actor, reason: "Weather")
+    event.event_cancellation_refund_run&.update!(status: :completed, completed_at: Time.current)
+    Settlements::Finalizer.call(event: event.reload, actor: actor)
+    EventLifecycle.call(event: event.reload, action: :archive, actor: actor)
+    expect(event.reload).to be_archived
+    expect(event).to be_cancelled_or_archived_from_cancelled
+
+    expect {
+      correct!(surviving_root, key: "fresh-archived-cancel")
+    }.to raise_error(Sponsors::PackageManager::Invalid, /cancelled event/i)
+
+    replayed = correct!(committed_root, key: "replay-archived-cancel")
+    expect(replayed.replayed).to be true
+    expect(replayed.correction.id).to eq(original.correction.id)
+    expect(replayed.replacement_order.id).to eq(original.replacement_order.id)
+  end
+
+  it "counts a linked A -> B -> C correction chain as one slot under the live-pilot cap through real paid and comp entry points" do
     allow(Rails.env).to receive(:production?).and_return(true)
-    pilot_event = create(:event, :published, organizer_profile: profile, organization: organization,
+    pilot_profile = create(:organizer_profile, :payout_ready)
+    pilot_org = pilot_profile.organization
+    pilot_actor = pilot_profile.user
+    pilot_sponsor = pilot_org.sponsors.create!(name: "Pilot Sponsor")
+    pilot_event = create(:event, :published, organizer_profile: pilot_profile, organization: pilot_org,
       starts_at: 1.day.from_now, ends_at: 1.day.from_now + 3.hours, max_capacity: 20, timezone: "Pacific/Guam")
     pilot_type = create(:ticket_type, :free, event: pilot_event, name: "Pilot GA", quantity_available: 20)
     pilot_hold = pilot_type.inventory_allocations.build
     InventoryAllocationManager.new(pilot_hold).save!(name: "Pilot block", purpose: "sponsor", quantity: 4)
-    pilot_package = organization.sponsor_packages.create!(name: "Pilot package", sponsor: package.sponsor,
+    pilot_package = pilot_org.sponsor_packages.create!(name: "Pilot package", sponsor: pilot_sponsor,
       event: pilot_event, claim_deadline_at: 2.days.from_now.change(usec: 0))
-    Sponsors::PackageManager.new(pilot_package, actor: actor).link!(pilot_hold)
-    Sponsors::PackageManager.new(pilot_package.reload, actor: actor).open!
+    Sponsors::PackageManager.new(pilot_package, actor: pilot_actor).link!(pilot_hold)
+    Sponsors::PackageManager.new(pilot_package.reload, actor: pilot_actor).open!
 
     run = create_live_pilot_run(event: pilot_event, inventory_cap: 2).fetch(:run)
 
-    # Issue 1 comp (1 below cap of 2) and correct it
-    issued = Sponsors::CompIssuer.call(package: pilot_package.reload, actor: actor,
-      idempotency_key: "pilot-issue-1",
-      recipients: [{ name: "Pilot Guest 1", email: "p1@example.test", lines: [{ allocation_id: pilot_hold.id, quantity: 1 }] }]).orders
-    root1 = issued.sole.tickets.where(parent_ticket_id: nil).sole
+    # Issue root A (1 below cap of 2)
+    issued = Sponsors::CompIssuer.call(package: pilot_package.reload, actor: pilot_actor,
+      idempotency_key: "pilot-issue-a",
+      recipients: [{ name: "Pilot Guest A", email: "pa@example.test", lines: [{ allocation_id: pilot_hold.id, quantity: 1 }] }]).orders
+    ticket_a = issued.sole.tickets.where(parent_ticket_id: nil).sole
     expect(LivePilot.committed_ticket_quantity(pilot_event)).to eq(1)
 
-    res1 = described_class.call(package: pilot_package.reload, ticket: root1, actor: actor,
-      idempotency_key: "pilot-correct-1", recipient: { name: "Pilot Replacement 1", email: "pr1@example.test" })
-    expect(res1.replacement_order).to be_persisted
+    # Correct A -> B (still 1 unit committed)
+    res_ab = described_class.call(package: pilot_package.reload, ticket: ticket_a, actor: pilot_actor,
+      idempotency_key: "pilot-correct-ab", recipient: { name: "Pilot Guest B", email: "pb@example.test" })
+    ticket_b = res_ab.replacement_order.tickets.where(parent_ticket_id: nil).sole
     expect(LivePilot.committed_ticket_quantity(pilot_event)).to eq(1)
 
-    # Ordinary issuance of 1 more unit still succeeds (reaches cap of 2)
-    issued2 = Sponsors::CompIssuer.call(package: pilot_package.reload, actor: actor,
-      idempotency_key: "pilot-issue-2",
-      recipients: [{ name: "Pilot Guest 2", email: "p2@example.test", lines: [{ allocation_id: pilot_hold.id, quantity: 1 }] }]).orders
-    root2 = issued2.sole.tickets.where(parent_ticket_id: nil).sole
+    # Correct B -> C (linked chain still uses 1 unit committed)
+    res_bc = described_class.call(package: pilot_package.reload, ticket: ticket_b, actor: pilot_actor,
+      idempotency_key: "pilot-correct-bc", recipient: { name: "Pilot Guest C", email: "pc@example.test" })
+    ticket_c = res_bc.replacement_order.tickets.where(parent_ticket_id: nil).sole
+    expect(LivePilot.committed_ticket_quantity(pilot_event)).to eq(1)
+
+    # Ordinary paid OrderCreator issuance succeeds when 1 below cap (reaches cap of 2)
+    paid_result = Commerce::OrderCreator.call(
+      event: pilot_event,
+      line_items: [{ ticket_type_id: pilot_type.id, quantity: 1 }],
+      buyer_email: "buyer1@example.test", buyer_name: "Buyer One",
+      payment_required: false, service_fee: false, source: "box_office", payment_method: "door_cash",
+      sold_by: pilot_actor
+    )
+    expect(paid_result.order).to be_persisted
     expect(LivePilot.committed_ticket_quantity(pilot_event)).to eq(2)
 
-    # Ordinary issuance beyond cap is still blocked
+    # Ordinary paid issuance at cap is rejected by real OrderCreator entry point
     expect {
-      LivePilot.enforce_inventory_cap!(event: pilot_event, requested_quantity: 1)
+      Commerce::OrderCreator.call(
+        event: pilot_event,
+        line_items: [{ ticket_type_id: pilot_type.id, quantity: 1 }],
+        buyer_email: "buyer2@example.test", buyer_name: "Buyer Two",
+        payment_required: false, service_fee: false, source: "box_office", payment_method: "door_cash",
+        sold_by: pilot_actor
+      )
     }.to raise_error(LivePilot::InventoryLimitError)
 
-    # Correction at cap succeeds and keeps committed count at cap
-    res2 = described_class.call(package: pilot_package.reload, ticket: root2, actor: actor,
-      idempotency_key: "pilot-correct-2", recipient: { name: "Pilot Replacement 2", email: "pr2@example.test" })
-    expect(res2.replacement_order).to be_persisted
+    # Ordinary comp issuance at cap is also rejected through CompIssuer -> OrderCreator
+    expect {
+      Sponsors::CompIssuer.call(package: pilot_package.reload, actor: pilot_actor,
+        idempotency_key: "pilot-issue-over-cap",
+        recipients: [{ name: "Over Cap", email: "over@example.test", lines: [{ allocation_id: pilot_hold.id, quantity: 1 }] }])
+    }.to raise_error(LivePilot::InventoryLimitError)
+
+    # Correction of C -> D at cap succeeds and preserves committed count at cap
+    res_cd = described_class.call(package: pilot_package.reload, ticket: ticket_c, actor: pilot_actor,
+      idempotency_key: "pilot-correct-cd", recipient: { name: "Pilot Guest D", email: "pd@example.test" })
+    expect(res_cd.replacement_order).to be_persisted
     expect(LivePilot.committed_ticket_quantity(pilot_event)).to eq(2)
     expect(run.inventory_cap).to eq(2)
   end
@@ -464,5 +548,96 @@ RSpec.describe Sponsors::CorrectComp do
     expect(TicketCredential.find_display(old_display_token)).to be_nil
     expect(unaffected_ticket.reload.display_credential_version).to eq(unaffected_version)
     expect(TicketCredential.find_display(unaffected_display_token)).to eq(unaffected_ticket)
+  end
+
+  it "preserves exact numbered family-pass slots at a full night and prevents sync from reviving cancelled slots" do
+    pass_type = create(:ticket_type, event: event, name: "Family Pass", price_cents: 12_000,
+      quantity_available: 10, is_pass: true, admissions_per_night: 2)
+    night_a = create(:event, :published, organizer_profile: profile, organization: organization,
+      starts_at: 1.day.from_now, ends_at: 1.day.from_now + 3.hours, max_capacity: 2)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night_a)
+
+    pass_hold = pass_type.inventory_allocations.build
+    InventoryAllocationManager.new(pass_hold).save!(name: "Family block", purpose: "sponsor", quantity: 1)
+    pass_package = organization.sponsor_packages.create!(name: "Family pkg", sponsor: package.sponsor,
+      event: event, claim_deadline_at: 2.days.from_now.change(usec: 0))
+    Sponsors::PackageManager.new(pass_package, actor: actor).link!(pass_hold)
+    Sponsors::PackageManager.new(pass_package.reload, actor: actor).open!
+
+    issued = Sponsors::CompIssuer.call(package: pass_package.reload, actor: actor,
+      idempotency_key: "family-pass-issue",
+      recipients: [{ name: "Family Holder", email: "family@example.test", lines: [{ allocation_id: pass_hold.id, quantity: 1 }] }])
+    root = issued.orders.sole.tickets.where(parent_ticket_id: nil).sole
+    child_1 = root.child_tickets.find_by!(event_id: night_a.id, pass_admission_number: 1)
+    child_2 = root.child_tickets.find_by!(event_id: night_a.id, pass_admission_number: 2)
+
+    cancelled_at = 1.hour.ago.change(usec: 0)
+    child_1.update!(status: :cancelled, cancelled_at: cancelled_at, cancellation_reason: "guest_cancelled")
+    expect(child_2.reload).to be_issued
+
+    # Fill the remaining 1 spot on night_a so night_a is now at full capacity (2/2).
+    filler_type = create(:ticket_type, :free, event: night_a, quantity_available: 1, quantity_sold: 1)
+    filler_order = create(:order, :completed, event: night_a, total_cents: 0, subtotal_cents: 0,
+      service_fee_cents: 0, discount_cents: 0)
+    filler_item = create(:order_item, order: filler_order, ticket_type: filler_type, quantity: 1, unit_price_cents: 0)
+    create(:ticket, order: filler_order, order_item: filler_item, ticket_type: filler_type, event: night_a)
+    expect(EventCapacity.remaining_for(night_a)).to eq(0)
+
+    result = described_class.call(package: pass_package.reload, ticket: root, actor: actor,
+      idempotency_key: "family-pass-correct", recipient: { name: "New Family", email: "newfamily@example.test" })
+    replacement_root = result.replacement_order.tickets.where(parent_ticket_id: nil).sole
+
+    active_children = replacement_root.child_tickets.where(status: :issued)
+    cancelled_children = replacement_root.child_tickets.where(status: :cancelled)
+    expect(active_children.pluck(:event_id, :pass_admission_number)).to eq([[night_a.id, 2]])
+    expect(cancelled_children.pluck(:event_id, :pass_admission_number)).to eq([[night_a.id, 1]])
+    expect(cancelled_children.sole.cancellation_reason).to eq("guest_cancelled")
+    expect(cancelled_children.sole.cancelled_at.change(usec: 0)).to eq(cancelled_at)
+    expect(EventCapacity.remaining_for(night_a)).to eq(0)
+    expect(night_a.tickets.where.not(status: :cancelled).count).to eq(2)
+
+    # Running pass holder sync afterwards must NOT revive slot (night_a, 1)
+    sync_result = Passes::SyncPassHolders.call(ticket_type: pass_type.reload, actor: actor)
+    expect(sync_result.issued_ticket_count).to eq(0)
+    expect(replacement_root.child_tickets.where(status: :issued).pluck(:event_id, :pass_admission_number))
+      .to eq([[night_a.id, 2]])
+    expect(EventCapacity.remaining_for(night_a)).to eq(0)
+  end
+
+  it "rejects correction for a pass with zero active nights (all cancelled or unsynced night only)" do
+    pass_type = create(:ticket_type, event: event, name: "Empty Pass", price_cents: 10_000,
+      quantity_available: 10, is_pass: true)
+    night_a = create(:event, :published, organizer_profile: profile, organization: organization,
+      starts_at: 1.day.from_now, ends_at: 1.day.from_now + 3.hours, max_capacity: 10)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night_a)
+
+    pass_hold = pass_type.inventory_allocations.build
+    InventoryAllocationManager.new(pass_hold).save!(name: "Empty block", purpose: "sponsor", quantity: 1)
+    pass_package = organization.sponsor_packages.create!(name: "Empty pkg", sponsor: package.sponsor,
+      event: event, claim_deadline_at: 2.days.from_now.change(usec: 0))
+    Sponsors::PackageManager.new(pass_package, actor: actor).link!(pass_hold)
+    Sponsors::PackageManager.new(pass_package.reload, actor: actor).open!
+
+    issued = Sponsors::CompIssuer.call(package: pass_package.reload, actor: actor,
+      idempotency_key: "empty-pass-issue",
+      recipients: [{ name: "Holder", email: "emptyholder@example.test", lines: [{ allocation_id: pass_hold.id, quantity: 1 }] }])
+    root = issued.orders.sole.tickets.where(parent_ticket_id: nil).sole
+
+    # Case (a): all included nights cancelled
+    night_a.update!(status: :cancelled)
+    root.child_tickets.update_all(status: :cancelled, cancelled_at: Time.current, cancellation_reason: "event_cancelled")
+    expect {
+      described_class.call(package: pass_package.reload, ticket: root.reload, actor: actor,
+        idempotency_key: "empty-pass-correct-a", recipient: { name: "New", email: "newa@example.test" })
+    }.to raise_error(Sponsors::PackageManager::Invalid, /no active nights/i)
+
+    # Case (b): an unsynced eligible night B is added to the ticket type while original pass still has 0 active children
+    night_b = create(:event, :published, organizer_profile: profile, organization: organization,
+      starts_at: 2.days.from_now, ends_at: 2.days.from_now + 3.hours, max_capacity: 10)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night_b)
+    expect {
+      described_class.call(package: pass_package.reload, ticket: root.reload, actor: actor,
+        idempotency_key: "empty-pass-correct-b", recipient: { name: "New", email: "newb@example.test" })
+    }.to raise_error(Sponsors::PackageManager::Invalid, /no active nights/i)
   end
 end

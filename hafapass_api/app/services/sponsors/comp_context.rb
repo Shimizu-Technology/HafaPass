@@ -8,17 +8,17 @@ module Sponsors
   # passed in from a request.
   class CompContext
     attr_reader :package, :events_by_id, :ticket_types_by_id, :order_key_digest, :request_digest,
-      :correction_pass_basis, :correction_pass_child_event_ids
+      :correction_pass_basis, :correction_pass_child_slots
 
-    def self.build(correction: false, correction_pass_basis: nil, correction_pass_child_event_ids: nil, **)
+    def self.build(correction: false, correction_pass_basis: nil, correction_pass_child_slots: nil, **)
       new(transaction: ApplicationRecord.connection.current_transaction, correction: correction,
         correction_pass_basis: correction_pass_basis,
-        correction_pass_child_event_ids: correction_pass_child_event_ids, **)
+        correction_pass_child_slots: correction_pass_child_slots, **)
     end
 
     def initialize(transaction:, package:, events_by_id:, ticket_types_by_id:, allocations_by_type_id:, tiers_by_type_id:,
       order_key_digest:, request_digest:, correction: false, correction_pass_basis: nil,
-      correction_pass_child_event_ids: nil)
+      correction_pass_child_slots: nil)
       @transaction = transaction
       @package = package
       @events_by_id = events_by_id.dup.freeze
@@ -29,7 +29,7 @@ module Sponsors
       @request_digest = request_digest
       @correction = correction
       @correction_pass_basis = correction_pass_basis&.freeze
-      @correction_pass_child_event_ids = correction_pass_child_event_ids&.freeze
+      @correction_pass_child_slots = correction_pass_child_slots&.map(&:freeze)&.freeze
       freeze
     end
     private_class_method :new

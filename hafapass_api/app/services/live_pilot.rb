@@ -112,13 +112,33 @@ class LivePilot
   end
 
   def self.committed_ticket_quantity(event)
-    total = event.orders.where.not(status: [:cancelled, :expired]).joins(:order_items)
-      .where(order_items: { item_kind: OrderItem.item_kinds[:ticket] }).sum("order_items.quantity")
-    corrected = SponsorCompCorrection.joins(old_ticket: :order)
-      .where(orders: { event_id: event.id })
-      .where.not(orders: { status: [:cancelled, :expired] })
-      .count
-    [total - corrected, 0].max
+    excluded_statuses = Order.statuses.values_at(:cancelled, :expired)
+    ticket_kind = OrderItem.item_kinds[:ticket]
+    sql = ActiveRecord::Base.sanitize_sql_array([
+      <<~SQL.squish,
+        SELECT GREATEST(
+          COALESCE((
+            SELECT SUM(order_items.quantity)
+            FROM order_items
+            INNER JOIN orders ON orders.id = order_items.order_id
+            WHERE orders.event_id = :event_id
+              AND orders.status NOT IN (:excluded_statuses)
+              AND order_items.item_kind = :ticket_kind
+          ), 0) -
+          COALESCE((
+            SELECT COUNT(DISTINCT sponsor_comp_corrections.old_ticket_id)
+            FROM sponsor_comp_corrections
+            INNER JOIN tickets ON tickets.id = sponsor_comp_corrections.old_ticket_id
+            INNER JOIN orders ON orders.id = tickets.order_id
+            WHERE orders.event_id = :event_id
+              AND orders.status NOT IN (:excluded_statuses)
+          ), 0),
+          0
+        )
+      SQL
+      { event_id: event.id, excluded_statuses: excluded_statuses, ticket_kind: ticket_kind }
+    ])
+    ActiveRecord::Base.connection.select_value(sql).to_i
   end
 
   def self.paid_event?(event)

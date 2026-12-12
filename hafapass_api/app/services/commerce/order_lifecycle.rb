@@ -773,8 +773,9 @@ module Commerce
           if item.ticket_type.pass?
             # Loaded once per line, shared by every pass on it.
             nights = item.ticket_type.ticket_type_included_events.includes(:included_event).map(&:included_event)
-            issuance_nights = if !order.correction_pass_child_event_ids.nil?
-              order.correction_pass_child_event_ids.empty? ? [] : Event.where(id: order.correction_pass_child_event_ids).order(:id).to_a
+            issuance_nights = if !order.correction_pass_child_slots.nil?
+              slot_event_ids = order.correction_pass_child_slots.map { |slot| slot[:event_id] }.uniq.sort
+              slot_event_ids.empty? ? [] : Event.where(id: slot_event_ids).order(:id).to_a
             else
               nights
             end
@@ -807,9 +808,20 @@ module Commerce
             record_ticket_responses!(order, item, ticket, attendees[index * admissions])
             if ticket.pass_parent?
               pass_attendees = attendees.slice(index * admissions, admissions) || []
-              Passes::Issuance.call(order: order, parent_ticket: ticket, included_events: issuance_nights,
-                attendees: pass_attendees)
-              1.upto(admissions) do |admission_number|
+              Passes::Issuance.call(
+                order: order,
+                parent_ticket: ticket,
+                included_events: issuance_nights,
+                attendees: pass_attendees,
+                child_slots: order.correction_pass_child_slots
+              )
+              admission_numbers = if order.correction_pass_child_slots
+                order.correction_pass_child_slots.reject { |slot| slot[:cancelled] }
+                  .map { |slot| slot[:pass_admission_number] }.uniq.sort
+              else
+                (1..admissions).to_a
+              end
+              admission_numbers.each do |admission_number|
                 record_ticket_waivers!(
                   order,
                   ticket,

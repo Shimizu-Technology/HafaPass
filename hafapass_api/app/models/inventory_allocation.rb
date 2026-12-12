@@ -104,8 +104,7 @@ class InventoryAllocation < ApplicationRecord
       0
     else
       tickets.cancelled
-        .where.not(id: SponsorCompCorrection.select(:old_ticket_id))
-        .where("cancellation_reason IS DISTINCT FROM 'comp_corrected'")
+        .where.not(id: SponsorCompCorrection.where(inventory_allocation_id: id).select(:old_ticket_id))
         .count
     end
     { id: id, ticket_type_id: ticket_type_id, name: name, purpose: purpose, sales_location: sales_location,

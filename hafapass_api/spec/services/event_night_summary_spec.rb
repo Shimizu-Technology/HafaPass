@@ -172,29 +172,116 @@ RSpec.describe EventNightSummary, type: :request do
     expect(audit.metadata).to include("scope" => "full", "row_count" => rows.size - 1)
   end
 
-  it "counts a corrected sponsor comp once in sold_count while keeping both orders in history" do
+  it "keeps accurate sold/active counts and order history across A -> B -> C chains, multi-qty items, terminal cancellations, passes, and unrelated events" do
     allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(true)
+
     comp_type = create(:ticket_type, event: event, name: "Sponsor VIP", price_cents: 5000, quantity_available: 10)
-    hold = comp_type.inventory_allocations.build
-    InventoryAllocationManager.new(hold).save!(name: "VIP block", purpose: "sponsor", quantity: 2)
+    vip_hold = comp_type.inventory_allocations.build
+    InventoryAllocationManager.new(vip_hold).save!(name: "VIP block", purpose: "sponsor", quantity: 5)
+
+    pass_type = create(:ticket_type, event: event, name: "Sponsor Pass", price_cents: 9000,
+      quantity_available: 10, is_pass: true)
+    night_event = create(:event, :published, organizer_profile: profile, organization: organization,
+      starts_at: 1.day.from_now, ends_at: 1.day.from_now + 3.hours, max_capacity: 20)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night_event)
+    pass_hold = pass_type.inventory_allocations.build
+    InventoryAllocationManager.new(pass_hold).save!(name: "Pass block", purpose: "sponsor", quantity: 2)
+
+    # Unrelated event with its own sponsor comp correction to verify zero cross-event leakage.
+    other_event = create(:event, :published, organizer_profile: profile, organization: organization,
+      starts_at: 2.days.from_now, ends_at: 2.days.from_now + 3.hours, max_capacity: 20)
+    other_type = create(:ticket_type, event: other_event, name: "Other VIP", price_cents: 4000, quantity_available: 10)
+    other_hold = other_type.inventory_allocations.build
+    InventoryAllocationManager.new(other_hold).save!(name: "Other block", purpose: "sponsor", quantity: 2)
+
     sponsor = organization.sponsors.create!(name: "Summary Sponsor")
     package = organization.sponsor_packages.create!(name: "VIP Pkg", sponsor: sponsor, event: event,
       claim_deadline_at: 2.days.from_now.change(usec: 0))
-    Sponsors::PackageManager.new(package, actor: owner).link!(hold)
+    Sponsors::PackageManager.new(package, actor: owner).link!(vip_hold)
+    Sponsors::PackageManager.new(package.reload, actor: owner).link!(pass_hold)
     Sponsors::PackageManager.new(package.reload, actor: owner).open!
 
-    issued = Sponsors::CompIssuer.call(package: package.reload, actor: owner, idempotency_key: "summary-issue",
-      recipients: [{ name: "Original Guest", email: "orig@example.test", lines: [{ allocation_id: hold.id, quantity: 1 }] }])
-    root = issued.orders.sole.tickets.where(parent_ticket_id: nil).sole
+    other_package = organization.sponsor_packages.create!(name: "Other Pkg", sponsor: sponsor, event: other_event,
+      claim_deadline_at: 2.days.from_now.change(usec: 0))
+    Sponsors::PackageManager.new(other_package, actor: owner).link!(other_hold)
+    Sponsors::PackageManager.new(other_package.reload, actor: owner).open!
 
-    Sponsors::CorrectComp.call(package: package.reload, ticket: root, actor: owner,
-      idempotency_key: "summary-correct", recipient: { name: "Replacement Guest", email: "repl@example.test" })
+    # 1) Linked A -> B -> C chain (1 unit)
+    chain_order = Sponsors::CompIssuer.call(package: package.reload, actor: owner, idempotency_key: "sum-chain-a",
+      recipients: [{ name: "Chain A", email: "chain-a@example.test",
+        lines: [{ allocation_id: vip_hold.id, quantity: 1 }] }]).orders.sole
+    ticket_a = chain_order.tickets.where(parent_ticket_id: nil).sole
+    order_b = Sponsors::CorrectComp.call(package: package.reload, ticket: ticket_a, actor: owner,
+      idempotency_key: "sum-chain-ab", recipient: { name: "Chain B", email: "chain-b@example.test" }).replacement_order
+    ticket_b = order_b.tickets.where(parent_ticket_id: nil).sole
+    order_c = Sponsors::CorrectComp.call(package: package.reload, ticket: ticket_b, actor: owner,
+      idempotency_key: "sum-chain-bc", recipient: { name: "Chain C", email: "chain-c@example.test" }).replacement_order
+    ticket_c = order_c.tickets.where(parent_ticket_id: nil).sole
+
+    # 2) Order item with quantity > 1 (quantity: 3) where 1 of the 3 roots is corrected
+    multi_order = Sponsors::CompIssuer.call(package: package.reload, actor: owner, idempotency_key: "sum-multi-3",
+      recipients: [{ name: "Multi Guest", email: "multi@example.test",
+        lines: [{ allocation_id: vip_hold.id, quantity: 3 }] }]).orders.sole
+    multi_root_1 = multi_order.tickets.where(parent_ticket_id: nil).order(:id).first
+    Sponsors::CorrectComp.call(package: package.reload, ticket: multi_root_1, actor: owner,
+      idempotency_key: "sum-multi-correct", recipient: { name: "Multi Replacement", email: "multirepl@example.test" })
+
+    # 3) Pass comp correction
+    pass_order = Sponsors::CompIssuer.call(package: package.reload, actor: owner, idempotency_key: "sum-pass-1",
+      recipients: [{ name: "Pass A", email: "passa@example.test",
+        lines: [{ allocation_id: pass_hold.id, quantity: 1 }] }]).orders.sole
+    pass_root = pass_order.tickets.where(parent_ticket_id: nil).sole
+    Sponsors::CorrectComp.call(package: package.reload, ticket: pass_root, actor: owner,
+      idempotency_key: "sum-pass-correct", recipient: { name: "Pass B", email: "passb@example.test" })
+
+    # 4) Unrelated event correction
+    other_order = Sponsors::CompIssuer.call(package: other_package.reload, actor: owner, idempotency_key: "sum-other-1",
+      recipients: [{ name: "Other A", email: "othera@example.test",
+        lines: [{ allocation_id: other_hold.id, quantity: 1 }] }]).orders.sole
+    other_root = other_order.tickets.where(parent_ticket_id: nil).sole
+    Sponsors::CorrectComp.call(package: other_package.reload, ticket: other_root, actor: owner,
+      idempotency_key: "sum-other-correct", recipient: { name: "Other B", email: "otherb@example.test" })
+
+    # Before terminal cancellation of C: A->B->C contributes 1 sold / 1 active, multi-qty contributes 3 sold / 3 active
+    before_cancel = described_class.call(event: event, amounts: true, counts: true)
+    expect(before_cancel[:ticket_types].find { |row| row[:name] == "Sponsor VIP" }).to include(sold_count: 4, active_count: 4)
+    expect(before_cancel[:ticket_types].find { |row| row[:name] == "Sponsor Pass" }).to include(sold_count: 1, active_count: 1)
+    # Channel order history preserves ALL settled orders: 1 baseline guest_list + 3 chain (A,B,C) + 2 multi + 2 pass = 8
+    expect(before_cancel[:channels].find { |row| row[:key] == "comps" }[:orders_count]).to eq(8)
+
+    # Ordinary cancellation of terminal replacement C cancels order_c, dropping A->B->C to 0 sold / 0 active
+    Commerce::FreeTicketCancellation.call(
+      order: order_c,
+      tickets: [ticket_c],
+      actor: owner,
+      reason: "Guest could not attend",
+      idempotency_key: "sum-cancel-c"
+    )
 
     summary = described_class.call(event: event, amounts: true, counts: true)
+
+    # Sponsor VIP: 0 from cancelled A->B->C + 3 from multi-qty (all 3 active, 3 sold)
     vip_row = summary[:ticket_types].find { |row| row[:name] == "Sponsor VIP" }
-    expect(vip_row).to include(sold_count: 1, active_count: 1)
-    # Ordinary refunded/cancelled Child tickets are unaffected.
+    expect(vip_row).to include(sold_count: 3, active_count: 3)
+
+    # Sponsor Pass: 1 sold, 1 active
+    pass_row = summary[:ticket_types].find { |row| row[:name] == "Sponsor Pass" }
+    expect(pass_row).to include(sold_count: 1, active_count: 1)
+
+    # Unrelated ticket types on the same event remain unaffected
     child_row = summary[:ticket_types].find { |row| row[:name] == "Child" }
     expect(child_row).to include(sold_count: 2, active_count: 0)
+    guest_row = summary[:ticket_types].find { |row| row[:name] == "Guest" }
+    expect(guest_row).to include(sold_count: 1, active_count: 1)
+
+    # Settled order history after order_c is cancelled: 7 settled orders (A and B remain in history)
+    comp_channel = summary[:channels].find { |row| row[:key] == "comps" }
+    expect(comp_channel[:orders_count]).to eq(7)
+
+    # Unrelated event has its own exact count (1 sold, 1 active, 2 orders in history)
+    other_summary = described_class.call(event: other_event, amounts: true, counts: true)
+    other_row = other_summary[:ticket_types].find { |row| row[:name] == "Other VIP" }
+    expect(other_row).to include(sold_count: 1, active_count: 1)
+    expect(other_summary[:channels].find { |row| row[:key] == "comps" }[:orders_count]).to eq(2)
   end
 end

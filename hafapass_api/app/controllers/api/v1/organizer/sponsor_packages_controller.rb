@@ -33,6 +33,10 @@ module Api
 
         def show
           report = manager.read_stock do |lines, allocations|
+            ActiveRecord::Associations::Preloader.new(
+              records: lines,
+              associations: [{ event: :event_state_changes }, :ticket_type]
+            ).call
             @package.as_json(only: %i[id sponsor_id name state claim_deadline_at event_id event_series_id closed_at per_claim_cap])
               .merge(timezone: @package.event&.timezone || "Pacific/Guam", accepts_assignments: @package.accepts_assignments?, cutoff: @package.cutoff?,
                 linking_enabled: linking_enabled?, eligible_holds: eligible_holds,
@@ -209,13 +213,16 @@ module Api
           if allowed?(:manage_attendees, line.event) && allowed?(:manage_inventory, line.event)
             comp_tickets = hold.tickets.where(parent_ticket_id: nil)
               .where.not(status: :cancelled)
-              .includes(:order, :inventory_retention, child_tickets: :inventory_retention)
+              .includes(:order, :inventory_retention, child_tickets: [:inventory_retention, :event])
               .where(orders: { source: "sponsor_comp" }).order(:id).to_a
             admitted_ticket_ids = admitted_ticket_ids_for(comp_tickets)
-            event_cancelled = line.event.cancelled?
+            event_cancelled = line.event.cancelled_or_archived_from_cancelled?
+            is_pass_type = line.ticket_type.is_pass?
             data[:issued_comp_tickets] = comp_tickets.map do |ticket|
               members = [ticket, *ticket.child_tickets]
-              correctable = !event_cancelled && ticket.issued? &&
+              pass_has_active_eligible_night = !is_pass_type ||
+                ticket.child_tickets.any? { |child| !child.cancelled? && child.event.eligible_pass_night? }
+              correctable = !event_cancelled && ticket.issued? && pass_has_active_eligible_night &&
                 members.none? { |member| ticket_admitted?(member, admitted_ticket_ids) }
               {
                 id: ticket.id,

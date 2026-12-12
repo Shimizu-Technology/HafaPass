@@ -61,6 +61,16 @@ RSpec.describe "Correction migrations (p1.17c)" do
 
       begin
         context.run(:down, 20261204050540)
+
+        expect(context.get_all_versions).not_to include(20261204050540)
+        fks_after_down = connection.foreign_keys("sponsor_comp_corrections")
+        expect(fks_after_down.size).to eq(5)
+        expect(fks_after_down).to all(satisfy { |fk| fk.options[:validate] != false })
+        check_after_down = connection.check_constraints("inventory_allocations")
+          .find { |c| c.name == "inventory_allocations_corrected_quantity_nonnegative" }
+        expect(check_after_down).to be_present
+        expect(check_after_down.validated?).to be true
+
         context.run(:down, 20261204050520)
         context.run(:down, 20261204050500)
 
@@ -95,7 +105,7 @@ RSpec.describe "Correction migrations (p1.17c)" do
           context.run(:up, 20261204050520)
         end
         validated = connection.foreign_keys("sponsor_comp_corrections").all? { |fk| fk.options[:validate] != false }
-        context.run(:up, 20261204050540) unless validated
+        context.run(:up, 20261204050540) unless validated && context.get_all_versions.include?(20261204050540)
         InventoryAllocation.reset_column_information
         SponsorCompCorrection.reset_column_information
       end
