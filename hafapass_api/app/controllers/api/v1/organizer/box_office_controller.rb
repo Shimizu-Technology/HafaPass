@@ -8,7 +8,7 @@ module Api
       class BoxOfficeController < BaseController
         include SpreadsheetExport
 
-        OFFLINE_JOURNAL_ACTIONS = %i[sync_offline_cash close_offline_pack offline_pack_status].freeze
+        OFFLINE_JOURNAL_ACTIONS = %i[sync_offline_cash close_offline_pack handoff_offline_pack offline_pack_status].freeze
 
         # The original signed-in seller can settle a previously issued pack
         # after losing event access. These endpoints only resolve that signed grant.
@@ -33,7 +33,7 @@ module Api
             line_items: [:ticket_type_id, :quantity])
           result = Commerce::OfflineCash::SyncSale.call(pack: @offline_pack, key: request.headers["Idempotency-Key"],
             parameters: attributes, request: request)
-          render json: { id: result.order.id, pack_voided: @offline_pack.voided_at.present?, offline_cash_details: result.order.offline_cash_details },
+          render json: { id: result.order.id, reference: result.order.reference, pack_voided: @offline_pack.voided_at.present?, offline_cash_details: result.order.offline_cash_details },
             status: result.replayed ? :ok : :created
         rescue Commerce::CheckoutLock::Busy => e
           render_offline_busy(e)
@@ -49,12 +49,40 @@ module Api
           else
             "open"
           end
-          render json: { status: status }
+          render json: {
+            status: status,
+            handoff_confirmed_at: @offline_pack.handoff_confirmed_at
+          }
         end
 
         def close_offline_pack
           Commerce::OfflineCash::PackManager.close!(@offline_pack)
           head :no_content
+        rescue Commerce::CheckoutLock::Busy => e
+          render_offline_busy(e)
+        end
+
+        # The authenticated device confirms its sales are stopped and submits
+        # the sealed journal (canonical {uuid, digest} list + digest). A
+        # matching replay returns the prior ack without releasing stock. A
+        # cashier can confirm after a manager void without re-releasing stock.
+        # Authorization is the signed pack + seller + device; a revoked seller
+        # can still confirm their own pack's stop.
+        def handoff_offline_pack
+          response.headers["Cache-Control"] = "private, no-store"
+          attributes = params.permit(:device_id, :journal_digest, journal_entries: [:uuid, :digest])
+          result = Commerce::OfflineCash::Handoff.call(pack: @offline_pack, actor: current_user,
+            device_id: attributes[:device_id], journal_digest: attributes[:journal_digest],
+            journal_entries: attributes[:journal_entries] || [])
+          pack = result.pack.reload
+          render json: {
+            id: pack.id,
+            handoff_confirmed_at: pack.handoff_confirmed_at,
+            handoff_journal_digest: pack.handoff_journal_digest,
+            journal_entry_count: Array(pack.handoff_journal_entries).size,
+            replayed: result.replayed,
+            after_void: pack.voided_at.present?
+          }, status: result.replayed ? :ok : :created
         rescue Commerce::CheckoutLock::Busy => e
           render_offline_busy(e)
         end
@@ -67,6 +95,70 @@ module Api
           head :no_content
         rescue Commerce::CheckoutLock::Busy => e
           render_offline_busy(e)
+        end
+
+        # Organizer-visible list of packs that still block a tightening edit.
+        # Requires `manage_inventory` so operators can see the same list the
+        # tightening refusal returns.
+        def blocking_offline_packs
+          response.headers["Cache-Control"] = "private, no-store"
+          affected = AgeRuleCutoffs::PackFence.affected_ticket_type_ids_for(@event.id)
+          packs = @event.offline_cash_packs
+            .where(handoff_confirmed_at: nil)
+            .where("expires_at > ?", Time.current)
+            .find_each.select do |pack|
+              pack.blocks_tightening? && pack.lines.any? { |line| affected.include?(Integer(line.fetch("ticket_type_id"))) }
+            end
+          render json: {
+            packs: packs.map do |pack|
+              {
+                id: pack.id, device_id: pack.device_id, sales_location: pack.sales_location,
+                seller_id: pack.seller_id, pack_version: pack.pack_version,
+                opens_at: pack.opens_at, expires_at: pack.expires_at,
+                voided_at: pack.voided_at, closed_at: pack.closed_at
+              }
+            end
+          }
+        end
+
+        MANAGER_REVIEW_PAGE_SIZE = 50
+
+        # Organizer-visible list of offline cash journals routed to manager
+        # reconciliation (no automatic admission): any mixed cart with a
+        # post-cutoff or ambiguous line is kept here until finance resolves
+        # it. Keyset-paginated on (created_at, id): pass the previous
+        # response's `next_cursor` as `cursor` to continue. There is no page
+        # ceiling, so no unresolved review is ever unreachable.
+        def manager_review_offline_cash
+          response.headers["Cache-Control"] = "private, no-store"
+          scope = @event.orders
+            .where("offline_cash_details -> 'manager_review' = 'true'::jsonb")
+            .where(status: [:completed, :pending])
+            .order(:created_at, :id)
+          if params[:cursor].present?
+            created_at, id = decode_manager_review_cursor(params[:cursor])
+            return render json: { error: "cursor is invalid" }, status: :unprocessable_entity unless id
+
+            scope = scope.where("(orders.created_at, orders.id) > (?, ?)", created_at, id)
+          elsif params[:page].to_i > 1
+            scope = scope.offset((params[:page].to_i - 1) * MANAGER_REVIEW_PAGE_SIZE)
+          end
+          rows = scope.limit(MANAGER_REVIEW_PAGE_SIZE + 1).to_a
+          more = rows.size > MANAGER_REVIEW_PAGE_SIZE
+          rows = rows.first(MANAGER_REVIEW_PAGE_SIZE)
+          render json: {
+            orders: rows.map do |order|
+              {
+                id: order.id, reference: order.reference,
+                occurred_at: order.offline_cash_details&.dig("occurred_at"),
+                decisions: order.offline_cash_details&.dig("per_line_decisions") || [],
+                pack_id: order.offline_cash_details&.dig("pack_id"),
+                total_cents: order.total_cents
+              }
+            end,
+            page: [params[:page].to_i, 1].max, page_size: MANAGER_REVIEW_PAGE_SIZE,
+            next_cursor: more ? encode_manager_review_cursor(rows.last) : nil
+          }
         end
 
         # POST /api/v1/organizer/events/:event_id/box_office
@@ -254,6 +346,18 @@ module Api
 
         private
 
+        def encode_manager_review_cursor(order)
+          Base64.urlsafe_encode64("#{order.created_at.utc.iso8601(6)}|#{order.id}", padding: false)
+        end
+
+        def decode_manager_review_cursor(cursor)
+          timestamp, id = Base64.urlsafe_decode64(cursor.to_s).split("|", 2)
+          id = Integer(id, 10)
+          [Time.iso8601(timestamp), id]
+        rescue ArgumentError, TypeError
+          nil
+        end
+
         def set_offline_pack
           response.headers["Cache-Control"] = "private, no-store"
           @offline_pack = Commerce::OfflineCash.find_pack(event_id: params[:event_id], seller: current_user,
@@ -308,7 +412,10 @@ module Api
         end
 
         def find_recoverable_order(key)
-          cash_order = @event.orders.where(source: "box_office").find_by(cash_sale_key: key)
+          # An offline upload of `box-office-<UUID>` is stored lowercase, so
+          # match that key case-insensitively; other keys stay exact.
+          cash_order = Commerce::OfflineCash.cash_order_matches(Commerce::OfflineCash.normalize_cash_sale_key(key), key, event: @event)
+            .find { |candidate| candidate.event_id == @event.id && candidate.source == "box_office" }
           return [cash_order, nil] if cash_order
 
           card_attempt = @event.card_present_payment_attempts.includes(:order).find_by(idempotency_key: key)
@@ -511,6 +618,12 @@ module Api
             render json: { error: "You do not have permission to perform this action" }, status: :forbidden unless allowed
           elsif action_name == "void_offline_pack"
             authorize_organization!(:manage_inventory, event: @event)
+          elsif action_name == "blocking_offline_packs"
+            authorize_organization!(:manage_inventory, event: @event)
+          elsif action_name == "manager_review_offline_cash"
+            # Finance handles the reconciliation list even without
+            # :manage_inventory (see design-p1.md:102 and OrganizationAuthorization).
+            authorize_organization!(:view_finance, event: @event)
           else
             authorize_organization!(:box_office, event: @event)
           end

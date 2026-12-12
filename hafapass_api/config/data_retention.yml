@@ -488,6 +488,13 @@
       "action": "keep",
       "pii_columns": []
     },
+    "age_rule_cutoffs": {
+      "category": "logs/audit",
+      "period": "7_years_after_year_end",
+      "trigger": "created_at",
+      "action": "keep",
+      "pii_columns": []
+    },
     "inventory_allocations": {
       "category": "logs/audit",
       "period": "account_lifetime",
@@ -2313,6 +2320,23 @@
       "closed_at": "system",
       "voided_at": "system",
       "lines": "financial",
+      "pack_version": "system",
+      "handoff_confirmed_at": "system",
+      "handoff_journal_digest": "non-personal",
+      "handoff_journal_entries": "non-personal",
+      "created_at": "system",
+      "updated_at": "system"
+    },
+    "age_rule_cutoffs": {
+      "id": "system",
+      "admission_event_id": "system",
+      "selling_ticket_type_id": "system",
+      "revision": "system",
+      "previous_min_age": "non-personal",
+      "current_min_age": "non-personal",
+      "effective_at": "system",
+      "observed_at": "system",
+      "provenance": "non-personal",
       "created_at": "system",
       "updated_at": "system"
     },

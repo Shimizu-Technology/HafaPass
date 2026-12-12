@@ -681,7 +681,7 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
     PlatformCapabilityReviews::Manager.quick_approve!(capability: "policy_register", actor: create(:user, :admin))
 
     cash_event = create(:event, :published, organization: organization, organizer_profile: organizer_profile,
-      title: "Cash Night", age_restriction: :twenty_one_plus, starts_at: 1.hour.ago, ends_at: 4.hours.from_now)
+      title: "Cash Night", age_restriction: :all_ages, starts_at: 1.hour.ago, ends_at: 4.hours.from_now)
     cash_tt = create(:ticket_type, event: cash_event, name: "Door Entry", price_cents: 1000, quantity_available: 20)
     seller = organizer_profile.user
     hold = cash_tt.inventory_allocations.build
@@ -693,6 +693,9 @@ RSpec.describe "Buyer and attendee age disclosure (p1.05)", type: :request do
       location: "Door",
       line_items: [{ ticket_type_id: cash_tt.id, quantity: 1 }]
     )
+    # Packs are only issued for all-ages events (p1.07). The realistic
+    # lifecycle is a pre-existing pack that syncs after the rule tightened.
+    cash_event.update!(age_restriction: :twenty_one_plus)
 
     expect(FeeChange).not_to receive(:activate_due!)
     result = Commerce::OfflineCash::SyncSale.call(

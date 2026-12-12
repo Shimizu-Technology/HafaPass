@@ -13,17 +13,24 @@ module Commerce
         @seller = pack.seller
         raise WrongDevice unless parameters[:device_id] == pack.device_id
 
-        @key = key.to_s
+        raw_key = key.to_s
         @request = request
         @quantities = OfflineCash.quantities(parameters[:line_items], maximum: MAX_SALE_QUANTITY)
         @occurred_at = Time.iso8601(parameters[:occurred_at].to_s).utc
         @tendered = Integer(parameters[:tendered_cents].to_s, exception: false)
         @change = Integer(parameters[:change_cents].to_s, exception: false)
         @recover_online = parameters[:recover_online] == true
-        unless @key.start_with?("box-office-") && DEVICE_ID.match?(@key.delete_prefix("box-office-")) &&
+        unless raw_key.start_with?("box-office-") && DEVICE_ID.match?(raw_key.delete_prefix("box-office-")) &&
             @tendered&.between?(0, MAX_TENDER_CENTS) && @change&.between?(0, @tendered)
           raise Invalid
         end
+
+        # `orders.cash_sale_key` is a case-sensitive unique index, but the UUID
+        # is the same device record whatever its spelling. Store and match the
+        # lowercase form; `@raw_key` stays only so an order written before this
+        # normalization (with a differently cased key) is still found.
+        @raw_key = raw_key
+        @key = raw_key.downcase
       rescue ArgumentError
         raise Invalid
       end
@@ -31,7 +38,7 @@ module Commerce
       def call
         result = OfflineCash.with_door_locks(@event, @seller) do
           @pack.reload
-          existing = Order.find_by(cash_sale_key: @key)
+          existing = find_existing_order
           if existing&.offline_cash_details
             raise Conflict unless existing.offline_cash_details["digest"] == digest
 
@@ -64,15 +71,24 @@ module Commerce
           allocations = InventoryAllocation.where(id: allocation_ids).order(:id).lock.index_by(&:id)
           coverage = consume_pack!(lines, allocations, original_online_order: existing)
           extensions = existing ? {} : record_type_overflow!(types, coverage)
+          # Only a genuinely new journal sale runs through the classifier.
+          # An exact online-sale recovery (`existing`) already has the admitted
+          # record attached under its own age evidence and must not be re-routed.
+          decisions = existing ? [] : classify_lines(types)
+          cart_result = Classifier.cart_decision(decisions)
+          manager_review = cart_result != :eligible && existing.nil?
           details = { capacity_extensions: extensions, capacity_extended_quantity: extensions.values.sum,
             after_void: @pack.voided_at.present?, after_cancellation: @event.cancelled?, pack_id: @pack.id, digest: digest, tendered_cents: @tendered, change_cents: @change,
             occurred_at: @occurred_at.iso8601(6), over_allotment_quantity: coverage.values.sum(&:last),
-            recovered_online: existing.present? }
+            recovered_online: existing.present?,
+            pack_version: @pack.pack_version, cart_decision: cart_result.to_s,
+            per_line_decisions: decisions.map { |d| { ticket_type_id: d.ticket_type_id, result: d.result.to_s, reason: d.reason } },
+            manager_review: manager_review }
           order = if existing
             existing.update!(offline_cash_details: details)
             existing
           else
-            record_sale!(types, lines, coverage, details, total)
+            record_sale!(types, lines, coverage, details, total, admit: !manager_review)
           end
           audit!(order, details)
           CashSaleCreator::Result.new(order: order, replayed: existing.present?)
@@ -89,11 +105,57 @@ module Commerce
 
       private
 
+      # A legacy close (closed_at set, no handoff) rejects late uploads: the
+      # cash journal is gone. A handoff seal (handoff_confirmed_at present)
+      # permits uploads whose UUID is in the sealed `handoff_journal_entries`,
+      # so a provably pre-cutoff sealed record stays recoverable. A manager
+      # void does not reject (uploads can still land for reconciliation).
+      # Every route stores `box-office-<UUID>` keys in lowercase, but rows from
+      # before that normalization may carry the client's spelling. Exact
+      # spellings use the unique index; the case-insensitive match is scoped
+      # to this event (LOWER() cannot use that index). Rows that differ only
+      # by case are ambiguous and need a person.
+      def find_existing_order
+        matches = OfflineCash.cash_order_matches(@key, @raw_key, event: @event)
+        raise Conflict if matches.size > 1
+
+        matches.first
+      end
+
       def validate_sale_time!
-        if (@pack.closed_at && !@pack.voided_at) || @occurred_at < @pack.opens_at.change(usec: (@pack.opens_at.usec / 1000) * 1000) ||
+        if @pack.closed_at && !@pack.voided_at && !sealed_upload?
+          raise Invalid
+        end
+        if @occurred_at < @pack.opens_at.change(usec: (@pack.opens_at.usec / 1000) * 1000) ||
             @occurred_at >= @pack.expires_at || @occurred_at > 30.seconds.from_now
           raise Invalid
         end
+      end
+
+      # The upload counts as "sealed" only when the request's UUID AND the
+      # per-record digest match a seal entry, AND the sale's `occurred_at` is
+      # at or before the handoff confirmation time. Matching UUID alone would
+      # let a seller pre-seal a phantom UUID and then upload arbitrary content
+      # under that UUID after tightening with the handoff instant as the upper
+      # bound (B1 / Sonnet S-A).
+      def sealed_upload?
+        return false unless @pack.handoff_confirmed?
+        return false if @pack.handoff_confirmed_at.present? && @occurred_at > @pack.handoff_confirmed_at
+
+        entries = Array(@pack.handoff_journal_entries)
+        return false if entries.empty?
+
+        key_uuid = @key.to_s.delete_prefix("box-office-").downcase
+        entry = entries.find { |item| item["uuid"].to_s.downcase == key_uuid }
+        return false unless entry
+
+        expected = Commerce::OfflineCash::Handoff.record_digest(
+          pack_id: @pack.id, uuid: key_uuid,
+          occurred_at: @occurred_at,
+          tendered_cents: @tendered, change_cents: @change,
+          line_items: @quantities.map { |ticket_type_id, quantity| { ticket_type_id: ticket_type_id, quantity: quantity } }
+        )
+        ActiveSupport::SecurityUtils.secure_compare(entry["digest"].to_s, expected)
       end
 
       def locked_ticket_types
@@ -145,6 +207,11 @@ module Commerce
       end
 
       def consume_pack!(lines, allocations, original_online_order:)
+        # When the pack is already closed or voided, its reservations have
+        # been returned to the hold (by Handoff, close! or void!). Decrementing
+        # `offline_reserved_quantity` here would double-release. The hold's
+        # `remaining_quantity` view is already correct in that case.
+        reservations_already_released = @pack.closed_at.present? || @pack.voided_at.present?
         coverage = @quantities.to_h do |id, quantity|
           remaining = quantity
           backed = {}
@@ -157,11 +224,11 @@ module Commerce
             allocation = allocations[line.fetch("allocation_id")]
             next unless allocation
 
-            allocation.decrement!(:offline_reserved_quantity, draw) unless @pack.voided_at
+            allocation.decrement!(:offline_reserved_quantity, draw) unless reservations_already_released
 
             next if original_online_order || allocation.purpose != "box_office" || allocation.sales_location != @pack.sales_location
 
-            remaining_on_hold = @pack.voided_at ? allocation.remaining_quantity : allocation.raw_remaining_quantity
+            remaining_on_hold = reservations_already_released ? allocation.remaining_quantity : allocation.raw_remaining_quantity
             available = [draw, remaining_on_hold].min
             backed[allocation] = available if available.positive?
           end
@@ -189,7 +256,35 @@ module Commerce
         end
       end
 
-      def record_sale!(types, lines, coverage, details, total)
+      # Classifier bounds for a fresh journal upload:
+      #   upper bound = the moment the server PROVES it holds this record.
+      #     * For a sale sealed at authenticated handoff, this is
+      #       `handoff_confirmed_at` (the sale existed, under the pack's
+      #       seal, at that instant — design-p1.md:124).
+      #     * For an unsealed upload, it is `Time.current`.
+      #   lower bound = the later of the pack's server issue time and its
+      #     signed opening instant. For v1 packs with a `preexisting_unknown`
+      #     baseline the classifier returns :ambiguous unless historical
+      #     evidence has been seeded.
+      def classify_lines(types)
+        lower_bound = [@pack.opens_at, @pack.created_at].compact.max
+        upper_bound = sealed_upload? ? [@pack.handoff_confirmed_at, Time.current].compact.min : Time.current
+        types.keys.map do |ticket_type_id|
+          result = AgeRuleCutoffs::Classifier.classify(
+            admission_event_id: @event.id,
+            selling_ticket_type_id: ticket_type_id,
+            upper_bound_at: upper_bound,
+            lower_bound_at: lower_bound
+          )
+          Classifier::Decision.new(
+            ticket_type_id: ticket_type_id,
+            result: result,
+            reason: Classifier.reason_for(result)
+          )
+        end
+      end
+
+      def record_sale!(types, lines, coverage, details, total, admit: true)
         age_scope = AgeRestrictions::Resolver.resolve_scope(
           event: @event,
           ticket_types: types.values,
@@ -230,8 +325,10 @@ module Commerce
           offline_cash_at: @occurred_at)
         raise Invalid unless result == :completed
 
-        Admissions::BoxOfficeAdmitter.call(order: order, actor: @seller, request: @request,
-          occurred_at: @occurred_at, offline_pack: @pack)
+        if admit
+          Admissions::BoxOfficeAdmitter.call(order: order, actor: @seller, request: @request,
+            occurred_at: @occurred_at, offline_pack: @pack)
+        end
         order
       end
 

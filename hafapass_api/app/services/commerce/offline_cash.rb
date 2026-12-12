@@ -22,6 +22,31 @@ module Commerce
     MAX_SALE_QUANTITY = 100
     MAX_TENDER_CENTS = 2_147_483_647
 
+    CASH_SALE_UUID_KEY = /\Abox-office-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/i
+
+    # `box-office-<UUID>` keys name one device record whatever the UUID's
+    # spelling, so they are stored and claimed in lowercase on every route
+    # (offline sync, online cash sale, recovery). Any other idempotency key is
+    # an opaque string and stays exact.
+    def self.cash_sale_uuid_key?(key)
+      CASH_SALE_UUID_KEY.match?(key.to_s)
+    end
+
+    def self.normalize_cash_sale_key(key)
+      cash_sale_uuid_key?(key) ? key.to_s.downcase : key
+    end
+
+    # Orders recorded under this key: the exact spellings use the unique
+    # index (any event, as before); for UUID keys a case-insensitive match
+    # scoped to the event also finds rows written before normalization.
+    # Callers treat more than one row as a conflict, never a guess.
+    def self.cash_order_matches(key, raw_key = key, event:)
+      exact = Order.where(cash_sale_key: [key, raw_key].uniq)
+      return exact.order(:id).to_a unless cash_sale_uuid_key?(key)
+
+      exact.or(event.orders.where("LOWER(orders.cash_sale_key) = ?", key.to_s.downcase)).order(:id).to_a
+    end
+
     def self.quantities(items, maximum:)
       raise Invalid unless items.is_a?(Array) && items.length.between?(1, maximum)
 
