@@ -123,11 +123,85 @@ RSpec.describe "Organizer sponsor comp corrections (p1.17c)", type: :request, we
     expect(normal_returns).to eq(0)
   end
 
-  it "includes issued_comp_tickets in the package show for correction UI" do
-    issue_comps!(2)
+  it "includes issued_comp_tickets with correctable eligibility and comp_correction_enabled capability" do
+    orders = issue_comps!(2)
+    first_ticket = Order.find(orders.first["id"]).tickets.where(parent_ticket_id: nil).sole
+    second_ticket = Order.find(orders.second["id"]).tickets.where(parent_ticket_id: nil).sole
+
+    # Admit and then undo admission on the second ticket so it is no longer checked_in
+    # but still has admission history.
+    event.update!(age_restriction: :all_ages, doors_open_at: 2.hours.ago, starts_at: 1.hour.ago, ends_at: 5.hours.from_now)
+    device = Admissions::DeviceRegistrar.call(event: event, user: user, identifier: "g-elig", name: "Gate")
+    manifest = Admissions::ManifestBuilder.call(event: event, actor: user)
+    admit = Admissions::Reconciler.call(device: device, actor: user, actions: [{
+      action_uuid: SecureRandom.uuid, sequence: 1, kind: "admit", source: "online",
+      ticket_id: second_ticket.id, credential_hash: Digest::SHA256.hexdigest(second_ticket.scan_credential),
+      manifest_version: manifest.version, occurred_at: Time.current.iso8601
+    }]).sole.action
+    expect(admit).to be_result_accepted
+    reverse = Admissions::Reconciler.call(device: device, actor: user, actions: [{
+      action_uuid: SecureRandom.uuid, sequence: 2, kind: "reverse", source: "online",
+      ticket_id: second_ticket.id, credential_hash: Digest::SHA256.hexdigest(second_ticket.scan_credential),
+      manifest_version: manifest.version, occurred_at: Time.current.iso8601,
+      reverses_action_uuid: admit.action_uuid
+    }]).sole.action
+    expect(reverse).to be_result_accepted
+    expect(second_ticket.reload).not_to be_checked_in
+
     get "/api/v1/organizer/sponsor_packages/#{package.id}", headers: headers
-    line = response.parsed_body["lines"].sole
-    expect(line["issued_comp_tickets"].size).to eq(2)
-    expect(line["issued_comp_tickets"].first).to include("id", "attendee_name", "order_reference")
+    expect(response).to have_http_status(:ok)
+    body = response.parsed_body
+    expect(body["comp_correction_enabled"]).to be true
+
+    tickets_by_id = body["lines"].sole["issued_comp_tickets"].index_by { |t| t["id"] }
+    expect(tickets_by_id[first_ticket.id]).to include("attendee_name", "order_reference", "correctable" => true)
+    expect(tickets_by_id[second_ticket.id]).to include("correctable" => false)
+
+    # After cutoff, comp_correction_enabled stays true while comp_issuance_enabled becomes false
+    travel_to(3.days.from_now) do
+      get "/api/v1/organizer/sponsor_packages/#{package.id}", headers: headers
+      expect(response.parsed_body["comp_issuance_enabled"]).to be false
+      expect(response.parsed_body["comp_correction_enabled"]).to be true
+    end
+
+    # When linking feature flag is off, comp_correction_enabled becomes false
+    allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(false)
+    get "/api/v1/organizer/sponsor_packages/#{package.id}", headers: headers
+    expect(response.parsed_body["comp_correction_enabled"]).to be false
+
+    # When the event is cancelled, tickets are not correctable
+    allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(true)
+    event.update!(status: :cancelled)
+    get "/api/v1/organizer/sponsor_packages/#{package.id}", headers: headers
+    tickets_by_id = response.parsed_body["lines"].sole["issued_comp_tickets"].index_by { |t| t["id"] }
+    expect(tickets_by_id[first_ticket.id]["correctable"]).to be false
+  end
+
+  it "allows committed correction replay after the hold is unlinked while rejecting fresh corrections" do
+    orders = issue_comps!(4)
+    first_ticket_id = Order.find(orders.first["id"]).tickets.where(parent_ticket_id: nil).sole.id
+    second_ticket_id = Order.find(orders.second["id"]).tickets.where(parent_ticket_id: nil).sole.id
+
+    correct!(first_ticket_id, key: "replay-after-unlink")
+    expect(response).to have_http_status(:created)
+    original_correction_id = response.parsed_body["correction_id"]
+
+    # Close package and unlink the fully-issued hold
+    Sponsors::PackageManager.new(package.reload, actor: user).close!
+    Sponsors::PackageManager.new(package.reload, actor: user).unlink!(hold.reload)
+
+    # Identical replay succeeds after unlink
+    correct!(first_ticket_id, key: "replay-after-unlink")
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["replayed"]).to be true
+    expect(response.parsed_body["correction_id"]).to eq(original_correction_id)
+
+    # Replay with conflicting payload returns 409
+    correct!(first_ticket_id, key: "replay-after-unlink", name: "Tampered")
+    expect(response).to have_http_status(:conflict)
+
+    # Fresh correction on unlinked hold returns 404
+    correct!(second_ticket_id, key: "fresh-after-unlink")
+    expect(response).to have_http_status(:not_found)
   end
 end

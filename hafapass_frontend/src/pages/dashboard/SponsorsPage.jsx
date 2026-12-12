@@ -210,7 +210,9 @@ function CompIssuer({ line, packageData, busy, mutate, onDone, unresolved, onUnr
   </form>
 }
 
-function CompCorrector({ ticketId, packageData, busy, mutate, onDone, unresolved, onUnresolved }) {
+function CompCorrector({
+  ticketId, attendeeName, orderReference, packageData, busy, mutate, onDone, unresolved, onUnresolved, allowNew = true,
+}) {
   const [fields, setFieldsState] = useState(unresolved?.fields ?? { name: '', email: '', phone: '' })
   const [retrying, setRetrying] = useState(Boolean(unresolved))
   const requestKey = useRef(unresolved?.key ?? null)
@@ -220,7 +222,7 @@ function CompCorrector({ ticketId, packageData, busy, mutate, onDone, unresolved
     onUnresolved(null)
   }
   const setFields = next => {
-    if (busy) return
+    if (busy || !allowNew) return
     forgetAttempt()
     setFieldsState(next)
   }
@@ -242,7 +244,7 @@ function CompCorrector({ ticketId, packageData, busy, mutate, onDone, unresolved
         if (keyIsSpent(error)) return forgetAttempt()
         if (requestKey.current === sentKey) {
           setRetrying(true)
-          onUnresolved({ key: sentKey, fields })
+          onUnresolved({ key: sentKey, fields, ticketId, attendeeName, orderReference })
         }
       },
     })
@@ -254,11 +256,11 @@ function CompCorrector({ ticketId, packageData, busy, mutate, onDone, unresolved
       </p>}
       <div className="mt-2 grid gap-3 sm:grid-cols-3">
         <Field label="Replacement name"><input className="input" value={fields.name} maxLength={160} required
-          onChange={event => update('name', event.target.value)} /></Field>
+          readOnly={!allowNew} onChange={event => update('name', event.target.value)} /></Field>
         <Field label="Replacement email"><input className="input" type="email" value={fields.email} maxLength={255} required
-          onChange={event => update('email', event.target.value)} /></Field>
+          readOnly={!allowNew} onChange={event => update('email', event.target.value)} /></Field>
         <Field label="Phone (optional)"><input className="input" type="tel" value={fields.phone} maxLength={40}
-          onChange={event => update('phone', event.target.value)} /></Field>
+          readOnly={!allowNew} onChange={event => update('phone', event.target.value)} /></Field>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <button type="submit" className="btn-primary">Correct comp</button>
@@ -340,16 +342,23 @@ function StockLine({ line, packageData, busy, mutate, unresolvedComps, onUnresol
     {!!line.issued_comp_tickets?.length && <div className="space-y-2 border-t border-neutral-200 pt-3">
       <h4 className="text-sm font-semibold">Issued comp tickets</h4>
       <ul className="space-y-2">
-        {line.issued_comp_tickets.map(ticket => <li key={ticket.id} className="flex flex-wrap items-center justify-between gap-2">
-          <p className="min-w-0 text-sm">{ticket.attendee_name} · {ticket.order_reference}</p>
-          <button type="button" className="btn-secondary text-amber-700" disabled={busy}
-            aria-expanded={editing === `correct-${ticket.id}`}
-            onClick={() => setEditing(editing === `correct-${ticket.id}` ? null : `correct-${ticket.id}`)}>Correct</button>
-          {editing === `correct-${ticket.id}` && <CompCorrector ticketId={ticket.id} packageData={packageData}
-            busy={busy} mutate={mutate} onDone={() => setEditing(null)}
-            unresolved={unresolvedComps[`${packageData.id}:correct-${ticket.id}`]}
-            onUnresolved={attempt => onUnresolvedComps(`${packageData.id}:correct-${ticket.id}`, attempt)} />}
-        </li>)}
+        {line.issued_comp_tickets.map(ticket => {
+          const attemptKey = `${packageData.id}:correct-${ticket.id}`
+          const unresolved = unresolvedComps[attemptKey]
+          const canCorrect = packageData.comp_correction_enabled === true && ticket.correctable === true
+          const showCorrect = canCorrect || Boolean(unresolved)
+          return <li key={ticket.id} className="flex flex-wrap items-center justify-between gap-2">
+            <p className="min-w-0 text-sm">{ticket.attendee_name} · {ticket.order_reference}</p>
+            {showCorrect && <button type="button" className="btn-secondary text-amber-700" disabled={busy}
+              aria-expanded={editing === `correct-${ticket.id}`}
+              onClick={() => setEditing(editing === `correct-${ticket.id}` ? null : `correct-${ticket.id}`)}>Correct</button>}
+            {showCorrect && editing === `correct-${ticket.id}` && <CompCorrector ticketId={ticket.id}
+              attendeeName={ticket.attendee_name} orderReference={ticket.order_reference}
+              packageData={packageData} busy={busy} mutate={mutate} onDone={() => setEditing(null)}
+              unresolved={unresolved} allowNew={canCorrect}
+              onUnresolved={attempt => onUnresolvedComps(attemptKey, attempt)} />}
+          </li>
+        })}
       </ul>
     </div>}
   </section>
@@ -362,6 +371,12 @@ function PackageDetails({ item, dashboard, busy, mutate, unresolvedComps, onUnre
     .find(scope => scope.id === (item.event_id ?? item.event_series_id))
   const openingDisabled = !item.lines.length || (item.state === 'closed' && !item.lines.some(line => line.quantity > line.issued_quantity + line.released_quantity))
     || Date.parse(item.claim_deadline_at) <= Date.now()
+  const activeTicketIds = new Set(
+    item.lines.flatMap(line => (line.issued_comp_tickets ?? []).map(ticket => ticket.id))
+  )
+  const pendingCorrections = Object.entries(unresolvedComps)
+    .filter(([key, attempt]) => key.startsWith(`${item.id}:correct-`) && attempt)
+    .filter(([_key, attempt]) => !activeTicketIds.has(attempt.ticketId))
 
   return <div className="space-y-4">
     <section className="card space-y-4 p-4 sm:p-5">
@@ -401,6 +416,33 @@ function PackageDetails({ item, dashboard, busy, mutate, unresolvedComps, onUnre
         <p className="text-sm text-neutral-600">Create a sponsor hold under the selling event’s ticket types, then link it here.</p>}
       {!item.cutoff && !item.linking_enabled && <p className="text-sm text-neutral-600">New sponsor hold linking is currently unavailable.</p>}
     </section>
+    {pendingCorrections.length > 0 && <section className="card space-y-3 p-4 sm:p-5" aria-label="Pending comp corrections">
+      <h3 className="font-semibold">Pending comp corrections</h3>
+      <p className="text-sm text-neutral-700">
+        These comp corrections may have finished before the response was received. Retry to confirm the result safely using the same request.
+      </p>
+      <ul className="space-y-3">
+        {pendingCorrections.map(([attemptKey, attempt]) => <li key={attemptKey} className="space-y-2">
+          <p className="text-sm font-medium">
+            {attempt.attendeeName
+              ? `${attempt.attendeeName}${attempt.orderReference ? ` · ${attempt.orderReference}` : ''}`
+              : `Ticket #${attempt.ticketId}`}
+          </p>
+          <CompCorrector
+            ticketId={attempt.ticketId}
+            attendeeName={attempt.attendeeName}
+            orderReference={attempt.orderReference}
+            packageData={item}
+            busy={busy}
+            mutate={mutate}
+            onDone={() => {}}
+            unresolved={attempt}
+            allowNew={false}
+            onUnresolved={next => onUnresolvedComps(attemptKey, next)}
+          />
+        </li>)}
+      </ul>
+    </section>}
     {item.lines.map(line => <StockLine key={line.id} line={line} packageData={item} busy={busy} mutate={mutate}
       unresolvedComps={unresolvedComps} onUnresolvedComps={onUnresolvedComps} />)}
   </div>

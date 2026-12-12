@@ -376,15 +376,16 @@ describe('Sponsors workspace', () => {
       ...line, guest_quantity: 0, remaining_quantity: 0, assignments: [],
       issued_quantity: 4, net_issued_quantity: 4, corrected_quantity: 0,
       issued_comp_tickets: [
-        { id: 100, attendee_name: 'Ana Cruz', order_reference: 'ORD-001' },
-        { id: 101, attendee_name: 'Ben Reyes', order_reference: 'ORD-002' },
+        { id: 100, attendee_name: 'Ana Cruz', order_reference: 'ORD-001', correctable: true },
+        { id: 101, attendee_name: 'Ben Reyes', order_reference: 'ORD-002', correctable: true },
       ],
     }
 
-    function openWithComps() {
+    function openWithComps(overrides = {}) {
       detail = {
         ...detail, state: 'open', accepts_assignments: true, eligible_holds: [],
-        comp_issuance_enabled: true, lines: [compLine],
+        comp_issuance_enabled: true, comp_correction_enabled: true, lines: [compLine],
+        ...overrides,
       }
     }
 
@@ -482,6 +483,108 @@ describe('Sponsors workspace', () => {
       expect(screen.getByLabelText('Replacement email')).toBeDisabled()
 
       resolveRequest(correctionSuccess)
+    })
+
+    it('hides Correct for ineligible tickets while showing it for eligible tickets', async () => {
+      openWithComps({
+        lines: [{
+          ...compLine,
+          issued_comp_tickets: [
+            { id: 100, attendee_name: 'Ana Cruz', order_reference: 'ORD-001', correctable: true },
+            { id: 101, attendee_name: 'Ben Reyes', order_reference: 'ORD-002', correctable: false },
+          ],
+        }],
+      })
+      mount()
+      expect(await screen.findByText('Ana Cruz · ORD-001')).toBeVisible()
+      expect(screen.getByText('Ben Reyes · ORD-002')).toBeVisible()
+      expect(screen.getAllByRole('button', { name: 'Correct' })).toHaveLength(1)
+    })
+
+    it('gates new corrections on comp_correction_enabled independently of cutoff / comp_issuance_enabled', async () => {
+      // After cutoff: comp_issuance_enabled is false, linking_enabled is false, but comp_correction_enabled is true
+      openWithComps({ state: 'closed', cutoff: true, linking_enabled: false, comp_issuance_enabled: false, comp_correction_enabled: true })
+      mount()
+      expect(await screen.findByText('Ana Cruz · ORD-001')).toBeVisible()
+      expect(screen.getAllByRole('button', { name: 'Correct' })).toHaveLength(2)
+
+      // When comp_correction_enabled is false: new-correction controls are hidden
+      cleanup()
+      openWithComps({ comp_correction_enabled: false })
+      mount()
+      expect(await screen.findByText('Ana Cruz · ORD-001')).toBeVisible()
+      expect(screen.queryByRole('button', { name: 'Correct' })).not.toBeInTheDocument()
+    })
+
+    it('keeps an unresolved correction reachable after package refresh removes the cancelled ticket', async () => {
+      const user = userEvent.setup()
+      openWithComps()
+      const secondPkg = {
+        ...detail, id: 9, name: 'Other package', lines: [],
+      }
+      apiClient.get.mockImplementation(async url => {
+        if (url === path) return { data: detail }
+        if (url === '/organizer/sponsor_packages/9') return { data: secondPkg }
+        return {
+          data: {
+            ...directory,
+            packages: [...directory.packages, { id: 9, sponsor_id: 3, name: 'Other package' }],
+          },
+        }
+      })
+      // First call commits on server (removing ticket 100 from refreshed list) but loses its response
+      apiClient.request
+        .mockImplementationOnce(async () => {
+          detail = {
+            ...detail,
+            lines: [{
+              ...compLine,
+              corrected_quantity: 1,
+              issued_comp_tickets: [
+                { id: 101, attendee_name: 'Ben Reyes', order_reference: 'ORD-002', correctable: true },
+                { id: 102, attendee_name: 'New Guest', order_reference: 'ORD-003', correctable: true },
+              ],
+            }],
+          }
+          throw new Error('Network Error')
+        })
+        .mockResolvedValueOnce({
+          data: {
+            replayed: true, correction_id: 1, old_ticket_id: 100,
+            replacement_order: { id: 10, recipient_name: 'New Guest', ticket_count: 1, face_value_cents: 4000 },
+          },
+        })
+
+      mount()
+      await user.click((await screen.findAllByRole('button', { name: 'Correct' }))[0])
+      await user.type(screen.getByLabelText('Replacement name'), 'New Guest')
+      await user.type(screen.getByLabelText('Replacement email'), 'new@example.test')
+      await user.click(screen.getByRole('button', { name: 'Correct comp' }))
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(1))
+      const firstKey = apiClient.request.mock.calls[0][0].headers['Idempotency-Key']
+
+      // Switch to another package and back to trigger a full refresh where ticket 100 is gone
+      await user.selectOptions(screen.getByLabelText('Sponsor package'), '9')
+      expect(await screen.findByRole('heading', { name: 'Other package' })).toBeVisible()
+      await user.selectOptions(screen.getByLabelText('Sponsor package'), '5')
+
+      // Ticket 100 is no longer in Issued comp tickets, but its unresolved correction is still reachable
+      const pendingRegion = await screen.findByRole('region', { name: 'Pending comp corrections' })
+      expect(within(pendingRegion).getByText('Ana Cruz · ORD-001')).toBeVisible()
+      expect(within(pendingRegion).getByLabelText('Replacement name')).toHaveValue('New Guest')
+      expect(within(pendingRegion).getByLabelText('Replacement email')).toHaveValue('new@example.test')
+
+      await user.click(within(pendingRegion).getByRole('button', { name: 'Correct comp' }))
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(2))
+
+      const [retryConfig] = apiClient.request.mock.calls[1]
+      expect(retryConfig).toMatchObject({
+        url: `${path}/comps/100/correct`,
+        method: 'post',
+        data: { name: 'New Guest', email: 'new@example.test', phone: '' },
+      })
+      expect(retryConfig.headers['Idempotency-Key']).toBe(firstKey)
+      await waitFor(() => expect(screen.queryByRole('region', { name: 'Pending comp corrections' })).not.toBeInTheDocument())
     })
   })
 })

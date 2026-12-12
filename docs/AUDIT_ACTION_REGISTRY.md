@@ -262,6 +262,7 @@ entries are described above and defined in the registry's audience variants.
 | `live_pilot_run.paused` | yes | platform | A | yes | yes | — | — | Paused a live pilot run. |
 | `live_pilot_run.resumed` | yes | platform | A | yes | yes | — | — | Resumed a live pilot run. |
 | `live_pilot_run.started` | yes | platform | A | yes | yes | — | — | Started a live pilot run. |
+| `inventory_allocation.corrected` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity`, `corrected_quantity`, `sponsor_package_id` | `event_title` | Corrected a sponsor comp in an inventory hold. |
 | `inventory_allocation.created` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity`, `sponsor_package_id` | `event_title` | Created an inventory hold. |
 | `inventory_allocation.deleted` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity`, `sponsor_package_id` | `event_title` | Deleted an inventory hold. |
 | `inventory_allocation.issued` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity`, `sponsor_package_id` | `event_title` | Issued tickets from an inventory hold. |

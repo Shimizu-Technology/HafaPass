@@ -171,4 +171,30 @@ RSpec.describe EventNightSummary, type: :request do
     audit = AuditLog.find_by!(action: "event.night_summary_exported", event_id: event.id)
     expect(audit.metadata).to include("scope" => "full", "row_count" => rows.size - 1)
   end
+
+  it "counts a corrected sponsor comp once in sold_count while keeping both orders in history" do
+    allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(true)
+    comp_type = create(:ticket_type, event: event, name: "Sponsor VIP", price_cents: 5000, quantity_available: 10)
+    hold = comp_type.inventory_allocations.build
+    InventoryAllocationManager.new(hold).save!(name: "VIP block", purpose: "sponsor", quantity: 2)
+    sponsor = organization.sponsors.create!(name: "Summary Sponsor")
+    package = organization.sponsor_packages.create!(name: "VIP Pkg", sponsor: sponsor, event: event,
+      claim_deadline_at: 2.days.from_now.change(usec: 0))
+    Sponsors::PackageManager.new(package, actor: owner).link!(hold)
+    Sponsors::PackageManager.new(package.reload, actor: owner).open!
+
+    issued = Sponsors::CompIssuer.call(package: package.reload, actor: owner, idempotency_key: "summary-issue",
+      recipients: [{ name: "Original Guest", email: "orig@example.test", lines: [{ allocation_id: hold.id, quantity: 1 }] }])
+    root = issued.orders.sole.tickets.where(parent_ticket_id: nil).sole
+
+    Sponsors::CorrectComp.call(package: package.reload, ticket: root, actor: owner,
+      idempotency_key: "summary-correct", recipient: { name: "Replacement Guest", email: "repl@example.test" })
+
+    summary = described_class.call(event: event, amounts: true, counts: true)
+    vip_row = summary[:ticket_types].find { |row| row[:name] == "Sponsor VIP" }
+    expect(vip_row).to include(sold_count: 1, active_count: 1)
+    # Ordinary refunded/cancelled Child tickets are unaffected.
+    child_row = summary[:ticket_types].find { |row| row[:name] == "Child" }
+    expect(child_row).to include(sold_count: 2, active_count: 0)
+  end
 end

@@ -773,6 +773,11 @@ module Commerce
           if item.ticket_type.pass?
             # Loaded once per line, shared by every pass on it.
             nights = item.ticket_type.ticket_type_included_events.includes(:included_event).map(&:included_event)
+            issuance_nights = if !order.correction_pass_child_event_ids.nil?
+              order.correction_pass_child_event_ids.empty? ? [] : Event.where(id: order.correction_pass_child_event_ids).order(:id).to_a
+            else
+              nights
+            end
             pass_basis, pass_missed = if order.correction_pass_basis.present?
               [order.correction_pass_basis, []]
             else
@@ -780,7 +785,7 @@ module Commerce
             end
             # One query per line: with no published waiver on the pass event or
             # any night, no admission can need a signing link.
-            pass_waivers_possible = EventWaiver.published.where(event_id: [order.event_id, *nights.map(&:id)]).exists?
+            pass_waivers_possible = EventWaiver.published.where(event_id: [order.event_id, *issuance_nights.map(&:id)]).exists?
           end
           (item.quantity - existing.length).times do
             # Assigned at insert, so issue_qr_code! below needs no second write.
@@ -802,7 +807,7 @@ module Commerce
             record_ticket_responses!(order, item, ticket, attendees[index * admissions])
             if ticket.pass_parent?
               pass_attendees = attendees.slice(index * admissions, admissions) || []
-              Passes::Issuance.call(order: order, parent_ticket: ticket, included_events: nights,
+              Passes::Issuance.call(order: order, parent_ticket: ticket, included_events: issuance_nights,
                 attendees: pass_attendees)
               1.upto(admissions) do |admission_number|
                 record_ticket_waivers!(

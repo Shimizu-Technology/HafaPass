@@ -199,21 +199,21 @@ RSpec.describe "Sponsor comp correction locking (p1.17c)" do
     results = 2.times.map { outcomes.pop }.to_h
 
     expect(results.values.grep(ActiveRecord::Deadlocked)).to be_empty, results.inspect
+    expect(results.values.grep(ActiveRecord::LockWaitTimeout)).to be_empty, results.inspect
+
+    admitted_result = results[:admitted]
+    expect(admitted_result).not_to be_a(Exception), "Unexpected admission error: #{admitted_result.inspect}"
+    expect(admitted_result).to be_an(Array)
+    action = admitted_result.sole.action
 
     corrected = !results[:corrected].is_a?(Exception)
-    admitted_result = results[:admitted]
-    admitted = !admitted_result.is_a?(Exception)
-
     if corrected
       expect(SponsorCompCorrection.count).to eq(1)
       root.reload
       expect(root).to be_cancelled
-      if admitted
-        action = admitted_result.respond_to?(:sole) ? admitted_result.sole.action : nil
-        expect(action&.result_accepted?).to be(false) if action
-      end
+      expect(action.result_accepted?).to be(false)
     else
-      expect(admitted).to be(true), "Neither correction nor admit succeeded: #{results.inspect}"
+      expect(action.result_accepted?).to be(true), "Neither correction nor admit succeeded: #{results.inspect}"
       expect(results[:corrected]).to be_a(Sponsors::PackageManager::Invalid)
       expect(results[:corrected].message).to match(/admitted/)
     end

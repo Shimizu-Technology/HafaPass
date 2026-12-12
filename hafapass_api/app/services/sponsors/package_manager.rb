@@ -212,9 +212,17 @@ module Sponsors
           raise Invalid, "Select an active sponsor comp ticket from this hold." unless allocation
 
           pass_night_ids = Array(ticket.pass_night_event_ids)
+          child_night_ids = ticket.child_tickets.distinct.pluck(:event_id)
           type_night_ids = TicketTypeIncludedEvent.where(ticket_type_id: allocation.ticket_type_id).pluck(:included_event_id)
-          all_event_ids = ([order.event_id] + pass_night_ids + type_night_ids).uniq.sort
+          all_event_ids = ([order.event_id] + pass_night_ids + child_night_ids + type_night_ids).uniq.sort
           events = Event.where(id: all_event_ids).order(:id).lock("FOR NO KEY UPDATE").to_a
+          locked_event_ids = events.map(&:id)
+          current_pass_night_ids = Array(Ticket.where(id: ticket.id).pick(:pass_night_event_ids))
+          current_child_night_ids = ticket.child_tickets.distinct.pluck(:event_id)
+          current_type_night_ids = TicketTypeIncludedEvent.where(ticket_type_id: allocation.ticket_type_id).pluck(:included_event_id)
+          if ((current_pass_night_ids + current_child_night_ids + current_type_night_ids) - locked_event_ids).any?
+            raise Passes::Locking::LockSetChanged, "Pass night set changed while acquiring event locks"
+          end
 
           order.lock!
 

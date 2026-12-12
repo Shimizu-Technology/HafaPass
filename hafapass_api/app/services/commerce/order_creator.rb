@@ -213,7 +213,7 @@ module Commerce
         end
         validate_launch_scope!
         at = Time.current.utc
-        unless @sponsor_comp_context&.correction? || sales_open_under_lock?(at)
+        unless (@sponsor_comp_context&.correction? && !event.cancelled?) || sales_open_under_lock?(at)
           if event.sales_blocker(at: at) == :pass_nights_cancelled
             raise CheckoutError, "All included nights for this pass have been cancelled"
           end
@@ -227,8 +227,11 @@ module Commerce
         selections, at = locked_selections!(offer: offer)
         age_evidence = resolve_age_acknowledgement!(selections, at: at)
         if selections.any?
+          requested_quantity = selections.sum { |selection| selection[:quantity] }
           LivePilot.enforce_inventory_cap!(
-            event: event, requested_quantity: selections.sum { |selection| selection[:quantity] }
+            event: event,
+            requested_quantity: requested_quantity,
+            same_slot_credit: @sponsor_comp_context&.correction? ? requested_quantity : 0
           )
         end
         validate_seating_selection!(selections) if selections.any? || seat_hold_token.present?
@@ -318,6 +321,7 @@ module Commerce
         if @sponsor_comp_context&.correction?
           order.skip_allocation_stock_increment = true
           order.correction_pass_basis = @sponsor_comp_context.correction_pass_basis
+          order.correction_pass_child_event_ids = @sponsor_comp_context.correction_pass_child_event_ids
         end
 
         if event.live_money_proof_candidate?

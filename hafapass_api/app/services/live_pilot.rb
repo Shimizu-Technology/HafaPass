@@ -95,7 +95,7 @@ class LivePilot
     }
   end
 
-  def self.enforce_inventory_cap!(event:, requested_quantity:)
+  def self.enforce_inventory_cap!(event:, requested_quantity:, same_slot_credit: 0)
     return unless Rails.env.production?
     return if event.live_money_proof_candidate?
 
@@ -105,14 +105,20 @@ class LivePilot
     return unless run
 
     committed = committed_ticket_quantity(event)
-    if committed + requested_quantity > run.inventory_cap
+    effective_requested = [requested_quantity - same_slot_credit.to_i, 0].max
+    if committed + effective_requested > run.inventory_cap
       raise InventoryLimitError, "The bounded live-pilot inventory cap has been reached"
     end
   end
 
   def self.committed_ticket_quantity(event)
-    event.orders.where.not(status: [:cancelled, :expired]).joins(:order_items)
+    total = event.orders.where.not(status: [:cancelled, :expired]).joins(:order_items)
       .where(order_items: { item_kind: OrderItem.item_kinds[:ticket] }).sum("order_items.quantity")
+    corrected = SponsorCompCorrection.joins(old_ticket: :order)
+      .where(orders: { event_id: event.id })
+      .where.not(orders: { status: [:cancelled, :expired] })
+      .count
+    [total - corrected, 0].max
   end
 
   def self.paid_event?(event)

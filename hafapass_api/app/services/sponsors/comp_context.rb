@@ -7,14 +7,18 @@ module Sponsors
   # context is bound to that transaction, so it cannot be replayed later or
   # passed in from a request.
   class CompContext
-    attr_reader :package, :events_by_id, :ticket_types_by_id, :order_key_digest, :request_digest, :correction_pass_basis
+    attr_reader :package, :events_by_id, :ticket_types_by_id, :order_key_digest, :request_digest,
+      :correction_pass_basis, :correction_pass_child_event_ids
 
-    def self.build(correction: false, correction_pass_basis: nil, **)
-      new(transaction: ApplicationRecord.connection.current_transaction, correction: correction, correction_pass_basis: correction_pass_basis, **)
+    def self.build(correction: false, correction_pass_basis: nil, correction_pass_child_event_ids: nil, **)
+      new(transaction: ApplicationRecord.connection.current_transaction, correction: correction,
+        correction_pass_basis: correction_pass_basis,
+        correction_pass_child_event_ids: correction_pass_child_event_ids, **)
     end
 
     def initialize(transaction:, package:, events_by_id:, ticket_types_by_id:, allocations_by_type_id:, tiers_by_type_id:,
-      order_key_digest:, request_digest:, correction: false, correction_pass_basis: nil)
+      order_key_digest:, request_digest:, correction: false, correction_pass_basis: nil,
+      correction_pass_child_event_ids: nil)
       @transaction = transaction
       @package = package
       @events_by_id = events_by_id.dup.freeze
@@ -25,6 +29,7 @@ module Sponsors
       @request_digest = request_digest
       @correction = correction
       @correction_pass_basis = correction_pass_basis&.freeze
+      @correction_pass_child_event_ids = correction_pass_child_event_ids&.freeze
       freeze
     end
     private_class_method :new

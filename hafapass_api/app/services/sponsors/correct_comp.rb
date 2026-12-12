@@ -70,7 +70,9 @@ module Sponsors
           verify_replay_permissions!(org, event)
         end
       end
-      correction = SponsorCompCorrection.find_by!(request_key_digest: key_digest)
+      correction = SponsorCompCorrection.find_by!(
+        sponsor_package_id: @package.id, old_ticket_id: @ticket.id, request_key_digest: key_digest
+      )
       Result.new(
         replacement_order: Order.find(claim.attempt.order_id),
         correction: correction, replayed: true
@@ -90,6 +92,8 @@ module Sponsors
         event = events.fetch(ticket_type.event_id)
         at = Time.current
 
+        raise PackageManager::Invalid, "Cannot correct a comp for a cancelled event." if event.cancelled?
+
         all_members = [root, *children]
 
         verify_no_admission!(all_members)
@@ -97,6 +101,9 @@ module Sponsors
 
         old_face_value = root.face_value_cents
         original_pass_basis = root.pass_night_event_ids
+        original_active_child_event_ids = if root.pass_parent?
+          children.reject(&:cancelled?).map(&:event_id).uniq.sort
+        end
 
         cancel_original!(root, children, at)
 
@@ -107,7 +114,8 @@ module Sponsors
           allocations_by_type_id: { ticket_type.id => hold },
           tiers_by_type_id: tiers_by_type_id,
           order_key_digest: order_key, request_digest: request_digest,
-          correction_pass_basis: original_pass_basis
+          correction_pass_basis: original_pass_basis,
+          correction_pass_child_event_ids: original_active_child_event_ids
         )
 
         replacement_order = Commerce::OrderCreator.call(
@@ -121,6 +129,12 @@ module Sponsors
         hold.increment!(:corrected_quantity)
 
         replacement_root = replacement_order.tickets.where(parent_ticket_id: nil).sole
+        replacement_children = replacement_root.child_tickets.to_a
+        manifest_event_ids = (
+          [root.event_id, *children.map(&:event_id), replacement_root.event_id, *replacement_children.map(&:event_id)]
+        ).uniq.sort
+        Event.where(id: manifest_event_ids).order(:id)
+          .update_all("admission_manifest_generation = admission_manifest_generation + 1")
         correction = SponsorCompCorrection.create!(
           sponsor_package: @package, inventory_allocation: hold,
           old_ticket: root, replacement_ticket: replacement_root,
@@ -165,20 +179,28 @@ module Sponsors
 
     def cancel_original!(root, children, at)
       children.each do |child|
-        child.update!(status: :cancelled, cancelled_at: at, cancellation_reason: "comp_corrected",
-          scan_credential_version: child.scan_credential_version + 1)
+        attrs = {
+          scan_credential_version: child.scan_credential_version + 1,
+          display_credential_version: child.display_credential_version + 1
+        }
+        unless child.cancelled?
+          attrs.merge!(status: :cancelled, cancelled_at: at, cancellation_reason: "comp_corrected")
+        end
+        child.update!(attrs)
       end
-      root.update!(status: :cancelled, cancelled_at: at, cancellation_reason: "comp_corrected",
-        scan_credential_version: root.scan_credential_version + 1)
+      root.update!(
+        status: :cancelled,
+        cancelled_at: at,
+        cancellation_reason: "comp_corrected",
+        scan_credential_version: root.scan_credential_version + 1,
+        display_credential_version: root.display_credential_version + 1
+      )
 
       order = root.order
       if order.user_id.nil? && order.guest_access_expires_at.present? &&
           !order.tickets.where.not(status: :cancelled).exists?
         GuestOrderAccess.revoke!(order)
       end
-
-      event_ids = [root.event_id, *children.map(&:event_id)].uniq
-      Event.where(id: event_ids).update_all("admission_manifest_generation = admission_manifest_generation + 1")
 
       root.waiver_signing_links.where(used_at: nil, revoked_at: nil).update_all(revoked_at: at, updated_at: at)
       children.each do |child|
