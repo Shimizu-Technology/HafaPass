@@ -68,18 +68,29 @@ export function archiveOfflinePack(row, status) {
   row.acknowledged = {}
   row.resolved = []
   row.synced = {}
+  // A stop seal only applies to the pack it was captured on; never let it
+  // outlive the pack and silently block a fresh one.
+  row.handoffPending = null
 }
 
 export async function hasSavedOfflineCash(owner, organizationId, eventId) {
   if (!owner || typeof indexedDB === 'undefined') return false
-  const { pack, deviceId, queue, attention, closing } = await offlineCashJournal(offlineCashScope(owner, organizationId, eventId))
-  return Boolean(pack && String(pack.event_id) === String(eventId) && pack.device_id === deviceId &&
-    typeof pack.token === 'string' && pack.token && Array.isArray(pack.items) &&
-    (queue.length || attention.length || closing || (!pack.voided && !pack.terminal && Date.now() + pack.clockOffset < Date.parse(pack.expires_at))))
+  const { pack, deviceId, queue, attention, closing, handoffPending } = await offlineCashJournal(offlineCashScope(owner, organizationId, eventId))
+  if (!pack || String(pack.event_id) !== String(eventId) || pack.device_id !== deviceId ||
+    typeof pack.token !== 'string' || !pack.token || !Array.isArray(pack.items)) return false
+
+  // A voided-but-unconfirmed pack still needs the cashier's handoff confirmation.
+  const expiresAt = Date.parse(pack.expires_at)
+  const active = (!pack.voided && !pack.terminal && Date.now() + (pack.clockOffset ?? 0) < expiresAt) ||
+    Boolean(pack.voided && !pack.handoff_confirmed_at && Date.now() + (pack.clockOffset ?? 0) < expiresAt) ||
+    Boolean(handoffPending && handoffPending.packId === pack.id)
+  return Boolean(queue.length || attention.length || closing || active)
 }
 
 export function packSaleTime(pack) {
-  const now = Date.now() + pack.clockOffset
+  const now = Date.now() + (pack.clockOffset ?? 0)
+  // A handoff seal (local pending or server-confirmed) also stops sales.
+  if (pack.handoff_confirmed_at) return null
   return !pack.voided && !pack.terminal && now >= Date.parse(pack.opens_at) && now < Date.parse(pack.expires_at) ? now : null
 }
 

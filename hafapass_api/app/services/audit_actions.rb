@@ -890,6 +890,23 @@ class AuditActions
         "promoter.deleted" => "Deleted a promoter."
       }
 
+    # p1.14. Finance-authorized commission reversal credit (scoped `:manage_finance`).
+    define registry, area: "refunds", audience: %w[org_owner org_finance],
+      tenant: true, event_required: true,
+      snapshots: %w[authorized_credit_cents credit_cents], metadata: %w[order_id promoter_id dispute_id request_key], actions: {
+        "commission_credit.approved" => "Approved a finance credit against an over-reversed commission balance."
+      }
+
+    # p1.15. Partner stats link lifecycle (scoped `:view_finance`).
+    define registry, area: "promotions", audience: %w[org_owner org_finance],
+      tenant: true, event_required: true,
+      snapshots: %w[promoter_id expires_at old_link_id], metadata: %w[promoter_id old_link_id], actions: {
+        "partner_stats_link.created" => "Created a shareable partner stats link.",
+        "partner_stats_link.revealed" => "Revealed a partner stats link credential.",
+        "partner_stats_link.rotated" => "Rotated a partner stats link credential.",
+        "partner_stats_link.revoked" => "Revoked a partner stats link."
+      }
+
     define registry, area: "marketing_partners", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
       snapshots: %w[event_id distribution_partner_id active expires_at], metadata: %w[source_event_id event_state_change_id ticket_count], actions: {
@@ -955,18 +972,20 @@ class AuditActions
     define registry, area: "door", audience: %w[org_owner org_manager org_finance],
       tenant: true, event_required: true,
       snapshots: %w[order_id amount_cents currency ticket_count],
-      metadata: %w[ticket_count sales_location over_allotment_quantity capacity_extended_quantity after_void after_cancellation],
+      metadata: %w[ticket_count sales_location over_allotment_quantity capacity_extended_quantity after_void after_cancellation entry_count],
       variants: { org_manager: { snapshots: %w[ticket_count],
-        metadata: %w[event_title ticket_count sales_location over_allotment_quantity capacity_extended_quantity after_void after_cancellation], templates: {
+        metadata: %w[event_title ticket_count sales_location over_allotment_quantity capacity_extended_quantity after_void after_cancellation entry_count], templates: {
           "box_office.offline_pack_issued" => "%{actor} prepared a device for offline cash sales at %{event}.",
           "box_office.offline_pack_voided" => "%{actor} voided an offline cash pack at %{event}.",
           "box_office.offline_pack_closed" => "%{actor} ended an offline cash shift at %{event}.",
-          "box_office.offline_cash_synced" => "%{actor} synced an offline cash sale at %{event}."
+          "box_office.offline_cash_synced" => "%{actor} synced an offline cash sale at %{event}.",
+          "box_office.offline_pack_handoff_confirmed" => "%{actor} confirmed an offline cash pack stop at %{event}."
         } } }, actions: {
         "box_office.offline_pack_issued" => "Prepared a device for offline cash sales.",
         "box_office.offline_pack_voided" => "Voided a device’s offline cash pack.",
         "box_office.offline_pack_closed" => "Closed a device’s offline cash pack.",
-        "box_office.offline_cash_synced" => "Synced an offline cash sale."
+        "box_office.offline_cash_synced" => "Synced an offline cash sale.",
+        "box_office.offline_pack_handoff_confirmed" => "Confirmed a device stopped taking cash."
       }
 
     define registry, area: "exports", audience: %w[org_owner org_manager org_finance],

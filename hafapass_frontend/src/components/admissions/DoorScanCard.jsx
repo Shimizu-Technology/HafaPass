@@ -85,6 +85,11 @@ export default function DoorScanCard({ ticket, verifying = false, preview = fals
           ))}
         </dl>
       )}
+      {ticket?.sponsor_comp_label && (
+        <p className={`w-full rounded-xl px-4 py-2 text-center text-base font-semibold ${pillSurface}`}>
+          {ticket.sponsor_comp_label}
+        </p>
+      )}
       {ticket?.buyer_name && <p className="text-base">Bought by {ticket.buyer_name}</p>}
       {denialTime && <p className="text-base font-semibold">Previous ID denial at {denialTime}{denial.staff ? ` · ${denial.staff}` : ''}</p>}
       {ticket?.door_instructions && <p className="whitespace-pre-line text-base font-semibold sm:text-lg">{ticket.door_instructions}</p>}

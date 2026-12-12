@@ -13,6 +13,7 @@ class Promoter < ApplicationRecord
   has_many :referral_attributions, dependent: :restrict_with_error
   has_many :promoter_commission_entries, dependent: :restrict_with_error
   has_many :marketplace_funnel_events, dependent: :nullify
+  has_many :partner_stats_links, dependent: :restrict_with_error
 
   validates :name, :code, presence: true
   validates :code, uniqueness: { scope: :event_id }, format: { with: /\A[A-Z0-9_-]+\z/ }

@@ -28,6 +28,12 @@ services:
     sync: false
   - key: WAIVER_LINK_SECRET
     sync: false
+  # Required for partner stats link HMAC signing (p1.15). Generate with:
+  #   openssl rand -base64 32
+  # Keep the previous key set alongside any new key so active links remain
+  # revealable. Missing in production raises MissingSecretError → 503.
+  - key: PARTNER_STATS_LINK_SECRET
+    sync: false
   # Optional until ROSTER_IMPORT_INTAKE_ENABLED=true; not required at boot while off.
   - key: ROSTER_ALIAS_HMAC_SECRET
     sync: false

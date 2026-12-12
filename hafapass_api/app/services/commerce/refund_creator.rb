@@ -1089,29 +1089,30 @@ module Commerce
     end
 
     def record_promoter_commission_reversal!(refund)
-      attribution = refund.order.referral_attribution
-      return unless attribution
+      # p1.14 shared evaluator. Rereads every dependency inside this
+      # transaction, writes the sale-effect journal row keyed by the refund,
+      # and writes one `commission:refund:<id>` ledger row with the exact
+      # cumulative target. Duplicate, out-of-order and zero-delta receipts
+      # produce no new ledger row. A target below net booked flags the excess
+      # on the finance-held exception without touching the ledger. A newly
+      # evaluated refund that drops live excess to zero closes any open
+      # `commission_over_reversed` exception so it stops gating event
+      # closeout and payouts.
+      return unless refund.order.referral_attribution
 
-      entries = refund.order.promoter_commission_entries
-      earned = entries.earned.sum(:amount_cents)
-      already_reversed = entries.refund_reversal.sum(:amount_cents).abs
-      cumulative_refunded_proceeds = RefundItem.joins(:refund, :order_item)
-        .where(refunds: { order_id: refund.order_id, status: Refund.statuses[:succeeded] })
-        .where.not(order_items: { item_kind: OrderItem.item_kinds[:donation] })
-        .sum(RefundItem.arel_table[:organizer_proceeds_cents])
-      desired_reversal = [attribution.promoter.commission_for(cumulative_refunded_proceeds), earned].min
-      amount = desired_reversal - already_reversed
-      return unless amount.positive?
+      result = CommissionReversal.call(order: refund.order, source: refund)
+      # A replayed refund (sale-effect journal row already exists) returns
+      # `applied? == true` because `effect` carries the existing journal
+      # row, but it did NOT evaluate state in this call. Never retroactively
+      # mutate the finance exception on a replay.
+      return result if result.replayed?
 
-      refund.promoter_commission_entries.create!(
-        promoter: attribution.promoter,
-        order: refund.order,
-        kind: :refund_reversal,
-        amount_cents: -amount,
-        currency: refund.currency,
-        idempotency_key: "commission:refund:#{refund.id}",
-        occurred_at: Time.current
-      )
+      if result.applied? && result.excess?
+        Commerce::CommissionReversalException.record_excess!(refund.order, result, source: refund)
+      elsif result.applied?
+        Commerce::CommissionReversalException.resolve_if_excess_cleared!(refund.order, source: refund)
+      end
+      result
     end
   end
 end

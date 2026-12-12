@@ -195,12 +195,16 @@ RSpec.describe "Organizer partner sales report", type: :request do
         "open" => { "count" => 1, "amount_cents" => 2000 }, "won" => { "count" => 1, "amount_cents" => 3000 },
         "lost" => { "count" => 1, "amount_cents" => 1500 }, "late_win" => { "count" => 0, "amount_cents" => 0 }
       },
-      "commission" => { "earned_cents" => 1050, "reversed_cents" => 150, "booked_cents" => 900, "paid_out_cents" => 0 }
+      "commission" => { "earned_cents" => 1050, "refund_reversed_cents" => 150, "dispute_reversed_cents" => 0,
+        "credited_cents" => 0, "net_reversed_cents" => 150, "booked_cents" => 900, "paid_out_cents" => 0,
+        "open_review_cents" => 0 }
     )
     expect(rows["BETA"]).to include(
       "visits" => 1, "sales" => 1, "gross_charged_cents" => 2625, "refunds" => 0, "net_charged_cents" => 2625,
       "units_sold" => 1, "net_units" => 1, "admission_credentials" => 1, "admitted" => 0,
-      "commission" => { "earned_cents" => 0, "reversed_cents" => 0, "booked_cents" => 0, "paid_out_cents" => 0 }
+      "commission" => { "earned_cents" => 0, "refund_reversed_cents" => 0, "dispute_reversed_cents" => 0,
+        "credited_cents" => 0, "net_reversed_cents" => 0, "booked_cents" => 0, "paid_out_cents" => 0,
+        "open_review_cents" => 0 }
     )
     expect(rows["BETA"]["disputes"]["late_win"]).to eq("count" => 1, "amount_cents" => 2625)
     expect(rows["IDLE"]).to include("visits" => 0, "sales" => 0, "gross_charged_cents" => 0, "active" => false)
@@ -336,10 +340,11 @@ RSpec.describe "Organizer partner sales report", type: :request do
     commission(fixture[:multi], alpha, :payout, -200)
 
     body = report_json
-    expect(body["partners"].first["commission"]).to eq("earned_cents" => 1050, "reversed_cents" => 150, "booked_cents" => 900,
-      "paid_out_cents" => 200)
+    expect(body["partners"].first["commission"]).to eq("earned_cents" => 1050,
+      "refund_reversed_cents" => 150, "dispute_reversed_cents" => 0, "credited_cents" => 0,
+      "net_reversed_cents" => 150, "booked_cents" => 900, "paid_out_cents" => 200, "open_review_cents" => 0)
     total = report_csv.find { |row| row["Row"] == "Partner total" && row["Code"] == "ALPHA" }
-    expect(total.to_h.values_at("Booked commission (earned less reversed)", "Commission paid out (separate)")).to eq(%w[9.00 2.00])
+    expect(total.to_h.values_at("Booked commission (earned less net reversed)", "Commission paid out (separate)")).to eq(%w[9.00 2.00])
     get "/api/v1/organizer/events/#{event.id}/promoters", headers: headers_for(owner)
     expect(response.parsed_body["promoters"].find { |item| item["code"] == "ALPHA" }).to include("net_commission_cents" => 900)
   end
@@ -358,10 +363,11 @@ RSpec.describe "Organizer partner sales report", type: :request do
     # Both requests stamp calculated_at; freeze time so they share one second.
     body, csv = freeze_time { [report_json, report_csv] }
     expect(response.headers["Content-Disposition"]).to include("#{event.slug}-partner-sales.csv")
-    expect(csv.headers).to include("Date (Pacific/Guam)", "Late win disputes", "Booked commission (earned less reversed)",
+    expect(csv.headers).to include("Date (Pacific/Guam)", "Late win disputes",
+      "Booked commission (earned less net reversed)",
       "Commission paid out (separate)", "Calculated at (Pacific/Guam)")
     expect(body["calculated_at"]).to end_with("+10:00")
-    expect(body["commission_base"]).to include("less refund reversals", "Payouts are shown separately")
+    expect(body["commission_base"]).to include("refund and dispute reversals", "Payouts are shown separately")
     expect(csv.map { |row| row["Calculated at (Pacific/Guam)"] }.uniq).to eq([body["calculated_at"]])
 
     totals = csv.select { |row| row["Row"] == "Partner total" }
@@ -377,9 +383,13 @@ RSpec.describe "Organizer partner sales report", type: :request do
         expect([row["#{label} disputes"], cents(row["#{label} dispute amount"])])
           .to eq([json["disputes"][bucket]["count"].to_s, json["disputes"][bucket]["amount_cents"]])
       end
-      expect([row["Commission earned"], row["Commission reversed"], row["Booked commission (earned less reversed)"],
-        row["Commission paid out (separate)"]]
-        .map { |value| cents(value) }).to eq(json["commission"].values_at("earned_cents", "reversed_cents", "booked_cents", "paid_out_cents"))
+      expect([row["Commission earned"], row["Commission refund reversed"], row["Commission dispute reversed"],
+        row["Commission credits (approved)"], row["Commission net reversed (refund + dispute - credits)"],
+        row["Booked commission (earned less net reversed)"], row["Commission paid out (separate)"],
+        row["Commission open review"]]
+        .map { |value| cents(value) }).to eq(json["commission"].values_at("earned_cents",
+          "refund_reversed_cents", "dispute_reversed_cents", "credited_cents",
+          "net_reversed_cents", "booked_cents", "paid_out_cents", "open_review_cents"))
     end
 
     codes = body["partners"].to_h { |row| [row["partner_id"], row["code"]] }
@@ -397,7 +407,10 @@ RSpec.describe "Organizer partner sales report", type: :request do
     get "/api/v1/organizer/events/#{event.id}/promoters", headers: headers_for(owner)
     row = response.parsed_body["promoters"].find { |item| item["code"] == "ALPHA" }
 
-    expect(row).to include("earned_cents" => 1050, "reversed_cents" => 150, "net_commission_cents" => 900, "attributed_orders" => 8)
+    expect(row).to include("earned_cents" => 1050, "reversed_cents" => 150,
+      "refund_reversed_cents" => 150, "dispute_reversed_cents" => 0, "credited_cents" => 0,
+      "net_reversed_cents" => 150, "net_commission_cents" => 900, "open_review_cents" => 0,
+      "attributed_orders" => 8)
   end
 
   describe "role matrix" do

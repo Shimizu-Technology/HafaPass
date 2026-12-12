@@ -7,7 +7,7 @@ import SavedJournalExports from '../../components/admissions/SavedJournalExports
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import {
-  AlertTriangle, Camera, CheckCircle2, CloudOff, Download, Loader2, LogIn, LogOut, RefreshCw,
+  AlertTriangle, Camera, CheckCircle2, CloudOff, Download, Filter, Loader2, LogIn, LogOut, RefreshCw,
   RotateCcw, Search, ShieldCheck, Smartphone, StopCircle, Users, Volume2, VolumeX, XCircle,
 } from 'lucide-react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
@@ -25,6 +25,9 @@ import { LIST_OUT_OF_DATE, createManifestRefreshScheduler, formatListAge, isList
 import { MANIFEST_STATUS_LABELS, manifestAdmissionAvailable, searchManifestTickets } from '../../utils/offlineAttendeeSearch'
 import { evaluateLocalReEntry, formatGateTime, formatReEntryFeedback, serviceDayString } from '../../utils/reEntryRules'
 import { scannerBindingRevision, scannerWithdrawalRevision, subscribeScannerBinding } from '../../utils/scannerAccountBinding'
+import {
+  availableLanes, clearGateFilter, filterIsActive, isAllowedLane, loadGateFilter, sanitizeFilter, saveGateFilter, ticketLane,
+} from '../../utils/scannerGateFilter'
 import useScreenWakeLock from '../../hooks/useScreenWakeLock'
 import useCameraRecovery from '../../hooks/useCameraRecovery'
 import useScanSound from '../../hooks/useScanSound'
@@ -530,10 +533,25 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     setAgeObservation(value => value + 1)
   }, [readAgeStatus])
   const [pendingCount, setPendingCount] = useState(0)
+  // Each phone remembers its own gate filter per (owner, event). `null` means
+  // every lane admits; a sanitized `{ lanes: [...] }` means only those lanes do.
+  const [gateFilter, setGateFilter] = useState(null)
+  const [gateFilterOpen, setGateFilterOpen] = useState(false)
+  const [gateFilterPersist, setGateFilterPersist] = useState(null)
   const [rejectionNotice, setRejectionNotice] = useState(null)
   const [rejectionLoadAttempt, setRejectionLoadAttempt] = useState(0)
   const [syncing, setSyncing] = useState(false)
   const scannerOwner = currentScannerOwner()
+  // Load the saved gate filter when the event (or signed-in staff) changes;
+  // a reload must never leak the previous event's or user's filter here.
+  useEffect(() => {
+    if (!eventId || !scannerOwner) { setGateFilter(null); setGateFilterOpen(false); setGateFilterPersist(null); return }
+    setGateFilter(loadGateFilter(scannerOwner, eventId))
+    setGateFilterOpen(false)
+    setGateFilterPersist(null)
+  }, [eventId, scannerOwner])
+  const gateFilterRef = useRef(gateFilter)
+  gateFilterRef.current = gateFilter
   useEffect(() => {
     if (!eventId || !scannerOwner || syncing) return undefined
     let current = true
@@ -669,6 +687,9 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     () => new Map((manifest?.payload?.tickets || []).map(ticket => [ticket.credential_hash, ticket])),
     [manifest],
   )
+  const gateLanes = useMemo(() => availableLanes(manifest?.payload), [manifest])
+  const gateFilterActive = filterIsActive(gateFilter)
+  const gateFilterLabel = gateFilterActive ? gateFilter.lanes.join(', ') : 'All lanes'
   // Codes these tickets used before (signed `prior_credential_hashes`); never admitted.
   const replacedTicketsByHash = useMemo(() => {
     const replaced = new Map()
@@ -1529,6 +1550,29 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       return
     }
 
+    // Per-device lane filter. It runs after access and duplicate checks and
+    // skips tickets the list does not mark admissible (they keep their refusal),
+    // exit scans and an already-confirmed verification. A wrong-lane ticket is
+    // held in amber and is never admitted, queued or burned, online or offline.
+    // It is checked again against the server's ticket after an online preview,
+    // because a hold that cleared there may have skipped the first check.
+    const holdWrongGate = candidate => {
+      const activeFilter = gateFilterRef.current
+      const lane = ticketLane(candidate)
+      if (effectiveKind !== 'admit' || confirmed || !filterIsActive(activeFilter) || isAllowedLane(activeFilter, lane)) return false
+      showResult({
+        type: 'warning',
+        headline: 'Wrong gate',
+        message: `Ticket type: ${lane}. This phone admits ${activeFilter.lanes.join(', ')}.`,
+        detail: 'Do not admit here. Send the guest to the correct lane, or change this phone’s gate filter.',
+        ticket: candidate,
+        latency: performance.now() - startedAt,
+      })
+      return true
+    }
+    const nonAdmissibleState = Boolean(ticket.state && !['valid', 'admitted'].includes(ticket.state))
+    if (!nonAdmissibleState && holdWrongGate(ticket)) return
+
     const scanTime = held?.scanTime ?? observedScanTime(readAgeStatus(eventId))
     let doorTicket = ticket
     let source = online && !forceOffline ? 'online' : 'offline'
@@ -1582,6 +1626,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       const mode = modeByStatus[preview?.status]
       if (mode && preview.ticket?.ticket_id === ticket.ticket_id && (effectiveKind === 'exit' || preview.ticket.door_check_mode === mode)) {
         doorTicket = preview.ticket
+        if (holdWrongGate({ ...ticket, ...preview.ticket })) return
         needsManifestState = false
         isReEntry = preview.re_entry === true
         reEntryNumber = Number(preview.re_entry_number || 0)
@@ -2274,6 +2319,18 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     }
   }
 
+  const applyGateFilter = useCallback(nextFilter => {
+    if (!scannerOwner || !eventId) return
+    const sanitized = sanitizeFilter(nextFilter)
+    setGateFilter(sanitized)
+    if (sanitized) {
+      const where = saveGateFilter(scannerOwner, eventId, sanitized)
+      setGateFilterPersist(where === 'device' ? null : where)
+    } else {
+      setGateFilterPersist(clearGateFilter(scannerOwner, eventId) ? null : 'clear-failed')
+    }
+  }, [scannerOwner, eventId])
+
   const selectedEvent = events.find(event => String(event.id) === eventId) || (String(resolvedEvent?.id) === eventId ? resolvedEvent : null)
   const ageStatus = readAgeStatus(eventId)
   const ready = Boolean(eventId && device && manifest && Number(manifest.payload?.event?.id) === Number(eventId))
@@ -2512,6 +2569,18 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
             </button>
           </div>
         )}
+        {ready && (gateLanes.length > 0 || gateFilterActive) && <GateFilterCard
+          lanes={gateLanes}
+          filter={gateFilter}
+          filterActive={gateFilterActive}
+          filterLabel={gateFilterLabel}
+          open={gateFilterOpen}
+          persist={gateFilterPersist}
+          onOpen={() => setGateFilterOpen(true)}
+          onClose={() => setGateFilterOpen(false)}
+          onSave={lanes => { applyGateFilter({ lanes }); setGateFilterOpen(false) }}
+          onClear={() => { applyGateFilter(null); setGateFilterOpen(false) }}
+        />}
         <section id="scanner-camera" className={`scroll-mt-24 overflow-hidden rounded-2xl bg-neutral-950 ${effectiveDirection === 'exit' ? 'ring-4 ring-sky-600' : ''}`}>
           <div className="flex">
             {/* The tap that starts the camera also unlocks audio on iOS. */}
@@ -2723,6 +2792,99 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
   )
 }
 
+
+const GATE_FILTER_PERSIST_NOTICES = {
+  session: 'This browser saved the gate filter for this tab only. It may reset when the browser closes.',
+  none: 'This browser could not save the gate filter. It is active now but will reset on reload.',
+  'clear-failed': 'This browser could not clear the saved gate filter. All lanes admit now, but the old filter may return after a reload.',
+}
+
+function GateFilterCard({ lanes, filter, filterActive, filterLabel, open, persist, onOpen, onClose, onSave, onClear }) {
+  const [draft, setDraft] = useState([])
+  const [confirmingClear, setConfirmingClear] = useState(false)
+  const savedLanes = filterActive ? filter.lanes : []
+  // A saved lane the current list no longer has stays visible so it can be unchecked.
+  const staleLanes = savedLanes.filter(lane => !lanes.includes(lane))
+  const pickerLanes = [...lanes, ...staleLanes]
+  useEffect(() => {
+    if (open) setDraft(filterActive ? [...filter.lanes] : [])
+    setConfirmingClear(false)
+  }, [open, filter, filterActive])
+  const toggleLane = lane => setDraft(previous =>
+    previous.includes(lane) ? previous.filter(value => value !== lane) : [...previous, lane])
+  const canSave = draft.length > 0
+  const saveDraft = event => { event.preventDefault(); if (canSave) onSave(draft) }
+  const labelId = useId()
+  const describedId = useId()
+  const bannerClass = filterActive
+    ? 'rounded-xl border-2 border-amber-500 bg-amber-100 text-amber-950'
+    : 'rounded-xl border border-neutral-300 bg-neutral-50 text-neutral-900'
+  return (
+    <section aria-labelledby={labelId} data-testid="scanner-gate-filter" data-active={filterActive} className={bannerClass}>
+      <div className="flex flex-col gap-2 p-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 sm:p-4">
+        <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+          <p id={labelId} className="text-base font-extrabold">
+            <Filter aria-hidden="true" className="mr-2 inline h-5 w-5 align-text-bottom" />
+            Gate filter: <span data-testid="scanner-gate-filter-label">{filterLabel}</span>
+          </p>
+          <p id={describedId} className="mt-1 text-sm">{filterActive
+            ? 'Other ticket types shown on this phone will be held as "Wrong gate" and will not be admitted.'
+            : 'All ticket types admit at this phone. Set a gate filter to admit only some lanes.'}</p>
+          {persist && <p role="status" data-testid="scanner-gate-filter-persist" className="mt-1 text-sm font-bold text-amber-950">
+            {GATE_FILTER_PERSIST_NOTICES[persist]}
+          </p>}
+        </div>
+        {!open && <button type="button" onClick={onOpen} data-testid="scanner-gate-filter-change"
+          className={`inline-flex min-h-11 items-center justify-center rounded-lg px-4 py-2 text-sm font-bold ${filterActive
+            ? 'bg-amber-700 text-white hover:bg-amber-800'
+            : 'border border-brand-800 text-brand-800 hover:bg-brand-50'}`}>
+          {filterActive ? 'Change gate filter' : 'Set gate filter'}
+        </button>}
+      </div>
+      {open && (
+        <form onSubmit={saveDraft} data-testid="scanner-gate-filter-picker"
+          aria-describedby={describedId} className="border-t border-amber-300/60 p-3 sm:p-4">
+          <fieldset>
+            <legend className="text-sm font-semibold text-neutral-900">Choose the lanes this phone admits</legend>
+            <ul className="mt-2 space-y-1">
+              {pickerLanes.map(lane => (
+                <li key={lane}>
+                  <label className="flex min-h-11 items-center gap-3 rounded-lg px-2 py-1 text-base font-medium text-neutral-900 hover:bg-neutral-100">
+                    <input type="checkbox" className="h-5 w-5 shrink-0 rounded border-neutral-400"
+                      checked={draft.includes(lane)} onChange={() => toggleLane(lane)}
+                      data-testid={`scanner-gate-filter-option-${lane}`} />
+                    <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+                      {lane}{staleLanes.includes(lane) && <span className="ml-1 text-sm font-semibold text-amber-900">(not in current list)</span>}
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+            {!canSave && <p role="status" className="mt-2 text-sm font-semibold text-amber-900">
+              Choose at least one lane{filterActive ? ', or admit all lanes to turn the filter off' : ''}.
+            </p>}
+          </fieldset>
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+            <button type="submit" disabled={!canSave} data-testid="scanner-gate-filter-save"
+              className="btn-primary min-h-11 disabled:opacity-50">Save gate filter</button>
+            {filterActive && !confirmingClear && <button type="button" onClick={() => setConfirmingClear(true)}
+              data-testid="scanner-gate-filter-clear" className="btn-secondary min-h-11">Admit all lanes</button>}
+            {filterActive && confirmingClear && <>
+              <button type="button" onClick={onClear} data-testid="scanner-gate-filter-clear-confirm"
+                className="inline-flex min-h-11 items-center justify-center rounded-lg bg-red-800 px-4 py-2 text-sm font-bold text-white hover:bg-red-900">
+                Confirm: admit all lanes
+              </button>
+              <button type="button" onClick={() => setConfirmingClear(false)} data-testid="scanner-gate-filter-clear-keep"
+                className="btn-secondary min-h-11">Keep filter</button>
+            </>}
+            <button type="button" onClick={onClose} data-testid="scanner-gate-filter-cancel"
+              className="min-h-11 px-3 text-sm font-semibold text-neutral-700 underline underline-offset-2">Cancel</button>
+          </div>
+        </form>
+      )}
+    </section>
+  )
+}
 
 function RejectedScanList({ actions, timezone, t }) {
   return <ul className="mt-2 max-h-48 space-y-2 overflow-auto break-words">

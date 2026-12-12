@@ -488,6 +488,13 @@
       "action": "keep",
       "pii_columns": []
     },
+    "age_rule_cutoffs": {
+      "category": "logs/audit",
+      "period": "7_years_after_year_end",
+      "trigger": "created_at",
+      "action": "keep",
+      "pii_columns": []
+    },
     "inventory_allocations": {
       "category": "logs/audit",
       "period": "account_lifetime",
@@ -794,6 +801,16 @@
         "b_notice_identity_digest"
       ]
     },
+    "partner_stats_links": {
+      "category": "credential/access",
+      "period": "7_years_after_year_end",
+      "trigger": "created_at",
+      "action": "anonymize",
+      "pii_columns": [
+        "token_digest",
+        "salt"
+      ]
+    },
     "payment_events": {
       "category": "financial record",
       "period": "7_years_after_year_end",
@@ -962,10 +979,28 @@
       "action": "keep",
       "pii_columns": []
     },
+    "promoter_commission_adjustments": {
+      "category": "financial record",
+      "period": "7_years_after_year_end",
+      "trigger": "approved_at",
+      "action": "keep",
+      "pii_columns": [
+        "approved_reason"
+      ]
+    },
     "promoter_commission_entries": {
       "category": "financial record",
       "period": "7_years_after_year_end",
       "trigger": "occurred_at",
+      "action": "keep",
+      "pii_columns": [
+        "authorization_reason"
+      ]
+    },
+    "promoter_commission_sale_effects": {
+      "category": "financial record",
+      "period": "7_years_after_year_end",
+      "trigger": "applied_at",
       "action": "keep",
       "pii_columns": []
     },
@@ -2292,6 +2327,23 @@
       "closed_at": "system",
       "voided_at": "system",
       "lines": "financial",
+      "pack_version": "system",
+      "handoff_confirmed_at": "system",
+      "handoff_journal_digest": "non-personal",
+      "handoff_journal_entries": "non-personal",
+      "created_at": "system",
+      "updated_at": "system"
+    },
+    "age_rule_cutoffs": {
+      "id": "system",
+      "admission_event_id": "system",
+      "selling_ticket_type_id": "system",
+      "revision": "system",
+      "previous_min_age": "non-personal",
+      "current_min_age": "non-personal",
+      "effective_at": "system",
+      "observed_at": "system",
+      "provenance": "non-personal",
       "created_at": "system",
       "updated_at": "system"
     },
@@ -2875,6 +2927,20 @@
       "tin_match_identity_digest": "pii",
       "b_notice_identity_digest": "pii"
     },
+    "partner_stats_links": {
+      "id": "system",
+      "promoter_id": "system",
+      "event_id": "system",
+      "token_digest": "pii",
+      "salt": "pii",
+      "key_version": "system",
+      "created_by_user_id": "system",
+      "revoked_by_user_id": "system",
+      "revoked_at": "system",
+      "expires_at": "system",
+      "created_at": "system",
+      "updated_at": "system"
+    },
     "payment_events": {
       "id": "system",
       "amount_cents": "financial",
@@ -3180,6 +3246,21 @@
       "units": "financial",
       "ticket_quantity": "financial"
     },
+    "promoter_commission_adjustments": {
+      "id": "system",
+      "order_id": "system",
+      "referral_attribution_id": "system",
+      "authorized_by_user_id": "system",
+      "reconciliation_exception_id": "system",
+      "dispute_id": "financial",
+      "request_key": "system",
+      "request_digest": "system",
+      "approved_reason": "pii",
+      "authorized_credit_cents": "financial",
+      "approved_at": "system",
+      "created_at": "system",
+      "updated_at": "system"
+    },
     "promoter_commission_entries": {
       "id": "system",
       "amount_cents": "financial",
@@ -3191,6 +3272,23 @@
       "order_id": "system",
       "promoter_id": "system",
       "refund_id": "financial",
+      "dispute_id": "financial",
+      "commission_adjustment_id": "financial",
+      "authorized_by_user_id": "system",
+      "authorization_reason": "pii",
+      "updated_at": "system"
+    },
+    "promoter_commission_sale_effects": {
+      "id": "system",
+      "order_id": "system",
+      "referral_attribution_id": "system",
+      "promoter_id": "system",
+      "refund_id": "financial",
+      "dispute_id": "financial",
+      "reversed_cents": "financial",
+      "applied_at": "system",
+      "covered_dispute_ids": "financial",
+      "created_at": "system",
       "updated_at": "system"
     },
     "promoters": {
@@ -3235,6 +3333,7 @@
       "attributed_at": "system",
       "campaign": "pii",
       "code_snapshot": "pii",
+      "commission_bps_snapshot": "financial",
       "created_at": "system",
       "medium": "pii",
       "order_id": "system",

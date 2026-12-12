@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { archiveOfflinePack, buildOfflineSale, offlineCashJournal } from '../utils/offlineCashJournal'
+import { canonicalRecordLine, computeJournalDigest, sha256Hex } from '../utils/offlineCashDigest'
 import { retryCheckoutBusy } from '../utils/retryCheckoutBusy'
 
 export default function useOfflineCash({ scope, eventId, current, requestApi, onChange, offlineOnly = false }) {
@@ -75,7 +76,11 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
       const key = priorSale?.key ?? `box-office-${crypto.randomUUID()}`
       let saved
       await store(row => {
-        if (!current() || !row.pack || row.pack.device_id !== row.deviceId || row.closing) throw new Error('unavailable')
+        // Block new sales on the three stop states the design requires
+        // (design-p1.md:122): a legacy `closing` close, a locally sealed
+        // handoff (`handoffPending`), or a server-confirmed handoff.
+        if (!current() || !row.pack || row.pack.device_id !== row.deviceId || row.closing ||
+            row.handoffPending?.packId === row.pack.id || row.pack.handoff_confirmed_at) throw new Error('unavailable')
 
         saved = row.queue.find(sale => sale.key === key) ?? row.attention?.find(sale => sale.key === key) ??
           row.resolved?.find(sale => sale.key === key) ?? row.synced?.[key] ?? row.acknowledged[key] ??
@@ -138,9 +143,25 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
             latest.attention.push({ ...sale, refusal })
           } else {
             latest.synced ??= {}
-            latest.synced[sale.key] = { ...sale, order_id: data.id }
-            if (data.pack_voided) archiveOfflinePack(latest, 'voided')
-            else if (latest.pack.terminal) archiveOfflinePack(latest, latest.pack.terminal)
+            // Surface `manager_review: true` on the stored record so the
+            // panel can tell the cashier the sale needs manual review and
+            // was NOT auto-admitted.
+            const managerReview = Boolean(data?.offline_cash_details?.manager_review)
+            latest.synced[sale.key] = { ...sale, order_id: data.id, order_reference: data.reference ?? null, manager_review: managerReview }
+            // A manager void alone does NOT satisfy the stop handshake, so
+            // we keep the pack (and its signed token) until the cashier
+            // confirms the handoff. Mark it voided locally so the UI can
+            // surface it, but don't archive and don't drop pack.token.
+            if (data.pack_voided) {
+              if (latest.pack.handoff_confirmed_at) {
+                archiveOfflinePack(latest, 'voided')
+              } else {
+                latest.pack.voided = true
+                latest.pack.voidedStatusObservedAt ??= new Date().toISOString()
+              }
+            } else if (latest.pack.terminal) {
+              archiveOfflinePack(latest, latest.pack.terminal)
+            }
           }
         })
         if (data) lastOrder = data.id
@@ -180,9 +201,25 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
         const { data } = await requestApi('post', `${path}/offline_pack_status`, {
           pack_token: pack.token, device_id: deviceId,
         }, { timeout: 8000 })
-        if (!current() || cancelled || !['closed', 'voided'].includes(data.status)) return
+        if (!current() || cancelled) return
+        // A manager void alone cannot satisfy the stop handshake; keep the
+        // pack (and its signed token) around until the cashier confirms the
+        // handoff or server expiry elapses (design-p1.md:122). The server
+        // also echoes `handoff_confirmed_at` so the device learns about a
+        // server-side confirmation it did not post itself.
+        const serverConfirmedAt = data.handoff_confirmed_at ?? null
         const next = await store(row => {
-          if (row.pack?.id === packId) archiveOfflinePack(row, data.status)
+          if (row.pack?.id !== packId) return
+          if (serverConfirmedAt && !row.pack.handoff_confirmed_at) {
+            row.pack.handoff_confirmed_at = serverConfirmedAt
+          }
+          if (data.status === 'voided' && !row.pack.handoff_confirmed_at && !serverConfirmedAt) {
+            row.pack.voided = true
+            row.pack.voidedStatusObservedAt = new Date().toISOString()
+            return
+          }
+          if (!['closed', 'voided'].includes(data.status)) return
+          archiveOfflinePack(row, data.status)
         })
         if (current() && !next.pack) setActive(false)
       } catch { /* Keep the journal when the server status cannot be established. */ }
@@ -242,5 +279,115 @@ export default function useOfflineCash({ scope, eventId, current, requestApi, on
     }
   })
 
-  return { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, resolveAttention, releaseUndone }
+  // p1.07 stop-and-handoff. Builds the canonical journal from the device's
+  // queued + resolved records, persists the seal locally (freezing sales),
+  // computes a real SHA-256 digest, posts to the server, and clears the local
+  // state only after the ack. A retry reuses the exact persisted seal so a
+  // lost response never conflicts with itself.
+  const handoff = () => run('handoffError', async () => {
+    let row = await store(latest => { if (!latest.pack) throw new Error('pending') })
+    // The pack this stop was requested for. The digest awaits below can span a
+    // pack change (shift closed or voided elsewhere), so every write and the
+    // POST re-check it rather than trusting whatever pack is current later.
+    const expectedPackId = row.pack.id
+
+    // A seal from a different (or missing) pack is stale: overwrite it. The
+    // seal is computed from the journal as persisted, then written only if
+    // the set of records is still the one we hashed; a sale queued while we
+    // were hashing forces another pass so it is never left out of the seal.
+    for (let attempt = 0; attempt < 5 && row.handoffPending?.packId !== expectedPackId; attempt += 1) {
+      let entries
+      let digest
+      try {
+        entries = await buildHandoffEntries(row)
+        digest = await computeJournalDigest(entries)
+      } catch {
+        // SHA-256 unavailable: fail cleanly BEFORE persisting a seal.
+        throw new Error('digest_unavailable')
+      }
+      const sealedKeys = entries.map(entry => entry.uuid).sort().join(',')
+      row = await store(latest => {
+        if (latest.pack?.id !== expectedPackId) return
+        if (latest.handoffPending?.packId === expectedPackId) return
+        if (journalUuids(latest) !== sealedKeys) return
+        latest.handoffPending = { packId: expectedPackId, digest, entries, sealed_at: new Date().toISOString() }
+      })
+      if (row.pack?.id !== expectedPackId) throw new Error('pack_changed')
+    }
+    if (row.pack?.id !== expectedPackId) throw new Error('pack_changed')
+    if (row.handoffPending?.packId !== expectedPackId) throw new Error('journal_changed')
+
+    const pending = row.handoffPending
+
+    try {
+      const { data } = await requestApi('post', `${path}/handoff_offline_pack`, {
+        pack_token: row.pack.token,
+        device_id: row.deviceId,
+        journal_digest: pending.digest,
+        journal_entries: pending.entries,
+      }, { timeout: 8000 })
+      // Netlify-before-API safety: older API builds may omit
+      // handoff_confirmed_at from the body. Treat that as a soft success
+      // (the local seal still blocks sales until the status poll catches up).
+      const confirmedAt = data?.handoff_confirmed_at ?? null
+      await store(latest => {
+        if (latest.pack?.id !== pending.packId) return
+        latest.pack.handoff_confirmed_at = confirmedAt
+        latest.pack.handoff_journal_digest = data?.handoff_journal_digest ?? pending.digest
+        latest.handoffPending = null
+      })
+      return { confirmedAt, digest: pending.digest, replayed: Boolean(data?.replayed) }
+    } catch (err) {
+      // Only a definitive "not processed" answer lets us clear the seal.
+      // Network errors (`!status`), timeouts and 5xx might have committed the
+      // handoff on the server; keep the seal and the exact digest/entries so
+      // a retry is byte-identical.
+      // A 422 is the server definitively refusing this exact seal (invalid or
+      // oversized journal), so an identical retry can never succeed: clear it
+      // rather than wedge the device. 404 is an older API without the route.
+      const status = err?.response?.status
+      if (status === 404 || status === 422) {
+        await store(latest => {
+          if (latest.handoffPending?.packId === pending.packId &&
+              latest.handoffPending?.digest === pending.digest) {
+            latest.handoffPending = null
+          }
+        })
+      }
+      throw err
+    }
+  })
+
+  return { journal, online, active, setActive, busy, saving, error, prepare, queueCash, sync, close, handoff, resolveAttention, releaseUndone }
+}
+
+// Canonical sealed journal: every outstanding record contributes one
+// {uuid, digest} entry. Digest is a per-record SHA-256 over the canonical
+// content line the server can reproduce from the sale fields. Both sides
+// MUST emit the exact same canonical shape (hafapass_api SyncSale shares it).
+function recordUuid(record) {
+  const key = record.key ?? ''
+  return (key.startsWith('box-office-') ? key.slice('box-office-'.length) : key).toLowerCase()
+}
+
+function journalUuids(row) {
+  const records = [...(row.queue ?? []), ...(row.attention ?? []), ...(row.resolved ?? [])]
+  return [...new Set(records.map(recordUuid).filter(Boolean))].sort().join(',')
+}
+
+async function buildHandoffEntries(row) {
+  const pack = row.pack
+  const records = [...(row.queue ?? []), ...(row.attention ?? []), ...(row.resolved ?? [])]
+  const seenUuids = new Set()
+  const entries = []
+  for (const record of records) {
+    const uuid = recordUuid(record)
+    if (!uuid || seenUuids.has(uuid)) continue
+    seenUuids.add(uuid)
+    const canonical = canonicalRecordLine(pack, record, uuid)
+    entries.push({ uuid, digest: await sha256Hex(canonical) })
+  }
+  // Canonical ordering so a retry after re-ordered records sends the same
+  // bytes as the original seal.
+  return entries.sort((a, b) => (a.uuid < b.uuid ? -1 : a.uuid > b.uuid ? 1 : 0))
 }

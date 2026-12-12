@@ -56,7 +56,20 @@ module Admissions
       end
 
       checked_evidence = {}
-      unless @offline_pack
+      if @offline_pack
+        # An offline pack is only issued for all-ages effective eligibility,
+        # so no ID evidence was collected at the till. If the event has since
+        # been tightened (the sale is provably pre-cutoff / :eligible), stamp
+        # `id_check_not_recorded` on the admission action so night summaries
+        # and audit queries can distinguish this from an unchecked live sale
+        # (design-p1.md:102, consistent with Admissions::Reconciler).
+        scannable.each do |ticket|
+          scope = IdEvidence.scope(ticket, event: @event, at: @occurred_at)
+          next unless scope
+
+          checked_evidence[ticket.id] = IdEvidence.attributes("id_check_not_recorded").except(:credential_hash)
+        end
+      else
         validate_signed_waivers!
         scannable.each do |ticket|
           evidence = @id_checks_by_ticket.fetch(ticket.id, {})

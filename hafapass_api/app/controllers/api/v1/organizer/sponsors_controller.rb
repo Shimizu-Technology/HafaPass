@@ -37,11 +37,28 @@ module Api
 
         def update
           sponsor = current_organization.sponsors.find(params[:id])
-          sponsor.update!(sponsor_attributes)
+          previous_name = sponsor.name
+          Sponsor.transaction do
+            sponsor.update!(sponsor_attributes)
+            bump_sponsor_manifest_generations!(sponsor) if sponsor.name != previous_name
+          end
           render json: sponsor_json(sponsor)
         end
 
         private
+
+        def bump_sponsor_manifest_generations!(sponsor)
+          type_ids = SponsorPackageLine
+            .joins(sponsor_package: :sponsor)
+            .where(sponsor_packages: { sponsor_id: sponsor.id })
+            .distinct.pluck(:ticket_type_id)
+          return if type_ids.empty?
+
+          direct_ids = TicketType.where(id: type_ids).distinct.pluck(:event_id)
+          pass_ids   = TicketTypeIncludedEvent.where(ticket_type_id: type_ids).distinct.pluck(:included_event_id)
+          Event.where(id: direct_ids + pass_ids).order(:id)
+            .update_all("admission_manifest_generation = admission_manifest_generation + 1")
+        end
 
         def sponsor_attributes
           params.permit(:name, :contact_name, :contact_email, :contact_phone, :tier, :agreement_reference)

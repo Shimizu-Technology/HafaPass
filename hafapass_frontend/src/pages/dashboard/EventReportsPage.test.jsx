@@ -74,6 +74,7 @@ function setup({ permissions = event.permissions, overrides = {} } = {}) {
     if (url.endsWith('/export.csv')) return Promise.resolve({ data: new Blob(['\uFEFFcsv']) })
     if (url.endsWith('/attendees')) return Promise.resolve({ data: overrides.roster || roster })
     if (url.endsWith('/partner_sales_report')) return overrides.partners ? overrides.partners() : Promise.resolve({ data: partnerSales })
+    if (url.endsWith('/partner_stats_links')) return Promise.resolve({ data: { links: [] } })
     if (url.endsWith('/reports')) return Promise.resolve({ data: overrides[config.params.report_type] || responses[config.params.report_type] })
     throw new Error(`Unexpected route ${url}`)
   })

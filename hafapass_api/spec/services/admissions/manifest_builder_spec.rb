@@ -113,6 +113,79 @@ RSpec.describe Admissions::ManifestBuilder do
     expect(blank_attendee).to include("attendee_name" => "Guest")
   end
 
+  def build_sponsor_allocation(org:, event:, ticket_type:, sponsor_name:)
+    slug = sponsor_name.downcase.gsub(/\s+/, "")
+    sponsor = Sponsor.create!(organization: org, name: sponsor_name,
+      contact_email: "contact@#{slug}.example.com", contact_phone: "+16715550199")
+    package = SponsorPackage.create!(
+      organization: org, sponsor: sponsor, event: event,
+      name: "#{sponsor_name} Package", state: :open, claim_deadline_at: 1.week.from_now
+    )
+    allocation = InventoryAllocation.create!(
+      ticket_type: ticket_type, name: "#{sponsor_name} Comps", purpose: "sponsor",
+      quantity: 10, sponsor_package: package
+    )
+    SponsorPackageLine.create!(
+      sponsor_package: package, event: event, ticket_type: ticket_type, inventory_allocation: allocation
+    )
+    allocation
+  end
+
+  it "signs the sponsor_comp_label for a direct sponsor comp ticket and refreshes when the sponsor name changes" do
+    allocation = build_sponsor_allocation(org: profile.organization, event: event,
+      ticket_type: ticket_type, sponsor_name: "Big Co")
+    ticket.update!(inventory_allocation: allocation)
+
+    manifest = described_class.call(event: event, actor: profile.user)
+    entry = manifest.payload.dig("tickets", 0)
+    expect(entry["sponsor_comp_label"]).to eq("Sponsor comp · Big Co")
+    expect(manifest.payload.to_json).not_to include("@bigco.example.com")
+    expect(manifest.payload.to_json).not_to include("+16715550199")
+
+    allocation.sponsor_package.sponsor.update!(name: "New Co")
+    refreshed = described_class.call(event: event, actor: profile.user)
+    expect(refreshed.version).to eq(manifest.version + 1)
+    expect(refreshed.payload.dig("tickets", 0, "sponsor_comp_label")).to eq("Sponsor comp · New Co")
+  end
+
+  it "signs the sponsor_comp_label for a pass child whose parent holds the allocation" do
+    pass_type = create(:ticket_type, event: event, is_pass: true, quantity_available: 10)
+    allocation = build_sponsor_allocation(org: profile.organization, event: event,
+      ticket_type: pass_type, sponsor_name: "Pass Sponsor")
+    pass_order = create(:order, event: event)
+    parent = create(:ticket, event: event, order: pass_order, ticket_type: pass_type,
+      inventory_allocation: allocation)
+    child = create(:ticket, event: event, order: pass_order, ticket_type: ticket_type,
+      parent_ticket: parent, inventory_allocation: nil)
+
+    manifest = described_class.call(event: event, actor: profile.user)
+    child_entry = manifest.payload.fetch("tickets").find { |e| e["ticket_id"] == child.id }
+    expect(child_entry).not_to be_nil
+    expect(child_entry["sponsor_comp_label"]).to eq("Sponsor comp · Pass Sponsor")
+  end
+
+  it "omits sponsor_comp_label for tickets without a linked sponsor allocation" do
+    manifest = described_class.call(event: event, actor: profile.user)
+    expect(manifest.payload.dig("tickets", 0)).not_to have_key("sponsor_comp_label")
+  end
+
+  it "exposes no sponsor PII in the signed manifest" do
+    sponsor = Sponsor.create!(organization: profile.organization, name: "Safe Corp",
+      contact_email: "ceo@safecorp.example.com", contact_phone: "+16715559999")
+    package = SponsorPackage.create!(organization: profile.organization, sponsor: sponsor,
+      event: event, name: "Safe Pkg", state: :open, claim_deadline_at: 1.week.from_now)
+    allocation = InventoryAllocation.create!(ticket_type: ticket_type, name: "Safe Comps",
+      purpose: "sponsor", quantity: 5, sponsor_package: package)
+    SponsorPackageLine.create!(sponsor_package: package, event: event,
+      ticket_type: ticket_type, inventory_allocation: allocation)
+    ticket.update!(inventory_allocation: allocation)
+
+    manifest = described_class.call(event: event, actor: profile.user)
+    json = manifest.payload.to_json
+    expect(json).not_to include("ceo@safecorp.example.com")
+    expect(json).not_to include("+16715559999")
+  end
+
   def create_answer(prompt, value, ticket: nil, **settings)
     question = create(:registration_question, **{ event: event, prompt: prompt, show_on_scanner: true,
       scope: ticket ? :ticket : :order }.merge(settings))
