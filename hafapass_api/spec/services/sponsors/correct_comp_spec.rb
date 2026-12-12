@@ -763,4 +763,98 @@ RSpec.describe Sponsors::CorrectComp do
     expect(after_status.pending_waivers).to be_empty
     expect(after_status.active_link).to be_nil
   end
+
+  it "aligns waiver applicability, link issuance, and parent rollup across crossed archived-night slots" do
+    pass_type = create(:ticket_type, event: event, name: "Crossed Slot Family Pass", price_cents: 12_000,
+      quantity_available: 10, is_pass: true, admissions_per_night: 2)
+    night_a = create(:event, :published, organizer_profile: profile, organization: organization,
+      starts_at: 2.days.ago, ends_at: 2.days.ago + 3.hours, max_capacity: 10)
+    night_b = create(:event, :published, organizer_profile: profile, organization: organization,
+      starts_at: 2.days.from_now, ends_at: 2.days.from_now + 3.hours, max_capacity: 10)
+    night_a_waiver = create(:event_waiver, event: night_a, title: "Night A Liability Waiver", version: "1.0",
+      required: true, active: true)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night_a)
+    TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night_b)
+
+    pass_hold = pass_type.inventory_allocations.build
+    InventoryAllocationManager.new(pass_hold).save!(name: "Crossed slot family block", purpose: "sponsor", quantity: 1)
+    pass_package = organization.sponsor_packages.create!(name: "Crossed slot pkg", sponsor: package.sponsor,
+      event: event, claim_deadline_at: 2.days.from_now.change(usec: 0))
+    Sponsors::PackageManager.new(pass_package, actor: actor).link!(pass_hold)
+    Sponsors::PackageManager.new(pass_package.reload, actor: actor).open!
+
+    issued = Sponsors::CompIssuer.call(package: pass_package.reload, actor: actor,
+      idempotency_key: "crossed-slot-issue",
+      recipients: [{ name: "Crossed Orig", email: "crossedorig@example.test", lines: [{ allocation_id: pass_hold.id, quantity: 1 }] }])
+    root = issued.orders.sole.tickets.where(parent_ticket_id: nil).sole
+
+    # Admission #1 survives only on archived night_a; admission #2 survives only on active night_b.
+    root.child_tickets.find_by!(event_id: night_a.id, pass_admission_number: 2)
+      .update!(status: :cancelled, cancelled_at: 1.hour.ago, cancellation_reason: "guest_cancelled")
+    root.child_tickets.find_by!(event_id: night_b.id, pass_admission_number: 1)
+      .update!(status: :cancelled, cancelled_at: 1.hour.ago, cancellation_reason: "guest_cancelled")
+
+    EventLifecycle.call(event: night_a, action: :complete, actor: actor)
+    Settlements::Finalizer.call(event: night_a.reload, actor: actor)
+    EventLifecycle.call(event: night_a.reload, action: :archive, actor: actor)
+    expect(night_a.reload).to be_archived
+
+    result = described_class.call(package: pass_package.reload, ticket: root.reload, actor: actor,
+      idempotency_key: "crossed-slot-correct", recipient: { name: "Crossed New", email: "crossednew@example.test" })
+    replacement_root = result.replacement_order.tickets.where(parent_ticket_id: nil).sole
+
+    expect(replacement_root.waiver_signing_links.order(:pass_admission_number).pluck(:pass_admission_number)).to eq([1, 2])
+
+    initial_status = Waivers::TicketStatus.for(replacement_root, include_active_link: true)
+    expect(initial_status.waiver_required?).to be true
+    expect(initial_status.waiver_signed?).to be false
+    expect(initial_status.status).to eq("pending")
+    expect(initial_status.pending_waivers).to eq([night_a_waiver])
+    expect(initial_status.active_link&.pass_admission_number).to eq(1)
+
+    WaiverAcceptance.create!(
+      order: replacement_root.order,
+      ticket: replacement_root,
+      event_waiver: night_a_waiver,
+      version: night_a_waiver.version,
+      content_digest: night_a_waiver.content_digest,
+      holder_generation: replacement_root.waiver_generation,
+      pass_admission_number: 2,
+      accepted_at: Time.current,
+      participant_name: "Crossed New #2",
+      signed_name: "Crossed New #2",
+      signing_method: "sign_later_link",
+      ip_address: "198.51.100.10",
+      user_agent: "RSpec"
+    )
+
+    partial_status = Waivers::TicketStatus.for(replacement_root.reload, include_active_link: true)
+    expect(partial_status.waiver_required?).to be true
+    expect(partial_status.waiver_signed?).to be false
+    expect(partial_status.status).to eq("pending")
+    expect(partial_status.active_link&.pass_admission_number).to eq(1)
+
+    WaiverAcceptance.create!(
+      order: replacement_root.order,
+      ticket: replacement_root,
+      event_waiver: night_a_waiver,
+      version: night_a_waiver.version,
+      content_digest: night_a_waiver.content_digest,
+      holder_generation: replacement_root.waiver_generation,
+      pass_admission_number: 1,
+      accepted_at: Time.current,
+      participant_name: "Crossed New #1",
+      signed_name: "Crossed New #1",
+      signing_method: "sign_later_link",
+      ip_address: "198.51.100.10",
+      user_agent: "RSpec"
+    )
+
+    final_status = Waivers::TicketStatus.for(replacement_root.reload, include_active_link: true)
+    expect(final_status.waiver_required?).to be true
+    expect(final_status.waiver_signed?).to be true
+    expect(final_status.status).to eq("signed")
+    expect(final_status.pending_waivers).to be_empty
+    expect(final_status.active_link).to be_nil
+  end
 end

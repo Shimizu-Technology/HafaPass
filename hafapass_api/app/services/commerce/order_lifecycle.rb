@@ -784,10 +784,15 @@ module Commerce
             else
               Passes::Issuance.basis(order, nights)
             end
-            eligible_issuance_nights = issuance_nights.select(&:eligible_pass_night?)
+            active_correction_slots = order.correction_pass_child_slots&.reject { |slot| slot[:cancelled] }
+            waiver_night_ids = if !active_correction_slots.nil?
+              active_correction_slots.map { |slot| slot[:event_id] }.uniq
+            else
+              issuance_nights.select(&:eligible_pass_night?).map(&:id)
+            end
             # One query per line: with no published waiver on the pass event or
-            # any eligible night, no admission can need a signing link.
-            pass_waivers_possible = EventWaiver.published.where(event_id: [order.event_id, *eligible_issuance_nights.map(&:id)]).exists?
+            # any active issued night, no admission can need a signing link.
+            pass_waivers_possible = EventWaiver.published.where(event_id: [order.event_id, *waiver_night_ids]).exists?
           end
           (item.quantity - existing.length).times do
             # Assigned at insert, so issue_qr_code! below needs no second write.
@@ -816,11 +821,8 @@ module Commerce
                 attendees: pass_attendees,
                 child_slots: order.correction_pass_child_slots
               )
-              admission_numbers = if order.correction_pass_child_slots
-                eligible_night_ids = eligible_issuance_nights.map(&:id).to_set
-                order.correction_pass_child_slots
-                  .reject { |slot| slot[:cancelled] || !eligible_night_ids.include?(slot[:event_id]) }
-                  .map { |slot| slot[:pass_admission_number] }.uniq.sort
+              admission_numbers = if !active_correction_slots.nil?
+                active_correction_slots.map { |slot| slot[:pass_admission_number] }.uniq.sort
               else
                 (1..admissions).to_a
               end

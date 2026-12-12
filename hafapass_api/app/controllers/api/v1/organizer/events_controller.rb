@@ -819,7 +819,7 @@ module Api
           else
             [:ticket_type, { order: [:payments, *(@can_view_attendees ? [:waiver_acceptances] : [])] },
               *(@can_view_attendees ? [
-                :pricing_tier, :order_item, :waiver_acceptances, :waiver_signing_links,
+                :pricing_tier, :order_item, :waiver_acceptances, :waiver_signing_links, :child_tickets,
                 { parent_ticket: [:waiver_acceptances, :waiver_signing_links] }
               ] : [])]
           end
