@@ -8,20 +8,20 @@ require "rails_helper"
 RSpec.describe "Organizer endpoint-by-role contract", type: :request do
   CONTRACT = {
     owner: %i[view create edit publish content cancel clone recurrence inventory prices seating attendees search crm finance_export
-      guests waitlist resend door scan undo refunds reports settlements payouts payout_settings tax_settings
+      guests waitlist resend door door_context scan undo refunds reports settlements payouts payout_settings tax_settings
       invite remove role transfer staff promo promoters campaigns organization profile verification activity
       partner_report partner_commission_credits partner_stats_link sponsor_claim_link],
     manager: %i[view create edit publish content clone recurrence inventory prices seating attendees search crm finance_export
-      guests waitlist resend door scan undo reports staff promo promoters campaigns activity partner_report partner_stats_link
+      guests waitlist resend door door_context scan undo reports staff promo promoters campaigns activity partner_report partner_stats_link
       sponsor_claim_link],
     finance: %i[view attendees finance_export refunds reports settlements payouts activity partner_report partner_commission_credits partner_stats_link],
     marketer: %i[view content promo promoters campaigns],
-    box_office_assigned: %i[view attendees search crm guests waitlist resend door scan undo],
+    box_office_assigned: %i[view attendees search crm guests waitlist resend door door_context scan undo],
     box_office_unassigned: [],
     scanner_assigned: %i[view search scan],
     scanner_unassigned: [],
     event_manager: %i[view edit publish content inventory prices seating attendees search crm finance_export
-      guests waitlist resend door scan undo reports staff promo promoters campaigns activity partner_report partner_stats_link]
+      guests waitlist resend door door_context scan undo reports staff promo promoters campaigns activity partner_report partner_stats_link]
   }.freeze
 
   let(:profile) { create(:organizer_profile) }
@@ -61,6 +61,7 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
     when :waitlist then get "#{path}/waitlist", headers: headers
     when :resend then post "#{path}/attendees/#{ticket.id}/resend", headers: headers
     when :door then get "#{path}/box_office/summary", headers: headers
+    when :door_context then get "#{path}/box_office/admission_context", headers: headers
     when :scan
       device = create(:scanner_device, event: selected_event, user: actor)
       get "#{path}/scanner_devices/#{device.id}/manifest", headers: headers

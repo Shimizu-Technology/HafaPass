@@ -49,6 +49,8 @@ class MessageDeliveryJob < ApplicationJob
     order_recovery
     event_change
     pass_event_change
+    age_restriction_notice
+    pass_age_restriction_notice
     event_reminder
     ticket_reminder
   ].freeze

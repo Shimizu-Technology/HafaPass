@@ -53,6 +53,7 @@ export async function handle(ctx) {
     if (!event) return undefined
     if (method === 'get' && rest === '') return json(event)
     if (method === 'get' && rest === '/box_office/summary') return json(boxOfficeSummary(staff))
+    if (method === 'get' && rest === '/box_office/admission_context') return json({ rows: [] })
     if (method === 'post' && rest === '/box_office') return created(recordBoxOfficeSale(staff, event, body))
     const scanner = await scannerHandlers(ctx, event, rest)
     if (scanner !== undefined) return { status: 200, ...scanner }

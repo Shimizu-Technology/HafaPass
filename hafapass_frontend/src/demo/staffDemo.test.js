@@ -21,6 +21,7 @@ describe('demo staff data', () => {
     const events = (await api.get('/organizer/events')).data
     expect(events.events.length).toBeGreaterThanOrEqual(3)
     expect((await api.get('/organizer/events/101/box_office/summary')).data.total_tickets).toBeGreaterThan(0)
+    expect((await api.get('/organizer/events/101/box_office/admission_context')).data).toEqual({ rows: [] })
     expect((await api.get('/organizer/finances')).data.totals.gross_cents).toBeGreaterThan(0)
     expect((await api.get('/admin/dashboard')).data.recent_events.length).toBeGreaterThan(0)
     expect((await api.get('/admin/payouts')).data.payouts.length).toBeGreaterThanOrEqual(1)

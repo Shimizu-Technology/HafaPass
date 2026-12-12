@@ -116,6 +116,7 @@ function EditEventSession({ id, identity }) {
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState(null)
   const [successMessage, setSuccessMessage] = useState(null)
+  const [ageWarning, setAgeWarning] = useState(null)
   const [formErrors, setFormErrors] = useState({})
   const [showPublishConfirm, setShowPublishConfirm] = useState(false)
   const [publishing, setPublishing] = useState(false)
@@ -410,6 +411,13 @@ function EditEventSession({ id, identity }) {
       ])))
       setChangeReason('')
       setUrgentEdit(false)
+      setAgeWarning(null)
+      if (res.data?.age_warnings?.length) {
+        const doorsOpen = res.data.age_warnings.some(w => w.startsWith('doors_open:'))
+        setAgeWarning(doorsOpen
+          ? 'Age rule tightened. Refresh every online scanner device now. Follow the manual outgoing re-entry ID check procedure for the rest of the service day.'
+          : 'Age rule tightened. Refresh every online scanner device before the next scan.')
+      }
       setSuccessMessage('Event updated successfully.')
     } catch (err) {
       if (!request.current()) return
@@ -692,6 +700,9 @@ function EditEventSession({ id, identity }) {
 
       {successMessage && (
         <div className="mb-6 rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-700" role="status">{successMessage}{privatePreviewPublished && <p className="mt-2"><Link to={`/dashboard/events/${id}`} className="inline-flex min-h-11 items-center font-semibold underline">Open Overview to copy or share your preview link</Link></p>}</div>
+      )}
+      {ageWarning && (
+        <div role="alert" data-testid="age-warning-banner" className="mb-6 p-4 bg-amber-50 border border-amber-300 rounded-xl text-amber-900 text-sm font-medium">{ageWarning}</div>
       )}
 
       {submitError && (
