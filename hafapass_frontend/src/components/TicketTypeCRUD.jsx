@@ -52,8 +52,13 @@ const VISIBILITY_OPTIONS = [
   ['off', 'Off — not sold'],
 ]
 const VISIBILITY_BADGES = { hidden: 'Hidden · access code only', off: 'Off · not sold' }
+const AGE_OVERRIDE_OPTIONS = [
+  ['', 'Inherit from event'],
+  ['1', '18+'],
+  ['2', '21+'],
+]
 const EMPTY_FORM = { name: '', description: '', price: '0.00', quantity_available: '', door_allocation: '', max_per_order: '', max_per_buyer: '', attendee_info_mode: 'none', visibility: 'public', sales_start_at: '', sales_end_at: '',
-  admissions_per_night: '1', pass_transfer_cap: '0', door_check_mode: 'instant', door_alert_label: '', door_instructions: '', scanner_show_buyer: false }
+  admissions_per_night: '1', pass_transfer_cap: '0', door_check_mode: 'instant', door_alert_label: '', door_instructions: '', scanner_show_buyer: false, age_restriction_override: '' }
 
 function TicketTypeForm({
   initial,
@@ -244,6 +249,7 @@ function TicketTypeForm({
       max_per_buyer: form.max_per_buyer ? parseInt(form.max_per_buyer, 10) : null,
       attendee_info_mode: form.attendee_info_mode || 'none',
       visibility: form.visibility || 'public',
+      age_restriction_override: form.age_restriction_override === '' ? null : parseInt(form.age_restriction_override, 10),
       door_check_mode: form.door_check_mode,
       door_alert_label: form.door_alert_label.trim() || null,
       door_instructions: form.door_instructions.trim() || null,
@@ -469,6 +475,13 @@ function TicketTypeForm({
             <p id="ticket-type-attendee-info-help" className="mt-1 text-xs text-neutral-500">Asking for names prints each attendee&apos;s name on their own ticket, so door staff can see who each ticket is for.</p>
           </div>
           <div>
+            <label htmlFor="ticket-type-age-override" className="block text-sm font-medium text-neutral-700 mb-1">Age restriction override</label>
+            <select id="ticket-type-age-override" aria-describedby="ticket-type-age-override-help" value={form.age_restriction_override} onChange={e => setForm(f => ({ ...f, age_restriction_override: e.target.value }))} className="input" disabled={saving}>
+              {AGE_OVERRIDE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+            <p id="ticket-type-age-override-help" className="mt-1 text-xs text-neutral-500">Set a stricter age rule for this ticket type. &quot;Inherit&quot; uses the event&apos;s setting.</p>
+          </div>
+          <div>
             <label htmlFor="ticket-type-door-allocation" className="block text-sm font-medium text-neutral-700 mb-1">Door allocation</label>
             <input id="ticket-type-door-allocation" type="number" min="0" step="1" value={form.door_allocation} onChange={e => setForm(f => ({ ...f, door_allocation: e.target.value }))} className="input" placeholder="No separate cap" disabled={saving} />
             <p className="mt-1 text-xs text-neutral-500">Optional cap for sales at the venue. Leave blank to use the remaining ticket inventory.</p>
@@ -532,6 +545,7 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
   const [resumedPauses, setResumedPauses] = useState({})
   const [expandedPassIds, setExpandedPassIds] = useState({})
   const [error, setError] = useState(null)
+  const [ageWarning, setAgeWarning] = useState(null)
 
   const locked = saving || deletingId !== null || syncingId !== null || resumingId !== null || Boolean(unconfirmed)
   const mutate = async (operation, send, onSuccess) => {
@@ -541,6 +555,7 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
     busy.current = true
     setError(null)
     setSyncNotice(null)
+    setAgeWarning(null)
     if (operation === 'delete') setDeletingId(confirmDeleteId)
     else setSaving(true)
     let confirmed = false
@@ -548,9 +563,15 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
     try {
       window.sessionStorage.setItem(storageKey, JSON.stringify({ operation }))
       sent = true
-      await send(request.config)
+      const response = await send(request.config)
       if (!request.current()) return
       confirmed = true
+      if (response?.data?.age_warnings?.length) {
+        const doorsOpen = response.data.age_warnings.some(w => w.startsWith('doors_open:'))
+        setAgeWarning(doorsOpen
+          ? 'Age rule tightened. Refresh every online scanner device now. Follow the manual outgoing re-entry ID check procedure for the rest of the service day.'
+          : 'Age rule tightened. Refresh every online scanner device before the next scan.')
+      }
       onSuccess()
       window.sessionStorage.removeItem(storageKey)
       if (request.current()) await onRefresh?.()
@@ -565,7 +586,13 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
         setError('The ticket change was saved, but the latest list could not be refreshed. Check the ticket list before making another change.')
       } else {
         window.sessionStorage.removeItem(storageKey)
-        setError(error.response?.data?.errors?.join(', ') || error.response?.data?.error || 'The ticket change was rejected. Your draft is still here.')
+        const data = error.response?.data
+        if (data?.code === 'offline_cash_pack_blocking') {
+          const packIds = (data.blocking_pack_ids || []).join(', ')
+          setError(`${data.error} Blocking pack IDs: ${packIds}`)
+        } else {
+          setError(data?.errors?.join(', ') || data?.error || 'The ticket change was rejected. Your draft is still here.')
+        }
       }
     } finally {
       request.release()
@@ -685,6 +712,9 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
       {syncNotice && (
         <div role="status" className="mb-4 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-sm">{syncNotice}</div>
       )}
+      {ageWarning && (
+        <div role="alert" data-testid="age-warning-banner" className="mb-4 p-3 bg-amber-50 border border-amber-300 rounded-xl text-amber-900 text-sm font-medium">{ageWarning}</div>
+      )}
 
       {unconfirmed && <section aria-label="Unconfirmed ticket change" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950"><p>A previous ticket change is not confirmed. Changes are paused to prevent repetition.</p><button type="button" disabled={!onRefresh} onClick={refreshList} className="min-h-11 font-semibold underline">Refresh ticket list</button><SupportLink subject="Verify an unconfirmed ticket change" className="ml-3 inline-flex min-h-11 items-center font-semibold underline">Contact support</SupportLink></section>}
       {showForm && (
@@ -732,6 +762,7 @@ function TicketTypesSession({ eventId, ticketTypes = [], scannerQuestions = [], 
                     pass_transfer_cap: String(tt.pass_transfer_cap ?? 0),
                     attendee_info_mode: tt.attendee_info_mode || 'none',
                     visibility: tt.visibility || 'public',
+                    age_restriction_override: tt.age_restriction_override != null ? String(tt.age_restriction_override) : '',
                     door_check_mode: tt.door_check_mode || 'instant',
                     door_alert_label: tt.door_alert_label || '',
                     door_instructions: tt.door_instructions || '',
