@@ -1409,4 +1409,58 @@ RSpec.describe Sponsors::ClaimService do
       expect(claim_with_order.lease_owner_digest).to eq(owner_a)
     end
   end
+
+  describe "insert savepoint preservation inside an outer joinable transaction" do
+    it "rolls back only the insert savepoint on RecordNotUnique for both submit and tombstone lookup and keeps the outer transaction queryable" do
+      hold = hold_for(quantity: 5)
+      link_and_open!(hold)
+      link = create_claim_link!
+      key = "savepoint-race-key"
+
+      first_result = claim(link.raw_token, recipients: [recipient("Ana", "ana@test.com", [hold, 1])], key: key)
+      expect(first_result.replayed).to be(false)
+
+      # 1. Losing submit writer inside an explicit joinable caller transaction hits real PG unique violation
+      ActiveRecord::Base.transaction(joinable: true) do
+        first_call = true
+        allow(SponsorClaim).to receive(:find_by).and_wrap_original do |original, *args, **kwargs|
+          if first_call
+            first_call = false
+            nil
+          else
+            original.call(*args, **kwargs)
+          end
+        end
+
+        replay_result = claim(link.raw_token, recipients: [recipient("Ana", "ana@test.com", [hold, 1])], key: key)
+        expect(replay_result.replayed).to be(true)
+        expect(replay_result.blind_receipt).to eq(first_result.blind_receipt)
+
+        # Outer caller transaction must still be healthy (not PG::InFailedSqlTransaction)
+        expect(SponsorClaim.where(sponsor_package_id: package.id).count).to eq(1)
+      end
+
+      # 2. Losing tombstone lookup writer inside an explicit joinable caller transaction hits real PG unique violation
+      ActiveRecord::Base.transaction(joinable: true) do
+        first_call = true
+        allow(SponsorClaim).to receive(:find_by).and_wrap_original do |original, *args, **kwargs|
+          if first_call
+            first_call = false
+            nil
+          else
+            original.call(*args, **kwargs)
+          end
+        end
+
+        lookup_result = described_class.lookup(link.raw_token, idempotency_key: key)
+        expect(lookup_result.pending_attempt).to eq(
+          "status" => "completed",
+          "receipt" => first_result.blind_receipt
+        )
+
+        # Outer caller transaction must still be healthy (not PG::InFailedSqlTransaction)
+        expect(SponsorClaim.where(sponsor_package_id: package.id).count).to eq(1)
+      end
+    end
+  end
 end

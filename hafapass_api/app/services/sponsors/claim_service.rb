@@ -119,7 +119,7 @@ module Sponsors
 
       def insert_unseen_tombstone(package, link, key_digest)
         Passes::Locking.with_lock_retry do
-          SponsorPackage.transaction do
+          SponsorPackage.transaction(requires_new: true) do
             package.organization.lock!("FOR KEY SHARE")
             locked_package = SponsorPackage.lock("FOR KEY SHARE").find(package.id)
             locked_link = SponsorClaimLink.lock("FOR SHARE").find(link.id)
@@ -357,7 +357,7 @@ module Sponsors
 
     def create_claim_attempt!(package, link, key_digest, request_digest, owner_digest)
       Passes::Locking.with_lock_retry do
-        SponsorPackage.transaction do
+        SponsorPackage.transaction(requires_new: true) do
           package.organization.lock!("FOR KEY SHARE")
           locked_package = SponsorPackage.lock("FOR KEY SHARE").find(package.id)
           locked_link = SponsorClaimLink.lock("FOR SHARE").find(link.id)
