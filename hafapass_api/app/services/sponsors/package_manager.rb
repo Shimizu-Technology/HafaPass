@@ -14,7 +14,11 @@ module Sponsors
         .merge(InventoryHold.active.where("inventory_holds.expires_at > ?", Time.current)).select(:inventory_allocation_id)
       InventoryAllocation.joins(:ticket_type)
         .where(ticket_types: { event_id: package.selling_events.select(:id) })
-        .where(purpose: "sponsor", sales_location: nil, offline_reserved_quantity: 0, sponsor_package_id: nil)
+        .where(purpose: "sponsor", sales_location: nil, offline_reserved_quantity: 0, sponsor_package_id: nil,
+          issued_quantity: 0, released_quantity: 0, corrected_quantity: 0)
+        .where.not(id: Ticket.where.not(inventory_allocation_id: nil).select(:inventory_allocation_id))
+        .where.not(id: GuestListEntry.where.not(inventory_allocation_id: nil).select(:inventory_allocation_id))
+        .where.not(id: SponsorCompCorrection.select(:inventory_allocation_id))
         .where.not(ticket_type_id: EventSeat.where.not(ticket_type_id: nil).select(:ticket_type_id))
         .where.not(ticket_type_id: RosterEventConfiguration.select(:ticket_type_id))
         .where.not(id: RosterEventConfiguration.select(:bulk_inventory_allocation_id))
@@ -60,6 +64,9 @@ module Sponsors
         hold = linked_hold!(allocation.id)
         if @package.open? && @lines.one?
           raise Invalid, "Close the package before removing its last linked hold."
+        end
+        if reportable_history?(hold)
+          raise Invalid, "Cannot unlink a hold that already has issued, assigned, released, or corrected sponsor activity."
         end
         if @package.cutoff? && hold.quantity > hold.issued_quantity + hold.released_quantity
           raise Invalid, "Finish releasing or redeeming the reserved stock before unlinking this hold."
@@ -350,6 +357,15 @@ module Sponsors
       raise Invalid, "This hold is not linked to the package." unless @lines.key?(id)
 
       @allocations.fetch(id)
+    end
+
+    def reportable_history?(hold)
+      hold.issued_quantity.positive? ||
+        hold.released_quantity.positive? ||
+        hold.corrected_quantity.positive? ||
+        hold.tickets.exists? ||
+        hold.guest_list_entries.exists? ||
+        SponsorCompCorrection.where(inventory_allocation_id: hold.id).exists?
     end
 
     def authorize_inventory!

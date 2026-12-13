@@ -186,9 +186,15 @@ RSpec.describe "Organizer sponsor comp corrections (p1.17c)", type: :request, we
     expect(response).to have_http_status(:created)
     original_correction_id = response.parsed_body["correction_id"]
 
-    # Close package and unlink the fully-issued hold
+    # Closing and attempting to unlink a hold with issued/corrected history is rejected
     Sponsors::PackageManager.new(package.reload, actor: user).close!
-    Sponsors::PackageManager.new(package.reload, actor: user).unlink!(hold.reload)
+    expect do
+      Sponsors::PackageManager.new(package.reload, actor: user).unlink!(hold.reload)
+    end.to raise_error(Sponsors::PackageManager::Invalid)
+
+    # Simulate a legacy unlinked hold to verify committed correction replay still succeeds while fresh corrections 404
+    package.lines.where(inventory_allocation_id: hold.id).delete_all
+    hold.update_columns(sponsor_package_id: nil, auto_release_at: nil)
 
     # Identical replay succeeds after unlink
     correct!(first_ticket_id, key: "replay-after-unlink")

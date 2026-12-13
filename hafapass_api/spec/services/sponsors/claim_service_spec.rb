@@ -148,7 +148,6 @@ RSpec.describe Sponsors::ClaimService do
       pass_hold = hold_for(pass_type, quantity: 4)
       direct_b_hold = hold_for(direct_b_type, quantity: 1)
       direct_c_hold = hold_for(direct_c_type, quantity: 4)
-      direct_b_hold.update_columns(issued_quantity: 1)
 
       series = create(:event_series, organization: organization, events: [event, event_b, event_c])
       series_pkg = organization.sponsor_packages.create!(
@@ -160,6 +159,7 @@ RSpec.describe Sponsors::ClaimService do
       series_mgr.link!(direct_b_hold)
       series_mgr.link!(direct_c_hold)
       series_mgr.open!
+      direct_b_hold.update_columns(issued_quantity: 1)
 
       link = Sponsors::ClaimLinkManager.create!(SponsorPackage.find(series_pkg.id), actor: actor)
       result = lookup(link.raw_token)

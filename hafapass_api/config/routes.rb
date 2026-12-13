@@ -181,7 +181,11 @@ Rails.application.routes.draw do
         end
         resources :connected_accounts, only: [:index, :create, :update]
         resources :venue_layouts, only: [:index, :show, :create, :update]
-        resources :sponsors, only: %i[index create update]
+        resources :sponsors, only: %i[index create update] do
+          member do
+            get :report
+          end
+        end
         resources :sponsor_packages, only: %i[show create] do
           member do
             post :open
@@ -199,6 +203,7 @@ Rails.application.routes.draw do
             delete :claim_link, action: :revoke_claim_link
             get :claim_link, action: :reveal_claim_link
             post "comps/:ticket_id/correct", action: :correct_comp
+            get :report
           end
         end
         resources :event_series, only: [:index, :show, :create, :update, :destroy] do

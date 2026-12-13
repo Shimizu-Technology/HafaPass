@@ -45,6 +45,26 @@ module Api
           render json: sponsor_json(sponsor)
         end
 
+        def report
+          result = Sponsors::PackageReport.for_sponsor(
+            params[:id],
+            organization: current_organization,
+            user: current_user,
+            include_recipients: false
+          )
+          response.headers["Cache-Control"] = "private, no-store"
+          render json: {
+            sponsor: result[:sponsor],
+            packages: result[:packages],
+            totals: result[:totals],
+            has_unreconciled_lines: result[:has_unreconciled_lines],
+            total_packages_count: result[:total_packages_count],
+            included_packages_count: result[:included_packages_count],
+            omitted_packages_count: result[:omitted_packages_count],
+            partial: result[:partial]
+          }
+        end
+
         private
 
         def bump_sponsor_manifest_generations!(sponsor)

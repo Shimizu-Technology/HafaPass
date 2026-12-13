@@ -765,4 +765,500 @@ describe('Sponsors workspace', () => {
       expect(screen.queryByRole('button', { name: 'Create claim link' })).toBeNull()
     })
   })
+
+  describe('reconciliation report', () => {
+    const reportData = {
+      package: { id: 5, sponsor_id: 3, name: 'Two-night package', state: 'open' },
+      sponsor: { id: 3, name: 'Demo Sponsor' },
+      lines: [{
+        allocation_id: 7, event_id: 12, event_name: 'Opening night', ticket_type_name: 'Admission',
+        held: 10, assigned: 4, claimed: 2, gross_issued: 5, corrections: 1, returned: 0,
+        net_issued: 4, unclaimed: 3, released: 0, face_value_cents: 20000, can_view_recipients: true,
+        nights: [
+          { event_id: 12, event_name: 'Opening night', scannable_count: 4, checked_in: 3, no_show: 1 },
+        ],
+        recipients: [
+          { name: 'Ana Cruz', email: 'ana@test.com', ticket_id: 1, source: 'named_comp' },
+          { name: 'Claimer', email: 'claim@test.com', ticket_id: 2, source: 'claim' },
+        ],
+      }],
+      totals: {
+        held: 10, assigned: 4, claimed: 2, gross_issued: 5, corrections: 1, returned: 0,
+        net_issued: 4, unclaimed: 3, released: 0, face_value_cents: 20000,
+        nights: [{ event_id: 12, event_name: 'Opening night', scannable_count: 4, checked_in: 3, no_show: 1 }],
+      },
+      can_view_recipients: true,
+    }
+
+    function expectCounter(container, label, value) {
+      const dt = within(container).getAllByText(label).find(el => el.tagName === 'DT')
+      expect(dt).toBeTruthy()
+      const dd = dt.parentElement.querySelector('dd')
+      expect(dd).toBeTruthy()
+      expect(dd.textContent.trim()).toBe(String(value))
+    }
+
+    function expectNightRow(table, nightName, { scannable, checkedIn, noShow }) {
+      const row = within(table).getAllByRole('row').find(r => within(r).queryByText(nightName))
+      expect(row).toBeTruthy()
+      const cells = within(row).getAllByRole('cell')
+      expect(cells.map(c => c.textContent)).toEqual([
+        nightName, String(scannable), String(checkedIn), String(noShow),
+      ])
+    }
+
+    it('loads and displays reconciliation counters, per-night admissions, and face value', async () => {
+      const user = userEvent.setup()
+      detail = { ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [line] }
+      apiClient.get.mockImplementation(async url => {
+        if (url.endsWith('/report')) return { data: reportData }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Reconciliation report' }))
+      const heading = await screen.findByRole('heading', { name: 'Reconciliation report' })
+      const reportSection = heading.closest('section')
+      const totalsList = reportSection.querySelector('dl')
+      const totalsTable = reportSection.querySelector('table')
+
+      expectCounter(totalsList, 'Held', 10)
+      expectCounter(totalsList, 'Assigned', 4)
+      expectCounter(totalsList, 'Claimed', 2)
+      expectCounter(totalsList, 'Gross issued', 5)
+      expectCounter(totalsList, 'Corrections', 1)
+      expectCounter(totalsList, 'Returned', 0)
+      expectCounter(totalsList, 'Net issued', 4)
+      expectCounter(totalsList, 'Unclaimed', 3)
+      expectCounter(totalsList, 'Released', 0)
+      expectCounter(totalsList, 'Checked in', 3)
+      expectCounter(totalsList, 'No-show', 1)
+      expectCounter(totalsList, 'Face value', '$200.00')
+      expect(within(reportSection).getByText(/Face value is the ticket price/)).toBeVisible()
+      expectNightRow(totalsTable, 'Opening night', { scannable: 4, checkedIn: 3, noShow: 1 })
+    })
+
+    it('shows report even when claims are off', async () => {
+      const user = userEvent.setup()
+      detail = {
+        ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [line],
+        public_claims_enabled: false,
+      }
+      apiClient.get.mockImplementation(async url => {
+        if (url.endsWith('/report')) return { data: { ...reportData, can_view_recipients: false, lines: [{ ...reportData.lines[0], can_view_recipients: false }] } }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Reconciliation report' }))
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Reconciliation report' })).toBeVisible())
+    })
+
+    it('hides recipients when line can_view_recipients is false', async () => {
+      const user = userEvent.setup()
+      detail = { ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [line] }
+      const noRecipients = {
+        ...reportData,
+        can_view_recipients: false,
+        lines: [{ ...reportData.lines[0], can_view_recipients: false, recipients: undefined }],
+      }
+      apiClient.get.mockImplementation(async url => {
+        if (url.endsWith('/report')) return { data: noRecipients }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Reconciliation report' }))
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Reconciliation report' })).toBeVisible())
+      expect(screen.queryByText('Recipients')).not.toBeInTheDocument()
+    })
+
+    it('clears package A report when switching to package B', async () => {
+      const user = userEvent.setup()
+      const pkgBDetail = {
+        id: 9, name: 'Package B', sponsor_id: 3, event_id: 12, state: 'open',
+        claim_deadline_at: '2099-01-02T04:00:00Z', timezone: 'Pacific/Guam', eligible_holds: [],
+        linking_enabled: true, accepts_assignments: true, cutoff: false, lines: [line],
+      }
+      const pkgBReport = {
+        ...reportData,
+        package: { id: 9, name: 'Package B' },
+        lines: [{ ...reportData.lines[0], held: 99, face_value_cents: 0 }],
+        totals: { ...reportData.totals, held: 99, face_value_cents: 0 },
+      }
+      const dirWithTwo = { ...directory, packages: [
+        { id: 5, sponsor_id: 3, name: 'Two-night package' },
+        { id: 9, sponsor_id: 3, name: 'Package B' },
+      ] }
+
+      detail = { ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [line] }
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsor_packages/5/report') return { data: reportData }
+        if (url === '/organizer/sponsor_packages/9/report') return { data: pkgBReport }
+        if (url === '/organizer/sponsor_packages/9') return { data: pkgBDetail }
+        if (url === '/organizer/sponsor_packages/5') return { data: detail }
+        return { data: dirWithTwo }
+      })
+
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Reconciliation report' }))
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Reconciliation report' })).toBeVisible())
+      expect(screen.getAllByText('$200.00').length).toBeGreaterThanOrEqual(1)
+
+      await user.selectOptions(screen.getByLabelText('Sponsor package'), '9')
+      await waitFor(() => expect(screen.queryByRole('heading', { name: 'Reconciliation report' })).not.toBeInTheDocument())
+      expect(screen.queryByText('$200.00')).not.toBeInTheDocument()
+    })
+
+    it('renders full sponsor-wide reconciliation totals, package/type breakdowns, and nightly admissions', async () => {
+      const user = userEvent.setup()
+      const sponsorReportData = {
+        sponsor: { id: 3, name: 'Demo Sponsor' },
+        total_packages_count: 2,
+        included_packages_count: 2,
+        omitted_packages_count: 0,
+        partial: false,
+        packages: [
+          {
+            package: { id: 5, name: 'VIP Opening Package', state: 'open' },
+            lines: [
+              {
+                allocation_id: 7, event_id: 12, event_name: 'Night 1', ticket_type_name: 'VIP Pass',
+                held: 10, assigned: 3, claimed: 2, gross_issued: 6, corrections: 1, returned: 1,
+                net_issued: 4, unclaimed: 2, released: 1, face_value_cents: 40000,
+                nights: [
+                  { event_id: 12, event_name: 'Night 1', scannable_count: 4, checked_in: 3, no_show: 1 },
+                  { event_id: 13, event_name: 'Night 2', scannable_count: 4, checked_in: 2, no_show: 2 },
+                ],
+              },
+            ],
+          },
+          {
+            package: { id: 9, name: 'Finals Package', state: 'open' },
+            lines: [
+              {
+                allocation_id: 8, event_id: 13, event_name: 'Night 2', ticket_type_name: 'General Admission',
+                held: 6, assigned: 1, claimed: 3, gross_issued: 3, corrections: 0, returned: 0,
+                net_issued: 3, unclaimed: 2, released: 0, face_value_cents: 15000,
+                nights: [
+                  { event_id: 13, event_name: 'Night 2', scannable_count: 3, checked_in: 2, no_show: 1 },
+                ],
+              },
+            ],
+          },
+        ],
+        totals: {
+          held: 16, assigned: 4, claimed: 5, gross_issued: 9, corrections: 1, returned: 1,
+          net_issued: 7, unclaimed: 4, released: 1, face_value_cents: 55000,
+          nights: [
+            { event_id: 12, event_name: 'Night 1', scannable_count: 4, checked_in: 3, no_show: 1 },
+            { event_id: 13, event_name: 'Night 2', scannable_count: 7, checked_in: 4, no_show: 3 },
+          ],
+        },
+      }
+
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsors/3/report') return { data: sponsorReportData }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+
+      mount('/dashboard/sponsors')
+      await user.click(await screen.findByText('Sponsor directory'))
+      await user.click(screen.getByRole('button', { name: 'Sponsor summary' }))
+
+      const summary = await screen.findByRole('region', { name: 'Sponsor summary' })
+      const totalsList = summary.querySelector('dl')
+      const totalsTable = summary.querySelector('table')
+
+      expectCounter(totalsList, 'Held', 16)
+      expectCounter(totalsList, 'Assigned', 4)
+      expectCounter(totalsList, 'Claimed', 5)
+      expectCounter(totalsList, 'Gross issued', 9)
+      expectCounter(totalsList, 'Corrections', 1)
+      expectCounter(totalsList, 'Returned', 1)
+      expectCounter(totalsList, 'Net issued', 7)
+      expectCounter(totalsList, 'Unclaimed', 4)
+      expectCounter(totalsList, 'Released', 1)
+      expectCounter(totalsList, 'Checked in', 7)
+      expectCounter(totalsList, 'No-show', 4)
+      expectCounter(totalsList, 'Face value', '$550.00')
+      expect(within(summary).getByText(/Face value is the ticket price/)).toBeVisible()
+      expectNightRow(totalsTable, 'Night 1', { scannable: 4, checkedIn: 3, noShow: 1 })
+      expectNightRow(totalsTable, 'Night 2', { scannable: 7, checkedIn: 4, noShow: 3 })
+
+      expect(within(summary).getByText('Breakdown by package and ticket type')).toBeVisible()
+      expect(within(summary).getByText('VIP Opening Package')).toBeVisible()
+      expect(within(summary).getByText('Finals Package')).toBeVisible()
+      expect(within(summary).getByText('Night 1 · VIP Pass')).toBeVisible()
+      expect(within(summary).getByText('Night 2 · General Admission')).toBeVisible()
+    })
+
+    it('renders unreconciled pre-link activity warning in package report and sponsor summary', async () => {
+      const user = userEvent.setup()
+      detail = { ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [line] }
+      const unreconciledPkgReport = {
+        ...reportData,
+        has_unreconciled_lines: true,
+        lines: [{ ...reportData.lines[0], unreconciled_pre_link_activity: true }],
+      }
+      const unreconciledSponsorReport = {
+        sponsor: { id: 3, name: 'Demo Sponsor' },
+        total_packages_count: 1,
+        included_packages_count: 1,
+        omitted_packages_count: 0,
+        partial: false,
+        has_unreconciled_lines: true,
+        packages: [{
+          package: { id: 5, name: 'Two-night package', state: 'open' },
+          lines: [{ ...reportData.lines[0], unreconciled_pre_link_activity: true }],
+        }],
+        totals: reportData.totals,
+      }
+
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsor_packages/5/report') return { data: unreconciledPkgReport }
+        if (url === '/organizer/sponsors/3/report') return { data: unreconciledSponsorReport }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Reconciliation report' }))
+      const heading = await screen.findByRole('heading', { name: 'Reconciliation report' })
+      const reportSection = heading.closest('section')
+      expect(within(reportSection).getByRole('note')).toHaveTextContent(
+        /Unreconciled activity: one or more holds had tickets or guest entries created before linking/,
+      )
+
+      await user.click(screen.getByText('Sponsor directory'))
+      await user.click(screen.getByRole('button', { name: 'Sponsor summary' }))
+      const summary = await screen.findByRole('region', { name: 'Sponsor summary' })
+      expect(within(summary).getByRole('note')).toHaveTextContent(
+        /Unreconciled activity: one or more holds had tickets or guest entries created before linking/,
+      )
+    })
+
+    it('shows a partial-scope notice when sponsor summary omits packages outside event permissions', async () => {
+      const user = userEvent.setup()
+      const partialReport = {
+        sponsor: { id: 3, name: 'Demo Sponsor' },
+        total_packages_count: 2,
+        included_packages_count: 1,
+        omitted_packages_count: 1,
+        partial: true,
+        packages: [],
+        totals: {
+          held: 4, assigned: 0, claimed: 0, gross_issued: 1, corrections: 0, returned: 0,
+          net_issued: 1, unclaimed: 3, released: 0, face_value_cents: 5000, nights: [],
+        },
+      }
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsors/3/report') return { data: partialReport }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+
+      mount('/dashboard/sponsors')
+      await user.click(await screen.findByText('Sponsor directory'))
+      await user.click(screen.getByRole('button', { name: 'Sponsor summary' }))
+
+      const summary = await screen.findByRole('region', { name: 'Sponsor summary' })
+      expect(within(summary).getByRole('note')).toHaveTextContent(
+        'Partial view: 1 package(s) excluded based on your event permissions.',
+      )
+    })
+
+    it('recovers from sponsor summary error via Retry and refreshes without blanking existing data', async () => {
+      const user = userEvent.setup()
+      let attempts = 0
+      let resolveRefresh
+      const firstPayload = {
+        sponsor: { id: 3, name: 'Demo Sponsor' },
+        total_packages_count: 1, included_packages_count: 1, omitted_packages_count: 0, partial: false,
+        packages: [],
+        totals: {
+          held: 10, assigned: 0, claimed: 0, gross_issued: 2, corrections: 0, returned: 0,
+          net_issued: 2, unclaimed: 8, released: 0, face_value_cents: 10000, nights: [],
+        },
+      }
+      const secondPayload = {
+        ...firstPayload,
+        totals: { ...firstPayload.totals, gross_issued: 3, net_issued: 3, unclaimed: 7, face_value_cents: 15000 },
+      }
+
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsors/3/report') {
+          attempts += 1
+          if (attempts === 1) throw { response: { data: { error: 'Temporary outage' } } }
+          if (attempts === 2) return { data: firstPayload }
+          return await new Promise(resolve => { resolveRefresh = () => resolve({ data: secondPayload }) })
+        }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+
+      mount('/dashboard/sponsors')
+      await user.click(await screen.findByText('Sponsor directory'))
+      await user.click(screen.getByRole('button', { name: 'Sponsor summary' }))
+
+      expect(await screen.findByText('Temporary outage')).toBeVisible()
+      await user.click(screen.getByRole('button', { name: 'Retry' }))
+
+      const summary = await screen.findByRole('region', { name: 'Sponsor summary' })
+      expect(within(summary).getByText('$100.00')).toBeVisible()
+
+      // Click Refresh -> existing $100.00 stays visible alongside inline Refreshing indicator
+      await user.click(within(summary).getByRole('button', { name: 'Refresh report' }))
+      expect(within(summary).getByText('Refreshing report…')).toBeVisible()
+      expect(within(summary).getByText('$100.00')).toBeVisible()
+
+      resolveRefresh()
+      await waitFor(() => expect(within(summary).getByText('$150.00')).toBeVisible())
+      expect(within(summary).queryByText('Refreshing report…')).not.toBeInTheDocument()
+    })
+
+    it('auto-refreshes open package report and sponsor summary after a comp correction mutation', async () => {
+      const user = userEvent.setup()
+      const correctableLine = {
+        ...line,
+        issued_quantity: 1, net_issued_quantity: 1, corrected_quantity: 0,
+        issued_comp_tickets: [{ id: 55, attendee_name: 'Original Guest', order_reference: 'ORD-55', correctable: true }],
+      }
+      detail = {
+        ...detail, state: 'open', accepts_assignments: true, comp_correction_enabled: true,
+        eligible_holds: [], lines: [correctableLine],
+      }
+
+      let corrected = false
+      const pkgReportBefore = {
+        ...reportData,
+        totals: { ...reportData.totals, gross_issued: 1, corrections: 0, net_issued: 1, face_value_cents: 5000 },
+        lines: [{ ...reportData.lines[0], gross_issued: 1, corrections: 0, net_issued: 1, face_value_cents: 5000 }],
+      }
+      const pkgReportAfter = {
+        ...reportData,
+        totals: { ...reportData.totals, gross_issued: 2, corrections: 1, net_issued: 1, face_value_cents: 5000 },
+        lines: [{
+          ...reportData.lines[0], gross_issued: 2, corrections: 1, net_issued: 1, face_value_cents: 5000,
+          recipients: [{ name: 'Replaced Guest', email: 'rep@test.com', ticket_id: 56, source: 'named_comp' }],
+        }],
+      }
+      const sponsorBefore = {
+        sponsor: { id: 3, name: 'Demo Sponsor' },
+        total_packages_count: 1, included_packages_count: 1, omitted_packages_count: 0, partial: false,
+        packages: [],
+        totals: { ...pkgReportBefore.totals, face_value_cents: 5000 },
+      }
+      const sponsorAfter = {
+        ...sponsorBefore,
+        totals: { ...pkgReportAfter.totals, face_value_cents: 7500 },
+      }
+
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsor_packages/5/report') return { data: corrected ? pkgReportAfter : pkgReportBefore }
+        if (url === '/organizer/sponsors/3/report') return { data: corrected ? sponsorAfter : sponsorBefore }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+      apiClient.request.mockImplementation(async () => {
+        corrected = true
+        return { data: { replayed: false, correction_id: 1, old_ticket_id: 55, replacement_order: { id: 99 } } }
+      })
+
+      mount()
+      // Open BOTH Sponsor summary AND Package reconciliation report
+      await user.click(await screen.findByText('Sponsor directory'))
+      await user.click(screen.getByRole('button', { name: 'Sponsor summary' }))
+      const summary = await screen.findByRole('region', { name: 'Sponsor summary' })
+      expect(within(summary).getByText('$50.00')).toBeVisible()
+
+      await user.click(screen.getByRole('button', { name: 'Reconciliation report' }))
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Reconciliation report' })).toBeVisible())
+
+      // Perform same-package comp correction -> bumps revision -> auto-refreshes BOTH open reports
+      await user.click(screen.getByRole('button', { name: 'Correct' }))
+      await user.type(screen.getByLabelText('Replacement name'), 'Replaced Guest')
+      await user.type(screen.getByLabelText('Replacement email'), 'rep@test.com')
+      await user.click(screen.getByRole('button', { name: 'Correct comp' }))
+
+      await waitFor(() => expect(within(summary).getByText('$75.00')).toBeVisible())
+      await waitFor(() => expect(screen.getByText('Replaced Guest')).toBeInTheDocument())
+    })
+
+    it('clears loaded package report recipient PII and totals on 403 refresh while keeping Retry', async () => {
+      const user = userEvent.setup()
+      detail = { ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [line] }
+      let reportCalls = 0
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsor_packages/5/report') {
+          reportCalls += 1
+          if (reportCalls === 1) return { data: reportData }
+          if (reportCalls === 2) throw { response: { status: 500, data: { error: 'Transient server error' } } }
+          throw { response: { status: 403, data: { error: 'You do not have permission to perform this action' } } }
+        }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Reconciliation report' }))
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Reconciliation report' })).toBeVisible())
+      expect(screen.getByText('Ana Cruz')).toBeInTheDocument()
+      expect(screen.getByText('(ana@test.com)')).toBeInTheDocument()
+      expect(screen.getAllByText('$200.00').length).toBeGreaterThanOrEqual(1)
+
+      // Transient 500 error keeps loaded report intact alongside inline error banner
+      await user.click(screen.getByRole('button', { name: 'Refresh report' }))
+      expect(await screen.findByText('Transient server error')).toBeVisible()
+      expect(screen.getByText('Ana Cruz')).toBeInTheDocument()
+      expect(screen.getAllByText('$200.00').length).toBeGreaterThanOrEqual(1)
+
+      // Definitive 403 access denial clears stale recipient PII and totals, showing only error & Retry
+      await user.click(screen.getByRole('button', { name: 'Refresh report' }))
+      expect(await screen.findByText('You do not have permission to perform this action')).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible()
+      expect(screen.queryByRole('heading', { name: 'Reconciliation report' })).not.toBeInTheDocument()
+      expect(screen.queryByText('Ana Cruz')).not.toBeInTheDocument()
+      expect(screen.queryByText('(ana@test.com)')).not.toBeInTheDocument()
+      expect(screen.queryByText('Claimer')).not.toBeInTheDocument()
+      expect(screen.queryByText('(claim@test.com)')).not.toBeInTheDocument()
+      expect(screen.queryByText('$200.00')).not.toBeInTheDocument()
+    })
+
+    it('clears loaded sponsor summary totals on 403 refresh while keeping Retry', async () => {
+      const user = userEvent.setup()
+      let summaryCalls = 0
+      const loadedSummary = {
+        sponsor: { id: 3, name: 'Demo Sponsor' },
+        total_packages_count: 1, included_packages_count: 1, omitted_packages_count: 0, partial: false,
+        packages: [{
+          package: { id: 5, name: 'VIP Opening Package', state: 'open' },
+          lines: [{
+            allocation_id: 7, event_id: 12, event_name: 'Night 1', ticket_type_name: 'VIP Pass',
+            held: 10, assigned: 2, claimed: 1, gross_issued: 3, corrections: 0, returned: 0,
+            net_issued: 3, unclaimed: 5, released: 0, face_value_cents: 12500, nights: [],
+          }],
+        }],
+        totals: {
+          held: 10, assigned: 2, claimed: 1, gross_issued: 3, corrections: 0, returned: 0,
+          net_issued: 3, unclaimed: 5, released: 0, face_value_cents: 12500, nights: [],
+        },
+      }
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsors/3/report') {
+          summaryCalls += 1
+          if (summaryCalls === 1) return { data: loadedSummary }
+          throw { response: { status: 403, data: { error: 'Forbidden sponsor summary' } } }
+        }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+
+      mount('/dashboard/sponsors')
+      await user.click(await screen.findByText('Sponsor directory'))
+      await user.click(screen.getByRole('button', { name: 'Sponsor summary' }))
+
+      const summary = await screen.findByRole('region', { name: 'Sponsor summary' })
+      expect(within(summary).getAllByText('$125.00').length).toBeGreaterThanOrEqual(1)
+      expect(within(summary).getByText('VIP Opening Package')).toBeVisible()
+
+      await user.click(within(summary).getByRole('button', { name: 'Refresh report' }))
+      expect(await screen.findByText('Forbidden sponsor summary')).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible()
+      expect(screen.queryByRole('region', { name: 'Sponsor summary' })).not.toBeInTheDocument()
+      expect(screen.queryByText('$125.00')).not.toBeInTheDocument()
+      expect(screen.queryByText('VIP Opening Package')).not.toBeInTheDocument()
+    })
+  })
 })

@@ -23,7 +23,7 @@ module Api
           render json: { error: error.message, recovery_required: recovery_required }, status: :conflict
         end
 
-        rescue_from Sponsors::PackageManager::Forbidden do |error|
+        rescue_from Sponsors::PackageManager::Forbidden, Sponsors::PackageReport::Forbidden do |error|
           render json: { error: error.message }, status: :forbidden
         end
 
@@ -48,6 +48,25 @@ module Api
           end
           response.headers["Cache-Control"] = "no-store"
           render json: report
+        end
+
+        def report
+          result = Sponsors::PackageReport.call(
+            @package,
+            organization: current_organization,
+            user: current_user,
+            include_recipients: true
+          )
+
+          response.headers["Cache-Control"] = "private, no-store"
+          render json: {
+            package: result[:package],
+            sponsor: result[:sponsor],
+            lines: result[:lines],
+            totals: result[:totals],
+            has_unreconciled_lines: result[:has_unreconciled_lines],
+            can_view_recipients: result[:can_view_recipients]
+          }
         end
 
         def create
