@@ -31,9 +31,21 @@ class SponsorClaim < ApplicationRecord
   end
 
   def release_lease!(owner_digest)
-    return unless owns_lease?(owner_digest)
+    return false if owner_digest.blank?
 
-    update!(lease_owner_digest: nil, lease_expires_at: nil)
+    updated = self.class.where(
+      id: id,
+      status: self.class.statuses[:processing],
+      lease_owner_digest: owner_digest
+    ).update_all(lease_owner_digest: nil, lease_expires_at: nil, updated_at: Time.current)
+
+    if updated.positive?
+      self.lease_owner_digest = nil
+      self.lease_expires_at = nil
+      true
+    else
+      false
+    end
   end
 
   def complete!(receipt:, count:)

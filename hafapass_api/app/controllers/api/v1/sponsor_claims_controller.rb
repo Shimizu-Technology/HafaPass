@@ -22,12 +22,15 @@ module Api
 
       def create
         validate_raw_claim_input!
+        age_ack = permitted_age_acknowledgement
+        return if performed?
+
         result = Sponsors::ClaimService.claim(
           raw_token: token_param,
           idempotency_key: claim_params[:idempotency_key],
           recipients: claim_params[:recipients],
           lines: claim_params[:lines],
-          age_acknowledgement: claim_params[:age_acknowledgement]&.to_unsafe_h
+          age_acknowledgement: age_ack
         )
         set_claim_response_headers
         render json: { receipt: result.blind_receipt, replayed: result.replayed },
@@ -41,6 +44,8 @@ module Api
       rescue Commerce::OrderCreator::AgeConfirmationRefreshRequired
         render json: { error: "Please refresh to confirm age", code: "age_confirmation_refresh_required" },
           status: :unprocessable_entity
+      rescue Commerce::OrderCreator::CheckoutError => e
+        render json: { error: e.message }, status: :unprocessable_entity
       end
 
       private
@@ -69,6 +74,28 @@ module Api
               raise Sponsors::PackageManager::Invalid, "Each ticket line must be an object."
             end
           end
+        end
+      end
+
+      def permitted_age_acknowledgement
+        raw_age = params[:age_acknowledgement]
+        return nil if raw_age.nil? || raw_age == ""
+
+        unless raw_age.is_a?(ActionController::Parameters) || raw_age.is_a?(Hash)
+          render json: { error: "Age acknowledgement must be an object.", code: "invalid_age_acknowledgement" },
+            status: :unprocessable_entity
+          return nil
+        end
+
+        permitted = claim_params[:age_acknowledgement]
+        if permitted.is_a?(ActionController::Parameters)
+          permitted.to_unsafe_h
+        elsif permitted.is_a?(Hash)
+          permitted
+        else
+          render json: { error: "Age acknowledgement must be an object.", code: "invalid_age_acknowledgement" },
+            status: :unprocessable_entity
+          nil
         end
       end
 

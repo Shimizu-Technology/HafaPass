@@ -80,9 +80,17 @@ module Sponsors
 
         link = package.sponsor_claim_links.active.first
         raise PackageManager::Invalid, "There is no active claim link." unless link
+        unless link.usable?
+          raise PackageManager::Invalid, "This claim link has expired. Extend the package deadline before sharing."
+        end
         raise PackageManager::Invalid, "Sponsor claim link secrets are not configured." unless SponsorClaimLink.configured?
 
-        link.claim_url
+        begin
+          link.claim_url
+        rescue SponsorClaimLink::MissingSecretError, SponsorClaimLink::TokenVerificationError
+          raise PackageManager::Invalid,
+            "Unable to reveal this claim link because its signing key is missing or mismatched. Rotate the link to issue a new one."
+        end
       end
     end
 

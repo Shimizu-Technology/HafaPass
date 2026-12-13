@@ -99,45 +99,88 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
     end
   end
 
-  describe "in-flight same key with expired lease takeover" do
-    it "second caller takes over the same claim row after lease expiry" do
+  describe "in-flight same key with live stale-worker lease takeover" do
+    it "fences the stale worker when it resumes after replacement ownership commits" do
       hold = hold_for(quantity: 5)
       link_and_open!(hold)
       link = create_claim_link!
       token = link.raw_token
 
-      idempotency_key = "same-key"
+      idempotency_key = "same-key-live-takeover"
       recipients_input = [recipient("Ana", "ana@test.com", hold, 1)]
 
-      service = Sponsors::ClaimService.new(
+      paused = Queue.new
+      resume_stale = Queue.new
+      stale_result = Queue.new
+
+      stale_service = Sponsors::ClaimService.new(
         raw_token: token, idempotency_key: idempotency_key,
         recipients: recipients_input, lines: []
       )
-      key_digest = service.send(:claim_key_digest, package)
-      entries = service.send(:normalized_recipients)
-      line_requests = service.send(:normalized_lines)
-      request_digest = service.send(:compute_request_digest, package, entries, line_requests)
 
-      claim_record = SponsorClaim.create!(
-        sponsor_package: package, sponsor_claim_link: link,
-        claim_key_digest: key_digest,
-        request_digest: request_digest,
-        lease_owner_digest: Digest::SHA256.hexdigest("dead-worker"),
-        lease_expires_at: 5.minutes.ago,
-        status: :processing
-      )
+      # Pause stale worker right after lease acquisition (before issuance transaction)
+      allow(stale_service).to receive(:issue!).and_wrap_original do |orig, *args|
+        paused << true
+        resume_stale.pop(timeout: RACE_TIMEOUT) || raise("never resumed stale worker")
+        orig.call(*args)
+      end
 
-      result = claim(token, key: idempotency_key, recipients: recipients_input)
+      stale_thread = Thread.new do
+        Thread.current.report_on_exception = false
+        ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do
+          stale_result << stale_service.call
+        end
+      rescue StandardError => e
+        stale_result << e
+      ensure
+        ActiveRecord::Base.connection_pool.release_connection
+      end
 
-      expect(result.replayed).to be(false)
+      expect(paused.pop(timeout: RACE_TIMEOUT)).to be(true)
+
+      # Expire worker A's lease and let worker B take over on a separate connection
+      claim_record = SponsorClaim.find_by!(sponsor_package_id: package.id)
+      claim_record.update_columns(lease_expires_at: 5.minutes.ago)
+
+      takeover_result = Queue.new
+      takeover_thread = Thread.new do
+        Thread.current.report_on_exception = false
+        ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do
+          takeover_result << claim(token, key: idempotency_key, recipients: recipients_input)
+        end
+      rescue StandardError => e
+        takeover_result << e
+      ensure
+        ActiveRecord::Base.connection_pool.release_connection
+      end
+
+      b_outcome = takeover_result.pop(timeout: RACE_TIMEOUT)
+      takeover_thread.join(RACE_TIMEOUT)
+      expect(b_outcome).to be_a(Sponsors::ClaimService::ClaimResult)
+      expect(b_outcome.replayed).to be(false)
+
+      # Now resume stale worker A; it must fail lease ownership and leave B's completed claim intact
+      resume_stale << :go
+      a_outcome = stale_result.pop(timeout: RACE_TIMEOUT)
+      stale_thread.join(RACE_TIMEOUT)
+
+      expect(a_outcome).to be_a(Sponsors::PackageManager::Invalid)
+      expect(a_outcome.message).to include("lease expired")
       expect(SponsorClaim.count).to eq(1)
       expect(claim_record.reload.status_completed?).to be(true)
+      expect(claim_record.lease_owner_digest).to be_nil
+      expect(claim_record.blind_receipt).to eq(b_outcome.blind_receipt)
       expect(Order.where(source: "sponsor_claim").count).to eq(1)
+    ensure
+      [stale_thread, takeover_thread].compact.each do |t|
+        t.kill if t.alive?
+        t.join(5)
+      end
     end
   end
 
   describe "opposite cross-event input order (deadlock-free)" do
-    it "both succeed without deadlock" do
+    it "both succeed concurrently on separate connections without deadlock" do
       event2 = create(:event, :published, organization: organization, max_capacity: 50)
       type2 = create(:ticket_type, event: event2, name: "VIP", price_cents: 10000, quantity_available: 10)
       hold1 = hold_for(type, quantity: 10)
@@ -153,21 +196,67 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
       link = Sponsors::ClaimLinkManager.create!(SponsorPackage.find(pkg.id), actor: actor)
       token = link.raw_token
 
-      r1 = claim(token, key: "order-a", recipients: [
-        { name: "Ana", email: "ana@test.com", lines: [
-          { allocation_id: hold1.id, quantity: 1 }, { allocation_id: hold2.id, quantity: 1 }
-        ] }
-      ])
+      contenders = [
+        -> {
+          claim(token, key: "order-a", recipients: [
+            { name: "Ana", email: "ana@test.com", lines: [
+              { allocation_id: hold1.id, quantity: 1 }, { allocation_id: hold2.id, quantity: 1 }
+            ] }
+          ])
+        },
+        -> {
+          claim(token, key: "order-b", recipients: [
+            { name: "Ben", email: "ben@test.com", lines: [
+              { allocation_id: hold2.id, quantity: 1 }, { allocation_id: hold1.id, quantity: 1 }
+            ] }
+          ])
+        }
+      ]
 
-      r2 = claim(token, key: "order-b", recipients: [
-        { name: "Ben", email: "ben@test.com", lines: [
-          { allocation_id: hold2.id, quantity: 1 }, { allocation_id: hold1.id, quantity: 1 }
-        ] }
-      ])
+      workers = []
+      ApplicationRecord.transaction do
+        # Hold the lower-ID event row lock so both contenders block at the contested lock
+        first_event = [event, event2].min_by(&:id)
+        first_event.lock!("FOR NO KEY UPDATE")
+        observer = ApplicationRecord.connection
+        owner_pid = observer.select_value("SELECT pg_backend_pid()")
 
+        contenders.each do |work|
+          pids = Queue.new
+          worker = Thread.new do
+            Thread.current.report_on_exception = false
+            ApplicationRecord.connection_pool.with_connection(prevent_permanent_checkout: true) do |conn|
+              pids << conn.select_value("SELECT pg_backend_pid()")
+              work.call
+            end
+          ensure
+            ApplicationRecord.connection_pool.release_connection
+          end
+          workers << worker
+          worker_pid = pids.pop(timeout: RACE_TIMEOUT) || raise("worker never started")
+          expect(worker_pid).not_to eq(owner_pid)
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + RACE_TIMEOUT
+          until observer.select_value("SELECT cardinality(pg_blocking_pids(#{worker_pid.to_i})) > 0")
+            raise "Contender finished before blocking: #{worker.value.inspect}" unless worker.alive?
+            raise "Timed out waiting for contender to block" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+            sleep 0.02
+          end
+        end
+      end
+
+      r1, r2 = workers.map { |w| Timeout.timeout(RACE_TIMEOUT) { w.value } }
+
+      expect(r1).to be_a(Sponsors::ClaimService::ClaimResult)
+      expect(r2).to be_a(Sponsors::ClaimService::ClaimResult)
       expect(r1.replayed).to be(false)
       expect(r2.replayed).to be(false)
       expect(Order.where(source: "sponsor_claim").count).to eq(4)
+    ensure
+      workers&.each do |w|
+        w.kill if w.alive?
+        w.join(5)
+      end
     end
   end
 end

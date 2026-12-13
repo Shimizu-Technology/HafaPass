@@ -3,8 +3,10 @@
 class SponsorClaimLink < ApplicationRecord
   TOKEN_PURPOSE = "sponsor-claim"
   MIN_SECRET_BYTES = 32
+  MAX_SECRET_VERSION = 2_147_483_647
 
   class MissingSecretError < StandardError; end
+  class TokenVerificationError < StandardError; end
 
   belongs_to :sponsor_package
   belongs_to :created_by_user, class_name: "User", optional: true
@@ -12,7 +14,8 @@ class SponsorClaimLink < ApplicationRecord
 
   validates :token_digest, presence: true, uniqueness: true, length: { is: 64 }
   validates :token_salt, presence: true, length: { is: 64 }
-  validates :secret_version, presence: true, numericality: { only_integer: true, greater_than: 0 }
+  validates :secret_version, presence: true,
+    numericality: { only_integer: true, greater_than: 0, less_than_or_equal_to: MAX_SECRET_VERSION }
   validates :generation, presence: true, numericality: { only_integer: true, greater_than: 0 }
   validates :expires_at, presence: true
 
@@ -24,14 +27,16 @@ class SponsorClaimLink < ApplicationRecord
       return 1 if raw.blank?
 
       version = Integer(raw, exception: false)
-      raise MissingSecretError, "SPONSOR_CLAIM_LINK_SECRET_VERSION must be a positive integer" unless version&.positive?
+      unless version&.between?(1, MAX_SECRET_VERSION)
+        raise MissingSecretError, "SPONSOR_CLAIM_LINK_SECRET_VERSION must be an integer between 1 and #{MAX_SECRET_VERSION}"
+      end
 
       version
     end
 
     def signing_key(version = current_secret_version)
       ver = Integer(version, exception: false)
-      raise MissingSecretError, "Invalid sponsor claim link secret version" unless ver&.positive?
+      raise MissingSecretError, "Invalid sponsor claim link secret version" unless ver&.between?(1, MAX_SECRET_VERSION)
 
       secret = secret_for_version(ver)
       if secret.present? && secret.bytesize >= MIN_SECRET_BYTES
@@ -99,8 +104,18 @@ class SponsorClaimLink < ApplicationRecord
     active? && !expired?(at: at)
   end
 
+  # When rotating SPONSOR_CLAIM_LINK_SECRET_VERSION, retain previous
+  # SPONSOR_CLAIM_LINK_SECRET_V<n> keys while existing links still need reveal.
   def claim_url
-    "#{PublicSiteUrl.frontend}/claim#token=#{raw_token}"
+    token = raw_token
+    if token_digest.present?
+      derived_digest = self.class.digest_token(token)
+      unless ActiveSupport::SecurityUtils.secure_compare(token_digest, derived_digest)
+        raise TokenVerificationError,
+          "Derived sponsor claim token does not match saved digest for secret version #{secret_version}"
+      end
+    end
+    "#{PublicSiteUrl.frontend}/claim#token=#{token}"
   end
 
   def revoke!(at: Time.current)
@@ -114,6 +129,9 @@ class SponsorClaimLink < ApplicationRecord
   def set_token_fields
     self.token_salt ||= SecureRandom.hex(32)
     self.secret_version ||= self.class.current_secret_version
-    self.token_digest = self.class.digest_token(raw_token) if sponsor_package_id.present? && token_salt.present?
+    return unless sponsor_package_id.present? && token_salt.present?
+    return unless secret_version.is_a?(Integer) && secret_version.between?(1, MAX_SECRET_VERSION)
+
+    self.token_digest = self.class.digest_token(raw_token)
   end
 end

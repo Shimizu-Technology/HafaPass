@@ -2811,7 +2811,7 @@
       "never_fulfilled_at": "non-personal",
       "fulfilled_by_payment_id": "non-personal",
       "sales_location": "non-personal",
-      "sponsor_claim_id": "system",
+      "sponsor_claim_id": "non-personal",
       "sponsor_claim_recipient_ordinal": "non-personal"
     },
     "organization_invitation_dispatches": {

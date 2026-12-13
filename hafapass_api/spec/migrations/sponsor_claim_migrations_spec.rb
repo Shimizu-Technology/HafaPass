@@ -53,3 +53,34 @@ RSpec.describe "Sponsor claim migrations schema" do
     expect(pending_migrations).to be_empty, "#{pending_migrations.map(&:version).join(', ')} pending"
   end
 end
+
+RSpec.describe "Sponsor claim migration retry safety", :non_transactional do
+  self.use_transactional_tests = false
+
+  let(:connection) { ActiveRecord::Base.connection }
+
+  before(:all) do
+    require Rails.root.join("db/migrate/20261204051100_add_sponsor_claim_to_orders")
+    require Rails.root.join("db/migrate/20261204051200_validate_sponsor_claim_constraints")
+  end
+
+  it "rebuilds invalid concurrent indexes and is idempotent on CHECK constraint rerun" do
+    index_name = "index_orders_on_sponsor_claim_event_ordinal"
+    connection.execute(
+      "UPDATE pg_index SET indisvalid = false WHERE indexrelid = '#{index_name}'::regclass"
+    )
+    invalid_index = connection.indexes(:orders).find { |idx| idx.name == index_name }
+    expect(invalid_index).to be_present
+    expect(invalid_index.valid?).to be(false)
+
+    AddSponsorClaimToOrders.new.migrate(:up)
+    ValidateSponsorClaimConstraints.new.migrate(:up)
+
+    %w[index_orders_on_sponsor_claim_event_ordinal index_orders_on_sponsor_claim_id].each do |name|
+      rebuilt = connection.indexes(:orders).find { |idx| idx.name == name }
+      expect(rebuilt).to be_present
+      expect(rebuilt.valid?).to be(true)
+    end
+    expect(connection.check_constraint_exists?(:orders, name: "orders_sponsor_claim_fields_together")).to be(true)
+  end
+end

@@ -362,7 +362,7 @@ describe('Sponsors workspace', () => {
       expect(screen.getByRole('button', { name: 'Revoke link' })).toBeTruthy()
     })
 
-    it('reveals the claim URL on click', async () => {
+    it('reveals the claim URL with an accessible label on click', async () => {
       openWithClaimLink({ claim_link_active: true })
       apiClient.request.mockResolvedValueOnce({ data: { claim_url: 'https://app.test/claim#token=abc123' } })
       const user = userEvent.setup()
@@ -371,6 +371,16 @@ describe('Sponsors workspace', () => {
       await user.click(screen.getByRole('button', { name: 'Reveal link' }))
       await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(1))
       expect(apiClient.request.mock.calls[0][0].method).toBe('get')
+      expect(await screen.findByLabelText('Claim URL')).toHaveValue('https://app.test/claim#token=abc123')
+    })
+
+    it('shows expired state without reveal/copy when link is active but cutoff has passed', async () => {
+      openWithClaimLink({ claim_link_active: true, cutoff: true })
+      mount()
+      await waitFor(() => expect(screen.getByText(/expired.*Extend the package deadline/i)).toBeTruthy())
+      expect(screen.queryByRole('button', { name: 'Reveal link' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Rotate link' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Revoke link' })).toBeTruthy()
     })
 
     it('shows hint when package is not open', async () => {

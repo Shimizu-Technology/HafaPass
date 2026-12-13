@@ -293,17 +293,25 @@ function ClaimLinkPanel({ item, busy, mutate }) {
   const revealLink = () => mutate('get', `${path}/claim_link`, undefined, response => setUrl(response.data.claim_url))
   const copyUrl = () => { if (url) navigator.clipboard?.writeText(url) }
 
+  const linkExpired = Boolean(item.claim_link_active && item.cutoff)
+  const linkShareable = Boolean(item.claim_link_active && !item.cutoff)
+
   return <section className="card space-y-3 p-4 sm:p-5" aria-label="Public claim link">
     <h3 className="text-sm font-semibold">Public claim link</h3>
-    {item.claim_link_active ? <>
+    {linkShareable ? <>
       <p className="text-sm text-neutral-600">An active claim link exists. Share it so recipients can claim their tickets.</p>
       {url && <div className="flex items-center gap-2">
-        <input readOnly value={url} className="input min-w-0 flex-1 text-xs" />
+        <input readOnly value={url} aria-label="Claim URL" className="input min-w-0 flex-1 text-xs" />
         <button type="button" className="btn-secondary" disabled={busy} onClick={copyUrl}>Copy</button>
       </div>}
       <div className="flex flex-wrap gap-2">
         {!url && <button type="button" className="btn-secondary" disabled={busy} onClick={revealLink}>Reveal link</button>}
         <button type="button" className="btn-secondary" disabled={busy} onClick={rotateLink}>Rotate link</button>
+        <button type="button" className="btn-secondary text-red-700" disabled={busy} onClick={revokeLink}>Revoke link</button>
+      </div>
+    </> : linkExpired ? <>
+      <p className="text-sm text-neutral-600">This claim link has expired. Extend the package deadline before sharing.</p>
+      <div className="flex flex-wrap gap-2">
         <button type="button" className="btn-secondary text-red-700" disabled={busy} onClick={revokeLink}>Revoke link</button>
       </div>
     </> : <>

@@ -184,5 +184,67 @@ RSpec.describe "Sponsor Claims API", type: :request do
 
       expect(response).to have_http_status(:unprocessable_entity)
     end
+
+    it "returns 422 validation JSON for malformed array age_acknowledgement" do
+      hold, link = setup_package!
+
+      post "/api/v1/sponsor_claims", params: {
+        token: link.raw_token,
+        idempotency_key: "claim-malformed-age",
+        recipients: [{ name: "Ana", email: "ana@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }],
+        age_acknowledgement: []
+      }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("invalid_age_acknowledgement")
+    end
+
+    it "returns 422 validation JSON for CheckoutError from invalid age scope entry" do
+      event.update!(age_restriction: :twenty_one_plus)
+      hold, link = setup_package!
+
+      post "/api/v1/sponsor_claims", params: {
+        token: link.raw_token,
+        idempotency_key: "claim-missing-disclosure",
+        recipients: [{ name: "Ana", email: "ana@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }],
+        age_acknowledgement: {
+          confirmed: true,
+          scope: [{ selling_ticket_type_id: type.id, admission_event_id: event.id, min_age: 21, rule_version: 1 }]
+        }
+      }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("disclosure_version")
+    end
+  end
+
+  describe "organizer attendee detail authorization for sponsor-claim orders" do
+    it "hides recipient name and email without view_attendees and exposes them with view_attendees" do
+      hold, link = setup_package!
+
+      post "/api/v1/sponsor_claims", params: {
+        token: link.raw_token,
+        idempotency_key: "claim-authz-1",
+        recipients: [{ name: "Ana Cruz", email: "ana@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+      }, as: :json
+      expect(response).to have_http_status(:created)
+
+      finance_user = create(:user)
+      create(:organization_membership, organization: organization, user: finance_user, role: :finance)
+      finance_headers = auth_headers(finance_user).merge("X-Organization-Id" => organization.id.to_s)
+
+      get "/api/v1/organizer/events/#{event.id}/attendees", params: { view: "orders" }, headers: finance_headers
+      expect(response).to have_http_status(:ok)
+      finance_row = response.parsed_body.fetch("attendees").sole
+      expect(finance_row).not_to have_key("attendee_name")
+      expect(finance_row).not_to have_key("attendee_email")
+
+      manager_headers = auth_headers(actor).merge("X-Organization-Id" => organization.id.to_s)
+      get "/api/v1/organizer/events/#{event.id}/attendees", params: { view: "orders" }, headers: manager_headers
+      expect(response).to have_http_status(:ok)
+      manager_row = response.parsed_body.fetch("attendees").sole
+      expect(manager_row["attendee_name"]).to eq("Ana Cruz")
+      expect(manager_row["attendee_email"]).to eq("ana@test.com")
+    end
   end
 end

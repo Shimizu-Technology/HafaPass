@@ -241,7 +241,7 @@
     "checkEmail": "Each recipient will receive their tickets by email.",
     "ticketCount": "{{count}} ticket(s)",
     "ageCheckbox": "I confirm that all recipients meet the minimum age requirements and will present valid photo ID at the door.",
-    "claimConflict": "This claim key was already used. Your form has been reset for a new attempt.",
+    "claimConflict": "This claim key was already used. Review your details and try again.",
     "claimInProgress": "This claim is being processed. Please wait a moment and try again."
   }
 }

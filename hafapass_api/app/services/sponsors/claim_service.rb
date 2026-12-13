@@ -148,13 +148,14 @@ module Sponsors
     private
 
     def normalize_age_acknowledgement(input)
-      return nil unless input.is_a?(Hash)
+      return nil if input.nil? || input == ""
+      return nil unless input.is_a?(Hash) && input.any?
 
-      confirmed = input["confirmed"] || input[:confirmed]
-      scope = input["scope"] || input[:scope]
-      return nil unless confirmed && scope.is_a?(Array)
-
-      { "confirmed" => confirmed, "scope" => scope.map { |s| s.is_a?(Hash) ? s.transform_keys(&:to_s) : s } }
+      normalized = input.transform_keys(&:to_s)
+      if normalized["scope"].is_a?(Array)
+        normalized["scope"] = normalized["scope"].map { |s| s.is_a?(Hash) ? s.transform_keys(&:to_s) : s }
+      end
+      normalized
     end
 
     def validate_inputs!
@@ -267,6 +268,7 @@ module Sponsors
         end
 
         check_package_caps!(package, entries, holds, types)
+        validated_age_ack = validate_claim_age_acknowledgement!(requested, holds, types, events)
         allocations_by_type_id = holds.values.index_by(&:ticket_type_id)
         tiers_by_type_id = lock_active_tiers!(allocations_by_type_id.keys.map { |id| types.fetch(id) }, at: at)
 
@@ -281,6 +283,9 @@ module Sponsors
                 request_digest: request_digest
               )
 
+              order_ticket_type_ids = event_lines.map { |alloc_id, _qty| holds.fetch(alloc_id).ticket_type_id }.uniq
+              order_age_ack = project_age_acknowledgement(validated_age_ack, order_ticket_type_ids)
+
               order = Commerce::OrderCreator.call(
                 event: events.fetch(event_id),
                 line_items: event_lines.map { |alloc_id, qty|
@@ -289,7 +294,7 @@ module Sponsors
                 buyer_email: entry[:email], buyer_name: entry[:name], buyer_phone: entry[:phone],
                 payment_required: false, service_fee: false, complimentary: true,
                 source: SPONSOR_CLAIM_SOURCE, sponsor_comp_context: context,
-                age_acknowledgement: @age_acknowledgement
+                age_acknowledgement: order_age_ack
               ).order
 
               order.update_columns(sponsor_claim_id: claim.id,
@@ -322,6 +327,9 @@ module Sponsors
           link.reload.lock!
           package.reload
           recheck_credential!(link, package)
+          if claim.status_processing? && claim.sponsor_claim_link_id != link.id
+            claim.update!(sponsor_claim_link_id: link.id)
+          end
 
           yield events, types, holds
         end
@@ -369,7 +377,45 @@ module Sponsors
       end
     end
 
+    def validate_claim_age_acknowledgement!(requested, holds, types, events)
+      normalized = begin
+        AgeRestrictions::Acknowledgement.normalize(@age_acknowledgement)
+      rescue AgeRestrictions::Acknowledgement::InvalidError => e
+        raise Commerce::OrderCreator::CheckoutError, e.message
+      end
+      return nil unless normalized
+
+      selected_type_ids = requested.keys.map { |alloc_id| holds.fetch(alloc_id).ticket_type_id }.uniq
+      current_entries = selected_type_ids.flat_map do |tt_id|
+        ticket_type = types.fetch(tt_id)
+        AgeRestrictions::Resolver.resolve_scope(
+          event: events.fetch(ticket_type.event_id),
+          ticket_types: [ticket_type],
+          events_by_id: events
+        )
+      end.uniq { |entry| [entry["selling_ticket_type_id"], entry["admission_event_id"]] }
+
+      if normalized.fetch("scope") != AgeRestrictions::Resolver.comparable_scope(current_entries)
+        raise Commerce::OrderCreator::AgeConfirmationRefreshRequired,
+          AgeRestrictions::Resolver::REFRESH_REQUIRED_MESSAGE
+      end
+
+      normalized
+    end
+
+    def project_age_acknowledgement(validated_age_ack, ticket_type_ids)
+      return nil unless validated_age_ack
+
+      projected_scope = validated_age_ack.fetch("scope").select do |entry|
+        ticket_type_ids.include?(entry["selling_ticket_type_id"])
+      end
+      return nil if projected_scope.empty?
+
+      { "confirmed" => true, "scope" => projected_scope }
+    end
+
     def release_or_reject_lease(claim, reject:)
+      claim&.reload
       return unless @lease_owner_digest && claim&.status_processing?
       return unless claim.owns_lease?(@lease_owner_digest)
 

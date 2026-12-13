@@ -136,33 +136,41 @@ describe('SponsorClaimPage', () => {
     expect(submitButton.disabled).toBe(false)
   })
 
-  it('handles age_confirmation_refresh_required by re-running lookup and rotating key', async () => {
+  it('handles age_confirmation_refresh_required by preserving recipient input, resetting checkbox, and rotating key', async () => {
     window.location.hash = '#token=test-token-123'
     const lookupWithAge = {
       ...lookupResponse,
-      age_requirements: [{ event_id: 1, min_age: 18, rule_version: 1 }],
+      age_requirements: [{ selling_ticket_type_id: 1, admission_event_id: 1, min_age: 18, rule_version: 1, disclosure_version: 'age-photo-id-v1' }],
     }
     const refreshedLookup = {
       ...lookupResponse,
-      age_requirements: [{ event_id: 1, min_age: 18, rule_version: 2 }],
+      age_requirements: [{ selling_ticket_type_id: 1, admission_event_id: 1, min_age: 18, rule_version: 2, disclosure_version: 'age-photo-id-v1' }],
     }
     apiClient.post
       .mockResolvedValueOnce({ data: lookupWithAge })
-      .mockRejectedValueOnce({ response: { data: { error: 'Please refresh', code: 'age_confirmation_refresh_required' } } })
+      .mockRejectedValueOnce({ response: { status: 422, data: { error: 'Please refresh', code: 'age_confirmation_refresh_required' } } })
       .mockResolvedValueOnce({ data: refreshedLookup })
 
     mount()
     const user = userEvent.setup()
 
     await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
-    await user.type(screen.getByPlaceholderText('Full name'), 'Ana')
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
     await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.type(screen.getByPlaceholderText('Phone (optional)'), '671-555-0100')
+    const qtyInput = screen.getByLabelText('GA quantity for Recipient 1')
+    await user.clear(qtyInput)
+    await user.type(qtyInput, '3')
     await user.click(screen.getByRole('checkbox'))
 
     await user.click(screen.getByText('Claim Tickets'))
 
     await waitFor(() => expect(screen.getByText('Please refresh to confirm age')).toBeTruthy())
     expect(screen.getByRole('checkbox').checked).toBe(false)
+    expect(screen.getByPlaceholderText('Full name').value).toBe('Ana Cruz')
+    expect(screen.getByPlaceholderText('Email address').value).toBe('ana@test.com')
+    expect(screen.getByPlaceholderText('Phone (optional)').value).toBe('671-555-0100')
+    expect(screen.getByLabelText('GA quantity for Recipient 1').value).toBe('3')
     expect(apiClient.post).toHaveBeenCalledTimes(3)
     expect(apiClient.post.mock.calls[2][0]).toBe('/sponsor_claims/lookup')
   })
@@ -293,5 +301,69 @@ describe('SponsorClaimPage', () => {
 
     const secondCallKey = apiClient.post.mock.calls[2][1].idempotency_key
     expect(secondCallKey).toBe(firstCallKey)
+  })
+
+  it('locks form edits and retains payload/key after an ambiguous timeout until recovered', async () => {
+    window.location.hash = '#token=test-token-123'
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce(new Error('Network Error'))
+      .mockResolvedValueOnce({ data: { ...receiptResponse, replayed: true } })
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+
+    await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
+    expect(screen.getByPlaceholderText('Phone (optional)').closest('fieldset').disabled).toBe(true)
+
+    const firstPayload = apiClient.post.mock.calls[1][1]
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByText('Tickets already claimed')).toBeTruthy())
+
+    const secondPayload = apiClient.post.mock.calls[2][1]
+    expect(secondPayload).toEqual(firstPayload)
+  })
+
+  it('filters submitted age_acknowledgement.scope to only selected ticket types', async () => {
+    window.location.hash = '#token=test-token-123'
+    const multiTypeLookup = {
+      ...lookupResponse,
+      lines: [
+        { allocation_id: 10, ticket_type_id: 1, ticket_type_name: 'GA 21+', event_id: 1, quantity_available: 5, per_type_cap: null },
+        { allocation_id: 11, ticket_type_id: 2, ticket_type_name: 'VIP 18+', event_id: 2, quantity_available: 5, per_type_cap: null },
+      ],
+      age_requirements: [
+        { selling_ticket_type_id: 1, admission_event_id: 1, min_age: 21, rule_version: 1, disclosure_version: 'age-photo-id-v1' },
+        { selling_ticket_type_id: 2, admission_event_id: 2, min_age: 18, rule_version: 1, disclosure_version: 'age-photo-id-v1' },
+      ],
+    }
+    apiClient.post
+      .mockResolvedValueOnce({ data: multiTypeLookup })
+      .mockResolvedValueOnce({ data: receiptResponse })
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByLabelText('GA 21+ quantity for Recipient 1')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+
+    // Zero out VIP 18+ so only GA 21+ is selected
+    const vipQty = screen.getByLabelText('VIP 18+ quantity for Recipient 1')
+    await user.clear(vipQty)
+    await user.type(vipQty, '0')
+    await user.click(screen.getByRole('checkbox'))
+    await user.click(screen.getByText('Claim Tickets'))
+
+    await waitFor(() => expect(screen.getByText('Tickets claimed successfully!')).toBeTruthy())
+    const submitted = apiClient.post.mock.calls[1][1]
+    expect(submitted.age_acknowledgement.scope).toEqual([
+      { selling_ticket_type_id: 1, admission_event_id: 1, min_age: 21, rule_version: 1, disclosure_version: 'age-photo-id-v1' },
+    ])
   })
 })

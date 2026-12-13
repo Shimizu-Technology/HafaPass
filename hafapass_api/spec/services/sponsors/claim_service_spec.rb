@@ -181,20 +181,43 @@ RSpec.describe Sponsors::ClaimService do
       expect(orders.map(&:event_id).uniq.sort).to eq([event.id, event2.id].sort)
     end
 
-    it "rolls back all orders on failure at the last recipient" do
-      hold = hold_for(quantity: 3)
-      link_and_open!(hold)
-      link = create_claim_link!
+    it "rolls back all orders, tickets, holds, access records, and deliveries when a later recipient fails checkout" do
+      event2 = create(:event, :published, organization: organization, max_capacity: 50, age_restriction: :twenty_one_plus)
+      type2 = create(:ticket_type, event: event2, name: "21+ VIP", price_cents: 10000, quantity_available: 10)
+      hold1 = hold_for(type, quantity: 5)
+      hold2 = hold_for(type2, quantity: 5)
+      series = create(:event_series, organization: organization, events: [event, event2])
+      pkg = organization.sponsor_packages.create!(
+        name: "Rollback Pkg", sponsor: sponsor, event_series: series,
+        claim_deadline_at: 3.days.from_now.change(usec: 0)
+      )
+      mgr = Sponsors::PackageManager.new(pkg, actor: actor)
+      mgr.link!(hold1)
+      mgr.link!(hold2)
+      mgr.open!
+      link = Sponsors::ClaimLinkManager.create!(SponsorPackage.find(pkg.id), actor: actor)
+
+      allow(AgeRestrictions::Resolver).to receive(:enforcement_enabled?).and_return(true)
 
       expect {
-        claim(link.raw_token, recipients: [
-          recipient("Ana", "ana@test.com", [hold, 2]),
-          recipient("Ben", "ben@test.com", [hold, 2])
-        ])
-      }.to raise_error(Sponsors::PackageManager::Invalid, /not enough/)
+        described_class.claim(
+          raw_token: link.raw_token,
+          idempotency_key: "rollback-multi",
+          recipients: [
+            recipient("Ana", "ana@test.com", [hold1, 2]),
+            recipient("Ben", "ben@test.com", [hold2, 1])
+          ],
+          lines: []
+        )
+      }.to raise_error(Commerce::OrderCreator::AgeConfirmationRefreshRequired)
 
       expect(Order.where(source: "sponsor_claim").count).to eq(0)
-      expect(hold.reload.issued_quantity).to eq(0)
+      expect(OrderItem.count).to eq(0)
+      expect(Ticket.count).to eq(0)
+      expect(CheckoutAttempt.count).to eq(0)
+      expect(hold1.reload.issued_quantity).to eq(0)
+      expect(hold2.reload.issued_quantity).to eq(0)
+      expect(MessageDelivery.count).to eq(0)
     end
 
     it "rejects cross-package line IDs" do
@@ -368,6 +391,203 @@ RSpec.describe Sponsors::ClaimService do
       }.to raise_error(Sponsors::PackageManager::Invalid, /not available/)
     end
 
+    it "rebinds a retried processing claim to the rotated link so replay and delivery use the new link" do
+      hold = hold_for(quantity: 1)
+      link_and_open!(hold)
+      link_a = create_claim_link!
+
+      # Trigger a transient failure (exceeds hold stock) that creates a processing claim on link A
+      recipients = [recipient("Ana", "ana@test.com", [hold, 2])]
+      expect {
+        claim(link_a.raw_token, key: "retry-rotate-1", recipients: recipients)
+      }.to raise_error(Sponsors::PackageManager::Invalid, /not enough/)
+
+      claim_record = SponsorClaim.last
+      expect(claim_record.status_processing?).to be(true)
+      expect(claim_record.sponsor_claim_link_id).to eq(link_a.id)
+
+      # Increase stock on hold so retry succeeds, then rotate link A -> link B
+      hold.update_columns(quantity: 5)
+      link_b = Sponsors::ClaimLinkManager.rotate!(SponsorPackage.find(package.id), actor: actor)
+
+      result = claim(link_b.raw_token, key: "retry-rotate-1", recipients: recipients)
+      expect(result.replayed).to be(false)
+      expect(claim_record.reload.sponsor_claim_link_id).to eq(link_b.id)
+
+      replay = claim(link_b.raw_token, key: "retry-rotate-1", recipients: recipients)
+      expect(replay.replayed).to be(true)
+      expect(replay.blind_receipt).to eq(result.blind_receipt)
+
+      order = Order.find_by!(sponsor_claim_id: claim_record.id)
+      expect(described_class.delivery_eligible?(order)).to be(true)
+    end
+
+    it "projects age acknowledgement per order for multi-event and partial-type restricted packages" do
+      event.update!(age_restriction: :twenty_one_plus)
+      event2 = create(:event, :published, organization: organization, max_capacity: 50, age_restriction: :eighteen_plus)
+      type2 = create(:ticket_type, event: event2, name: "18+ GA", price_cents: 5000, quantity_available: 10)
+      hold1 = hold_for(type, quantity: 10)
+      hold2 = hold_for(type2, quantity: 10)
+      series = create(:event_series, organization: organization, events: [event, event2])
+      pkg = organization.sponsor_packages.create!(
+        name: "Age Multi Pkg", sponsor: sponsor, event_series: series,
+        claim_deadline_at: 3.days.from_now.change(usec: 0)
+      )
+      mgr = Sponsors::PackageManager.new(pkg, actor: actor)
+      mgr.link!(hold1)
+      mgr.link!(hold2)
+      mgr.open!
+      link = Sponsors::ClaimLinkManager.create!(SponsorPackage.find(pkg.id), actor: actor)
+
+      allow(AgeRestrictions::Resolver).to receive(:enforcement_enabled?).and_return(true)
+
+      # Claim across both restricted events
+      event1_rule_version = event.reload.age_rule_version
+      event2_rule_version = event2.reload.age_rule_version
+      combined_ack = {
+        confirmed: true,
+        scope: [
+          { selling_ticket_type_id: type.id, admission_event_id: event.id, min_age: 21, rule_version: event1_rule_version, disclosure_version: "age-photo-id-v1" },
+          { selling_ticket_type_id: type2.id, admission_event_id: event2.id, min_age: 18, rule_version: event2_rule_version, disclosure_version: "age-photo-id-v1" }
+        ]
+      }
+      result = described_class.claim(
+        raw_token: link.raw_token, idempotency_key: "age-both-events",
+        recipients: [recipient("Ana", "ana@test.com", [hold1, 1], [hold2, 1])],
+        lines: [], age_acknowledgement: combined_ack
+      )
+      expect(result.replayed).to be(false)
+      expect(Order.where(source: "sponsor_claim", event: event).sole.age_acknowledgement_scope.size).to eq(1)
+      expect(Order.where(source: "sponsor_claim", event: event2).sole.age_acknowledgement_scope.size).to eq(1)
+
+      # Claim only one of the two restricted ticket types
+      partial_ack = {
+        confirmed: true,
+        scope: [
+          { selling_ticket_type_id: type.id, admission_event_id: event.id, min_age: 21, rule_version: event1_rule_version, disclosure_version: "age-photo-id-v1" }
+        ]
+      }
+      partial = described_class.claim(
+        raw_token: link.raw_token, idempotency_key: "age-partial-type",
+        recipients: [recipient("Ben", "ben@test.com", [hold1, 1])],
+        lines: [], age_acknowledgement: partial_ack
+      )
+      expect(partial.replayed).to be(false)
+
+      # Stale rule_version still triggers AgeConfirmationRefreshRequired
+      stale_ack = {
+        confirmed: true,
+        scope: [
+          { selling_ticket_type_id: type.id, admission_event_id: event.id, min_age: 21, rule_version: 99, disclosure_version: "age-photo-id-v1" }
+        ]
+      }
+      expect {
+        described_class.claim(
+          raw_token: link.raw_token, idempotency_key: "age-stale-rule",
+          recipients: [recipient("Cara", "cara@test.com", [hold1, 1])],
+          lines: [], age_acknowledgement: stale_ack
+        )
+      }.to raise_error(Commerce::OrderCreator::AgeConfirmationRefreshRequired)
+    end
+
+    it "reloads claim and releases lease when audit write fails after complete!" do
+      hold = hold_for
+      link_and_open!(hold)
+      link = create_claim_link!
+
+      allow(AuditLogger).to receive(:record!).and_call_original
+      allow(AuditLogger).to receive(:record!).with(hash_including(action: "sponsor_package.claim_issued"))
+        .and_raise(RuntimeError, "audit write failed")
+
+      expect {
+        claim(link.raw_token, key: "audit-fail-1", recipients: [recipient("Ana", "ana@test.com", [hold, 1])])
+      }.to raise_error(RuntimeError, "audit write failed")
+
+      claim_record = SponsorClaim.last
+      expect(claim_record.status_processing?).to be(true)
+      expect(claim_record.lease_owner_digest).to be_nil
+      expect(claim_record.lease_expires_at).to be_nil
+    end
+
+    it "does not allow a stale owner to clear a successor's lease" do
+      hold = hold_for
+      link_and_open!(hold)
+      link = create_claim_link!
+
+      owner_a = Digest::SHA256.hexdigest("owner-a")
+      owner_b = Digest::SHA256.hexdigest("owner-b")
+      claim_record = SponsorClaim.create!(
+        sponsor_package: package, sponsor_claim_link: link,
+        claim_key_digest: Digest::SHA256.hexdigest("k1"),
+        request_digest: Digest::SHA256.hexdigest("r1"),
+        lease_owner_digest: owner_a, lease_expires_at: 2.minutes.from_now, status: :processing
+      )
+      stale_handle = SponsorClaim.find(claim_record.id)
+
+      # Successor B takes over in DB
+      claim_record.update!(lease_owner_digest: owner_b, lease_expires_at: 2.minutes.from_now)
+
+      expect(stale_handle.release_lease!(owner_a)).to be(false)
+      expect(claim_record.reload.lease_owner_digest).to eq(owner_b)
+
+      # Original owner B can still release its own lease
+      expect(claim_record.release_lease!(owner_b)).to be(true)
+      expect(claim_record.reload.lease_owner_digest).to be_nil
+    end
+
+    it "handles claim-link lifecycle: rotation, close+reopen, deadline extend, expired reveal, and secret bounds" do
+      hold = hold_for
+      link_and_open!(hold)
+      link1 = create_claim_link!
+      old_token = link1.raw_token
+
+      # Rotation invalidates old token and issues working new token
+      link2 = Sponsors::ClaimLinkManager.rotate!(SponsorPackage.find(package.id), actor: actor)
+      expect { lookup(old_token) }.to raise_error(Sponsors::PackageManager::Invalid, /revoked/)
+      expect(lookup(link2.raw_token).package[:id]).to eq(package.id)
+
+      # Extending deadline updates active link expiry
+      new_deadline = 5.days.from_now.change(usec: 0)
+      manager.extend!(new_deadline)
+      expect(link2.reload.expires_at).to eq(new_deadline)
+
+      # Expired link is rejected by organizer reveal
+      link2.update_columns(expires_at: 1.hour.ago)
+      expect {
+        Sponsors::ClaimLinkManager.reveal(SponsorPackage.find(package.id), actor: actor)
+      }.to raise_error(Sponsors::PackageManager::Invalid, /expired/)
+      link2.update_columns(expires_at: new_deadline)
+
+      # Mismatched historical signing key is surfaced as organizer-facing Invalid error
+      allow(link2).to receive(:raw_token).and_return("wrong-derived-token")
+      allow_any_instance_of(SponsorClaimLink).to receive(:raw_token).and_return("wrong-derived-token")
+      expect {
+        Sponsors::ClaimLinkManager.reveal(SponsorPackage.find(package.id), actor: actor)
+      }.to raise_error(Sponsors::PackageManager::Invalid, /missing or mismatched/)
+      allow_any_instance_of(SponsorClaimLink).to receive(:raw_token).and_call_original
+
+      # Closing and reopening package revokes active link and does not restore it
+      token_before_close = link2.raw_token
+      manager.close!
+      manager.open!
+      expect(SponsorPackage.find(package.id).sponsor_claim_links.active).to be_empty
+      expect { lookup(token_before_close) }.to raise_error(Sponsors::PackageManager::Invalid, /revoked/)
+
+      # Secret version bounds reject out-of-range 32-bit values
+      invalid_link = package.sponsor_claim_links.build(generation: 99, expires_at: 2.days.from_now, secret_version: 2_147_483_648)
+      expect(invalid_link).not_to be_valid
+      expect(invalid_link.errors[:secret_version]).to be_present
+
+      allow(Rails).to receive(:env).and_return(ActiveSupport::StringInquirer.new("production"))
+      with_env = ENV.to_h
+      begin
+        ENV["SPONSOR_CLAIM_LINK_SECRET_VERSION"] = "2147483648"
+        expect(SponsorClaimLink.configured?).to be(false)
+      ensure
+        ENV.replace(with_env)
+      end
+    end
+
     it "redacts token and recipient data from filtered parameters" do
       filtered = Rails.application.config.filter_parameters
       filter = ActiveSupport::ParameterFilter.new(filtered)
@@ -397,8 +617,8 @@ RSpec.describe Sponsors::ClaimService do
     end
   end
 
-  describe "organizer recipient detail permission" do
-    it "requires view_attendees for organizer detail access" do
+  describe "persisted recipient details" do
+    it "persists recipient name and email on sponsor-claim orders" do
       hold = hold_for
       link_and_open!(hold)
       link = create_claim_link!
