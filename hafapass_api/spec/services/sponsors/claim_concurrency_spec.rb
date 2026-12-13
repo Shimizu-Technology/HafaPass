@@ -61,8 +61,11 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
 
       results = Queue.new
       barrier = Queue.new
+      t1 = nil
+      t2 = nil
 
       t1 = Thread.new do
+        Thread.current.report_on_exception = false
         ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do
           barrier.pop(timeout: RACE_TIMEOUT)
           results << [:t1, claim(token, key: "race-a", recipients: [recipient("Ana", "ana@test.com", hold, 1)])]
@@ -74,6 +77,7 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
       end
 
       t2 = Thread.new do
+        Thread.current.report_on_exception = false
         ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do
           barrier.pop(timeout: RACE_TIMEOUT)
           results << [:t2, claim(token, key: "race-b", recipients: [recipient("Ben", "ben@test.com", hold, 1)])]
@@ -86,7 +90,9 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
 
       barrier << :go
       barrier << :go
-      [t1, t2].each { |t| t.join(RACE_TIMEOUT * 2) }
+      [t1, t2].each do |t|
+        expect(t.join(RACE_TIMEOUT * 2)).to eq(t), "Timed out waiting for competing claim worker thread"
+      end
 
       outcomes = Array.new(2) { results.pop(timeout: 1) }.compact.to_h
       successes = outcomes.values.select { |v| v.is_a?(Sponsors::ClaimService::ClaimResult) }
@@ -96,6 +102,11 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
       expect(failures.size).to eq(1)
       expect(failures.first.message).to include("not enough")
       expect(Order.where(source: "sponsor_claim").count).to eq(1)
+    ensure
+      [t1, t2].compact.each do |t|
+        t.kill if t.alive?
+        t.join(5)
+      end
     end
   end
 

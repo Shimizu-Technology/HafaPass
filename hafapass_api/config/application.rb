@@ -42,9 +42,6 @@ module HafapassApi
     # Enforce the order-recovery 16 KB body limit before Rack::Attack and
     # before Rails parses request parameters.
     config.middleware.insert_before Rack::Head, OrderRecoveryBodyLimit
-    # Enforce bounded body limits and body-only token extraction on public
-    # sponsor claim endpoints before Rack::Attack and Rails param parsing.
-    config.middleware.insert_before Rack::Head, SponsorClaimBodyLimit
     # Enforce the bounded 5.5 MiB multipart body limit on roster CSV preview uploads
     # before Rack/Rails parses multipart parameters or writes temp files.
     config.middleware.insert_before ActionDispatch::ShowExceptions, RosterImportBodyLimit::NoStore
@@ -52,5 +49,9 @@ module HafapassApi
 
     # Enable Rack::Attack for rate limiting
     config.middleware.use Rack::Attack
+    # Enforce bounded body limits and valid JSON/form bodies on public sponsor
+    # claim endpoints after Rack::Attack IP throttles (so over-budget IPs get
+    # 429 without reading or parsing bodies) and before Rails param parsing.
+    config.middleware.insert_after Rack::Attack, SponsorClaimBodyLimit
   end
 end

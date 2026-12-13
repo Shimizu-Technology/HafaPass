@@ -99,6 +99,38 @@ RSpec.describe Sponsors::ClaimService do
 
       expect { lookup(link.raw_token) }.to raise_error(Sponsors::PackageManager::Invalid, /not available/)
     end
+
+    it "excludes deactivated required waivers while keeping active published required waivers visible" do
+      active_waiver = create(:event_waiver, event: event, title: "Active Waiver", required: true, active: true)
+      create(:event_waiver, event: event, title: "Inactive Waiver", required: true, active: false)
+      create(:event_waiver, event: event, title: "Optional Waiver", required: false, active: true)
+      hold = hold_for
+      link_and_open!(hold)
+      link = create_claim_link!
+
+      result = lookup(link.raw_token)
+
+      expect(result.waiver_requirements).to eq([
+        { event_id: event.id, waiver_id: active_waiver.id, title: "Active Waiver" }
+      ])
+    end
+
+    it "rechecks credentials under lock before committing an unseen-key tombstone on concurrent revocation" do
+      hold = hold_for
+      link_and_open!(hold)
+      link = create_claim_link!
+
+      allow(described_class).to receive(:insert_unseen_tombstone).and_wrap_original do |orig, pkg, l, digest|
+        SponsorClaimLink.where(id: l.id).update_all(revoked_at: Time.current)
+        orig.call(pkg, l, digest)
+      end
+
+      expect {
+        described_class.lookup(link.raw_token, idempotency_key: "concurrent-revoked-unseen")
+      }.to raise_error(Sponsors::PackageManager::Invalid, /revoked/)
+
+      expect(SponsorClaim.count).to eq(0)
+    end
   end
 
   describe ".claim" do
@@ -302,7 +334,8 @@ RSpec.describe Sponsors::ClaimService do
       link_and_open!(hold)
       link = create_claim_link!
 
-      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(false)
+      # Pass precheck, then toggle policy off before locked credential check inside issuance
+      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(true, false)
       expect {
         claim(link.raw_token, recipients: [recipient("Ana", "ana@test.com", [hold, 1])])
       }.to raise_error(Sponsors::PackageManager::Invalid, /not available/)
@@ -310,6 +343,72 @@ RSpec.describe Sponsors::ClaimService do
       claim_record = SponsorClaim.last
       expect(claim_record.status_processing?).to be(true)
       expect(claim_record.lease_owner_digest).to be_nil
+    end
+
+    it "rejects revoked links before creating a processing attempt or returning ClaimConflict" do
+      hold = hold_for(quantity: 5)
+      link_and_open!(hold)
+      link = create_claim_link!
+
+      # Commit an attempt while the link is live
+      claim(link.raw_token, key: "existing-before-revoke", recipients: [recipient("Ana", "ana@test.com", [hold, 1])])
+      initial_claim_count = SponsorClaim.count
+      expect(initial_claim_count).to eq(1)
+
+      link.revoke!
+
+      # New key on revoked link must NOT create a stray processing row
+      expect {
+        claim(link.raw_token, key: "brand-new-after-revoke", recipients: [recipient("Ben", "ben@test.com", [hold, 1])])
+      }.to raise_error(Sponsors::PackageManager::Invalid, /revoked/)
+      expect(SponsorClaim.count).to eq(initial_claim_count)
+
+      # Existing key with differing payload on revoked link must fail credential check (NOT ClaimConflict)
+      expect {
+        claim(link.raw_token, key: "existing-before-revoke", recipients: [recipient("Ben", "ben@test.com", [hold, 2])])
+      }.to raise_error(Sponsors::PackageManager::Invalid, /revoked/)
+      expect(SponsorClaim.count).to eq(initial_claim_count)
+    end
+
+    it "rolls back all recipients atomically if a later recipient's order expires before completing, while no-delay succeeds" do
+      hold = hold_for(quantity: 5)
+      link_and_open!(hold)
+      link = create_claim_link!
+      recipients_list = [
+        recipient("Ana", "ana@test.com", [hold, 2]),
+        recipient("Ben", "ben@test.com", [hold, 1])
+      ]
+
+      # Advance clock past the 1-minute free hold deadline right before the 2nd order completes
+      complete_calls = 0
+      allow(Commerce::OrderLifecycle).to receive(:complete!).and_wrap_original do |orig, *args, **kwargs|
+        complete_calls += 1
+        if complete_calls == 2
+          travel(2.minutes)
+        end
+        orig.call(*args, **kwargs)
+      end
+
+      expect {
+        claim(link.raw_token, key: "two-recip-hold-expiry", recipients: recipients_list)
+      }.to raise_error(Commerce::OrderCreator::TransientCheckoutError, /did not complete/)
+
+      expect(Order.where(source: "sponsor_claim").count).to eq(0)
+      expect(Ticket.count).to eq(0)
+      expect(ReconciliationException.count).to eq(0)
+      expect(hold.reload.issued_quantity).to eq(0)
+
+      # Without delay, the 2-recipient claim completes atomically and issues both orders
+      allow(Commerce::OrderLifecycle).to receive(:complete!).and_call_original
+      travel_back
+      result = claim(link.raw_token, key: "two-recip-hold-expiry", recipients: recipients_list)
+      expect(result.replayed).to be(false)
+      expect(result.blind_receipt.size).to eq(2)
+      orders = Order.where(source: "sponsor_claim").order(:id)
+      expect(orders.count).to eq(2)
+      expect(orders).to all(be_completed)
+      expect(orders.map { |o| o.tickets.where(parent_ticket_id: nil).count }).to eq([2, 1])
+      expect(hold.reload.issued_quantity).to eq(3)
     end
 
     it "issues two ticket types in one selling event per recipient" do
@@ -397,9 +496,10 @@ RSpec.describe Sponsors::ClaimService do
       link_and_open!(hold)
       link_a = create_claim_link!
 
-      # Trigger a transient non-fenced failure (policy switched off) that leaves a processing claim on link A
+      # Trigger a concurrent transient non-fenced failure (policy switched off after precheck)
+      # that leaves a processing claim on link A
       recipients = [recipient("Ana", "ana@test.com", [hold, 2])]
-      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(false)
+      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(true, false)
       expect {
         claim(link_a.raw_token, key: "retry-rotate-1", recipients: recipients)
       }.to raise_error(Sponsors::PackageManager::Invalid, /not available/)
@@ -975,8 +1075,8 @@ RSpec.describe Sponsors::ClaimService do
       link_a = create_claim_link!
       recipients = [recipient("Ana", "ana@test.com", [hold, 2])]
 
-      # First attempt fails transiently (policy off) leaving a processing row bound to link_a
-      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(false)
+      # First attempt fails transiently after precheck (policy off under lock) leaving a processing row bound to link_a
+      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(true, false)
       expect {
         claim(link_a.raw_token, key: "rebind-refusal-key", recipients: recipients)
       }.to raise_error(Sponsors::PackageManager::Invalid, /not available/)
@@ -1052,8 +1152,8 @@ RSpec.describe Sponsors::ClaimService do
         expect(err.message).to match(/revoked/)
       end
 
-      # Missing/unlinked hold submitted with a revoked link must also fail credential check first
-      # without raising NotIssuedInvalid or fencing the claim as rejected
+      # Missing/unlinked hold submitted with an already-revoked link fails live precheck
+      # without raising NotIssuedInvalid and without creating a stray processing row
       expect {
         claim(link.raw_token, key: "unlinked-with-revoked-link",
           recipients: [recipient("Ana", "ana@test.com", [unlinked_hold, 1])])
@@ -1062,11 +1162,38 @@ RSpec.describe Sponsors::ClaimService do
         expect(err).not_to be_a(described_class::NotIssuedInvalid)
         expect(err.message).to match(/revoked/)
       end
-      unlinked_claim = SponsorClaim.find_by!(
+      expect(
+        SponsorClaim.find_by(
+          sponsor_package: package,
+          claim_key_digest: described_class.claim_key_digest_for(package, "unlinked-with-revoked-link")
+        )
+      ).to be_nil
+
+      # Concurrent revocation after precheck and before locked issuance check also fails
+      # credential check before classifying the missing hold as NotIssuedInvalid
+      active_link = SponsorPackage.find(package.id).sponsor_claim_links.active.sole
+      allow(described_class).to receive(:recheck_credential!).and_wrap_original do |orig, l, pkg|
+        if @prechecked_once
+          SponsorClaimLink.where(id: l.id).update_all(revoked_at: Time.current)
+          l.reload
+        else
+          @prechecked_once = true
+        end
+        orig.call(l, pkg)
+      end
+      expect {
+        claim(active_link.raw_token, key: "unlinked-with-concurrent-revoke",
+          recipients: [recipient("Ana", "ana@test.com", [unlinked_hold, 1])])
+      }.to raise_error do |err|
+        expect(err).to be_a(Sponsors::PackageManager::Invalid)
+        expect(err).not_to be_a(described_class::NotIssuedInvalid)
+        expect(err.message).to match(/revoked/)
+      end
+      concurrent_claim = SponsorClaim.find_by!(
         sponsor_package: package,
-        claim_key_digest: described_class.claim_key_digest_for(package, "unlinked-with-revoked-link")
+        claim_key_digest: described_class.claim_key_digest_for(package, "unlinked-with-concurrent-revoke")
       )
-      expect(unlinked_claim).to be_status_processing
+      expect(concurrent_claim).to be_status_processing
     end
 
     it "accepts a multi-selling-event series claim whose union age scope exceeds 2,500 entries when each order scope is <= 100" do
@@ -1133,20 +1260,28 @@ RSpec.describe Sponsors::ClaimService do
       end
 
       # Still enforces MAX_SCOPE_ENTRIES (100) per individual (recipient, selling_event) order:
-      # 5 pass types * 25 nights = 125 entries in a single order must be rejected.
+      # Use 2 recipient/event groups so the claim-level aggregate limit is 200 (150 <= 200 passes
+      # ClaimService), forcing execution into OrderCreator where the 125-entry order is rejected
+      # and both recipients roll back atomically (zero new orders committed).
+      valid_second_hold = holds_by_event[1].first
       over_limit_holds = holds_by_event[0].first(5)
-      over_limit_type_ids = over_limit_holds.map(&:ticket_type_id)
-      over_limit_scope = claim_ack[:scope].select { |e| over_limit_type_ids.include?(e["selling_ticket_type_id"]) }
-      expect(over_limit_scope.size).to eq(125)
+      combined_type_ids = ([valid_second_hold] + over_limit_holds).map(&:ticket_type_id)
+      combined_scope = claim_ack[:scope].select { |e| combined_type_ids.include?(e["selling_ticket_type_id"]) }
+      expect(combined_scope.size).to eq(150)
 
+      expect(Commerce::OrderCreator).to receive(:call).twice.and_call_original
       expect {
         described_class.claim(
           raw_token: link.raw_token, idempotency_key: "age-single-order-over-100",
-          recipients: [recipient("Over Cap", "overcap@test.com", *over_limit_holds.map { |h| [h, 1] })],
+          recipients: [
+            recipient("Under Cap", "undercap@test.com", [valid_second_hold, 1]),
+            recipient("Over Cap", "overcap@test.com", *over_limit_holds.map { |h| [h, 1] })
+          ],
           lines: [],
-          age_acknowledgement: { confirmed: true, scope: over_limit_scope }
+          age_acknowledgement: { confirmed: true, scope: combined_scope }
         )
       }.to raise_error(Commerce::OrderCreator::CheckoutError, /maximum number of entries/)
+      expect(Order.where(source: "sponsor_claim").count).to eq(26)
     end
   end
 

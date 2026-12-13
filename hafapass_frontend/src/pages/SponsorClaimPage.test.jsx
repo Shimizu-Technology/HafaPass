@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useNavigate } from 'react-router-dom'
 import SponsorClaimPage from './SponsorClaimPage'
 
 vi.mock('../api/client', () => ({
@@ -151,6 +151,7 @@ describe('SponsorClaimPage', () => {
       .mockResolvedValueOnce({ data: lookupWithAge })
       .mockRejectedValueOnce({ response: { status: 422, data: { error: 'Please refresh', code: 'age_confirmation_refresh_required' } } })
       .mockResolvedValueOnce({ data: refreshedLookup })
+      .mockResolvedValueOnce({ data: receiptResponse })
 
     mount()
     const user = userEvent.setup()
@@ -174,6 +175,58 @@ describe('SponsorClaimPage', () => {
     expect(screen.getByLabelText('GA quantity for Recipient 1').value).toBe('3')
     expect(apiClient.post).toHaveBeenCalledTimes(3)
     expect(apiClient.post.mock.calls[2][0]).toBe('/sponsor_claims/lookup')
+
+    const firstKey = apiClient.post.mock.calls[1][1].idempotency_key
+    await user.click(screen.getByRole('checkbox'))
+    await user.click(screen.getByText('Claim Tickets'))
+
+    await waitFor(() => expect(screen.getByText('Tickets claimed successfully!')).toBeTruthy())
+    expect(apiClient.post).toHaveBeenCalledTimes(4)
+    expect(apiClient.post.mock.calls[3][0]).toBe('/sponsor_claims')
+    expect(apiClient.post.mock.calls[3][1].idempotency_key).not.toBe(firstKey)
+  })
+
+  it('rotates idempotency_key on next submission after production age_confirmation_refresh_required with attempt_not_issued: true', async () => {
+    window.location.hash = '#token=test-token-age-prod'
+    const lookupWithAge = {
+      ...lookupResponse,
+      age_requirements: [{ selling_ticket_type_id: 1, admission_event_id: 1, min_age: 18, rule_version: 1, disclosure_version: 'age-photo-id-v1' }],
+    }
+    const refreshedLookup = {
+      ...lookupResponse,
+      age_requirements: [{ selling_ticket_type_id: 1, admission_event_id: 1, min_age: 21, rule_version: 2, disclosure_version: 'age-photo-id-v1' }],
+    }
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupWithAge })
+      .mockRejectedValueOnce({
+        response: {
+          status: 422,
+          data: { error: 'Please refresh to confirm age', code: 'age_confirmation_refresh_required', attempt_not_issued: true },
+        },
+      })
+      .mockResolvedValueOnce({ data: refreshedLookup })
+      .mockResolvedValueOnce({ data: receiptResponse })
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByRole('checkbox'))
+    await user.click(screen.getByText('Claim Tickets'))
+
+    await waitFor(() => expect(screen.getByText('21+ · photo ID required')).toBeTruthy())
+    expect(screen.getByRole('checkbox').checked).toBe(false)
+    expect(window.sessionStorage.length).toBe(0)
+
+    const firstKey = apiClient.post.mock.calls[1][1].idempotency_key
+    await user.click(screen.getByRole('checkbox'))
+    await user.click(screen.getByText('Claim Tickets'))
+
+    await waitFor(() => expect(screen.getByText('Tickets claimed successfully!')).toBeTruthy())
+    expect(apiClient.post.mock.calls[3][1].idempotency_key).not.toBe(firstKey)
+    expect(apiClient.post.mock.calls[3][1].age_acknowledgement.scope[0].rule_version).toBe(2)
   })
 
   it('handles 409 conflict by showing conflict message', async () => {
@@ -689,6 +742,8 @@ describe('SponsorClaimPage', () => {
     mount()
     await waitFor(() => expect(screen.getByLabelText('GA (Night 1) quantity for Recipient 1')).toBeTruthy())
     expect(screen.getByLabelText('GA (Night 2) quantity for Recipient 1')).toBeTruthy()
+    expect(screen.getByText('GA (Night 1)')).toBeTruthy()
+    expect(screen.getByText('GA (Night 2)')).toBeTruthy()
   })
 
   it('blocks claim submission and shows localized error when sessionStorage.setItem fails', async () => {
@@ -957,5 +1012,256 @@ describe('SponsorClaimPage', () => {
     expect(screen.queryByPlaceholderText('Full name')).toBeNull()
     expect(apiClient.post).not.toHaveBeenCalled()
     expect(window.sessionStorage.getItem(storageKey)).toBe('{corrupt-json')
+  })
+
+  it('trims fragment token so trailing %20 and canonical links share the same recovery marker', async () => {
+    const canonicalToken = 'canonical-token-abc'
+    window.location.hash = `#token=${canonicalToken}%20`
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce(new Error('Network Timeout'))
+      .mockResolvedValueOnce({
+        data: {
+          ...lookupResponse,
+          pending_attempt: { status: 'completed', receipt: receiptResponse.receipt },
+        },
+      })
+
+    const firstMount = mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    expect(apiClient.post.mock.calls[0][1]).toEqual({ token: canonicalToken })
+
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
+
+    const submittedKey = apiClient.post.mock.calls[1][1].idempotency_key
+    expect(apiClient.post.mock.calls[1][1].token).toBe(canonicalToken)
+
+    // Reopen with canonical link (no trailing space) -> must find exact same recovery marker!
+    firstMount.unmount()
+    window.location.hash = `#token=${canonicalToken}`
+    mount()
+
+    await waitFor(() => expect(screen.getByText('Tickets already claimed')).toBeTruthy())
+    expect(apiClient.post.mock.calls[2][0]).toBe('/sponsor_claims/lookup')
+    expect(apiClient.post.mock.calls[2][1]).toEqual({ token: canonicalToken, idempotency_key: submittedKey })
+    expect(window.sessionStorage.length).toBe(0)
+  })
+
+  it('switches claim state, resets form, and invalidates stale requests when the URL fragment token changes', async () => {
+    const pkgOneLookup = {
+      ...lookupResponse,
+      package: { id: 1, name: 'Package One', sponsor_name: 'Sponsor One' },
+    }
+    const pkgTwoLookup = {
+      ...lookupResponse,
+      package: { id: 2, name: 'Package Two', sponsor_name: 'Sponsor Two' },
+      lines: [{ allocation_id: 20, ticket_type_id: 2, ticket_type_name: 'VIP', event_id: 2, quantity_available: 4, per_type_cap: null }],
+    }
+
+    let rejectTokenOneSubmit
+    apiClient.post
+      .mockResolvedValueOnce({ data: pkgOneLookup })
+      .mockReturnValueOnce(new Promise((_, reject) => { rejectTokenOneSubmit = reject }))
+      .mockResolvedValueOnce({ data: pkgTwoLookup })
+      .mockResolvedValueOnce({ data: receiptResponse })
+
+    let nav
+    function NavHelper() {
+      nav = useNavigate()
+      return null
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/claim#token=token-one']}>
+        <NavHelper />
+        <SponsorClaimPage />
+      </MemoryRouter>
+    )
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByText(/Sponsor One .* Package One/)).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Old Claimant')
+    await user.type(screen.getByPlaceholderText('Email address'), 'old@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByText('Claiming...')).toBeTruthy())
+
+    const tokenOneKey = apiClient.post.mock.calls[1][1].idempotency_key
+
+    // Navigate to a second claim token in the same tab while mounted
+    nav('/claim#token=token-two')
+
+    await waitFor(() => expect(screen.getByText(/Sponsor Two .* Package Two/)).toBeTruthy())
+    expect(screen.getByPlaceholderText('Full name').value).toBe('')
+    expect(screen.getByText('VIP')).toBeTruthy()
+    expect(apiClient.post.mock.calls[2][1]).toEqual({ token: 'token-two' })
+
+    // Delayed error from token-one must NOT overwrite token-two's state
+    rejectTokenOneSubmit({ response: { status: 422, data: { error: 'Token one failed', attempt_not_issued: true } } })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(screen.queryByText('Token one failed')).toBeNull()
+
+    // Submitting on token-two sends token-two with a fresh idempotency_key
+    await user.type(screen.getByPlaceholderText('Full name'), 'New Claimant')
+    await user.type(screen.getByPlaceholderText('Email address'), 'new@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByText('Tickets claimed successfully!')).toBeTruthy())
+    expect(apiClient.post.mock.calls[3][1].token).toBe('token-two')
+    expect(apiClient.post.mock.calls[3][1].idempotency_key).not.toBe(tokenOneKey)
+  })
+
+  it('does not let a delayed Attempt A refusal clear Attempt B recovery marker or mutate page state', async () => {
+    const rawToken = 'delayed-attempt-a-token'
+    window.location.hash = `#token=${rawToken}`
+
+    let rejectAttemptA
+    let resolveAttemptB
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockReturnValueOnce(new Promise((_, reject) => { rejectAttemptA = reject }))
+      .mockResolvedValueOnce({
+        data: {
+          ...lookupResponse,
+          pending_attempt: { status: 'not_issued' },
+        },
+      })
+      .mockReturnValueOnce(new Promise(resolve => { resolveAttemptB = resolve }))
+
+    // Mount 1: submit Attempt A (in-flight, marker written with key A)
+    const firstMount = mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByText('Claiming...')).toBeTruthy())
+
+    const attemptAKey = apiClient.post.mock.calls[1][1].idempotency_key
+    const storageKey = window.sessionStorage.key(0)
+    expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: attemptAKey })
+
+    // Claimant navigates away and returns -> recovery sees not_issued for A, clears A, claimant submits Attempt B
+    firstMount.unmount()
+    mount()
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByText('Claiming...')).toBeTruthy())
+
+    const attemptBKey = apiClient.post.mock.calls[3][1].idempotency_key
+    expect(attemptBKey).not.toBe(attemptAKey)
+    expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: attemptBKey })
+
+    // Now Attempt A's delayed attempt_not_issued refusal arrives -> MUST NOT clear Attempt B's marker or show A's error!
+    rejectAttemptA({
+      response: {
+        status: 422,
+        data: { error: 'Not enough tickets for Attempt A', code: 'availability_changed', attempt_not_issued: true },
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: attemptBKey })
+    expect(screen.queryByText('Not enough tickets for Attempt A')).toBeNull()
+    expect(screen.getByText('Claiming...')).toBeTruthy()
+
+    // Attempt B settles cleanly and clears its own marker
+    resolveAttemptB({ data: receiptResponse })
+    await waitFor(() => expect(screen.getByText('Tickets claimed successfully!')).toBeTruthy())
+    expect(window.sessionStorage.length).toBe(0)
+  })
+
+  it('blocks whitespace-only recipient name client-side without locking the form or writing a pending marker', async () => {
+    window.location.hash = '#token=whitespace-name-token'
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockResolvedValueOnce({ data: receiptResponse })
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    const nameInput = screen.getByPlaceholderText('Full name')
+    const emailInput = screen.getByPlaceholderText('Email address')
+    await user.type(nameInput, '   ')
+    await user.type(emailInput, 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+
+    await waitFor(() => expect(screen.getByText('Recipient 1 needs a name.')).toBeTruthy())
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+    expect(window.sessionStorage.length).toBe(0)
+    expect(nameInput.closest('fieldset').disabled).toBe(false)
+
+    // Correct name and submit succeeds immediately without reload
+    await user.clear(nameInput)
+    await user.type(nameInput, 'Ana Cruz')
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByText('Tickets claimed successfully!')).toBeTruthy())
+    expect(apiClient.post).toHaveBeenCalledTimes(2)
+    expect(apiClient.post.mock.calls[1][1].recipients[0].name).toBe('Ana Cruz')
+  })
+
+  it('allows same-page recovery after server 422 without attempt_not_issued and preserves form inputs with a rotated key', async () => {
+    window.location.hash = '#token=preflight-422-recovery'
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce({
+        response: { status: 422, data: { error: 'Recipient 1 needs a valid email address.' } },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          ...lookupResponse,
+          pending_attempt: { status: 'not_issued' },
+        },
+      })
+      .mockResolvedValueOnce({ data: receiptResponse })
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'placeholder@example.invalid')
+    await user.type(screen.getByPlaceholderText('Phone (optional)'), '671-555-0199')
+    const qtyInput = screen.getByLabelText('GA quantity for Recipient 1')
+    await user.clear(qtyInput)
+    await user.type(qtyInput, '3')
+    await user.click(screen.getByText('Claim Tickets'))
+
+    // Refused without attempt_not_issued -> locked with same-page status check button
+    await waitFor(() => expect(screen.getByText('Recipient 1 needs a valid email address.')).toBeTruthy())
+    expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(true)
+    const firstKey = apiClient.post.mock.calls[1][1].idempotency_key
+
+    // Click "Check previous claim status" -> server returns not_issued -> unlocks AND preserves form inputs!
+    await user.click(screen.getByRole('button', { name: 'Check previous claim status' }))
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(false))
+    expect(apiClient.post.mock.calls[2][0]).toBe('/sponsor_claims/lookup')
+    expect(apiClient.post.mock.calls[2][1]).toEqual({ token: 'preflight-422-recovery', idempotency_key: firstKey })
+    expect(window.sessionStorage.length).toBe(0)
+
+    // Typed recipient fields and quantity are preserved
+    expect(screen.getByPlaceholderText('Full name').value).toBe('Ana Cruz')
+    expect(screen.getByPlaceholderText('Email address').value).toBe('placeholder@example.invalid')
+    expect(screen.getByPlaceholderText('Phone (optional)').value).toBe('671-555-0199')
+    expect(screen.getByLabelText('GA quantity for Recipient 1').value).toBe('3')
+
+    // Fix the email and resubmit -> succeeds with a rotated fresh idempotency_key
+    const emailInput = screen.getByPlaceholderText('Email address')
+    await user.clear(emailInput)
+    await user.type(emailInput, 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+
+    await waitFor(() => expect(screen.getByText('Tickets claimed successfully!')).toBeTruthy())
+    const secondPayload = apiClient.post.mock.calls[3][1]
+    expect(secondPayload.idempotency_key).not.toBe(firstKey)
+    expect(secondPayload.recipients[0].email).toBe('ana@test.com')
+    expect(secondPayload.recipients[0].lines).toEqual([{ allocation_id: 10, quantity: 3 }])
   })
 })

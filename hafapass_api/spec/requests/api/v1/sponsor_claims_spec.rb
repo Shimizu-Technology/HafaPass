@@ -744,6 +744,55 @@ RSpec.describe "Sponsor Claims API", type: :request do
         expect(Order.where(source: "sponsor_claim").count).to eq(1)
       end
     end
+
+    it "counts malformed and oversized bodies against the IP budget and returns 429 without reading or parsing bodies once over IP limit" do
+      _hold, link = setup_package!
+      raw_token = link.raw_token
+
+      with_env(
+        "RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_IP_10M" => "2",
+        "RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_TOKEN_10M" => "100",
+        "RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_IP_10M" => "2",
+        "RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_TOKEN_10M" => "100"
+      ) do
+        # Submit: 1 malformed + 1 oversized consume the 2-request IP budget
+        post "/api/v1/sponsor_claims",
+          params: '{"token": "unterminated',
+          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.70" }
+        expect(response).to have_http_status(:bad_request)
+
+        oversized_submit = "{\"token\":\"#{raw_token}\",\"padding\":\"#{'x' * SponsorClaimBodyLimit::MAX_SUBMIT_BODY_BYTES}\"}"
+        post "/api/v1/sponsor_claims",
+          params: oversized_submit,
+          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.70" }
+        expect(response).to have_http_status(:content_too_large)
+
+        # 3rd request from the same IP hits 429 BEFORE SponsorClaimBodyLimit inspects or parses JSON
+        expect(SponsorClaimBodyLimit).not_to receive(:inspect_request!)
+        expect(JSON).not_to receive(:parse)
+        post "/api/v1/sponsor_claims",
+          params: { token: raw_token, padding: "z" * 1_000_000 }.to_json,
+          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.70" }
+        expect(response).to have_http_status(:too_many_requests)
+
+        # Lookup: 2 malformed requests consume the 2-request lookup IP budget; 3rd gets 429 without parsing
+        RSpec::Mocks.space.proxy_for(SponsorClaimBodyLimit).reset
+        RSpec::Mocks.space.proxy_for(JSON).reset
+        2.times do
+          post "/api/v1/sponsor_claims/lookup",
+            params: '{"bad":',
+            headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.71" }
+          expect(response).to have_http_status(:bad_request)
+        end
+
+        expect(SponsorClaimBodyLimit).not_to receive(:inspect_request!)
+        expect(JSON).not_to receive(:parse)
+        post "/api/v1/sponsor_claims/lookup",
+          params: { token: raw_token }.to_json,
+          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.71" }
+        expect(response).to have_http_status(:too_many_requests)
+      end
+    end
   end
 
   describe "organizer attendee detail authorization for sponsor-claim orders" do

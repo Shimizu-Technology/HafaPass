@@ -249,6 +249,8 @@
     "retryRefresh": "Retry refresh",
     "quantityLabel": "{{ticketType}} quantity for {{recipient}}",
     "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}",
-    "storageRequired": "Browser session storage is required to safely claim tickets without duplicate issuance. Enable session storage or allow site storage and try again."
+    "storageRequired": "Browser session storage is required to safely claim tickets without duplicate issuance. Enable session storage or allow site storage and try again.",
+    "recipientNameRequired": "Recipient {{n}} needs a name.",
+    "recipientEmailRequired": "Recipient {{n}} needs a valid email address."
   }
 }

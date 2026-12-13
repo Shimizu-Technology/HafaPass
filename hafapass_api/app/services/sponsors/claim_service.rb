@@ -108,21 +108,35 @@ module Sponsors
 
         if claim.nil?
           begin
-            SponsorClaim.create!(
-              sponsor_package: package,
-              sponsor_claim_link: link,
-              claim_key_digest: key_digest,
-              request_digest: Digest::SHA256.hexdigest("tombstone/#{package.id}/#{key_digest}"),
-              status: :rejected,
-              recipient_count: 0
-            )
-            return { "status" => "not_issued" }
+            return insert_unseen_tombstone(package, link, key_digest)
           rescue ActiveRecord::RecordNotUnique
             claim = SponsorClaim.find_by!(sponsor_package_id: package.id, claim_key_digest: key_digest)
           end
         end
 
         resolve_existing_pending_attempt(claim, package, link)
+      end
+
+      def insert_unseen_tombstone(package, link, key_digest)
+        Passes::Locking.with_lock_retry do
+          SponsorPackage.transaction do
+            package.organization.lock!("FOR KEY SHARE")
+            locked_package = SponsorPackage.lock("FOR KEY SHARE").find(package.id)
+            locked_link = SponsorClaimLink.lock.find(link.id)
+
+            recheck_credential!(locked_link, locked_package)
+
+            SponsorClaim.create!(
+              sponsor_package: locked_package,
+              sponsor_claim_link: locked_link,
+              claim_key_digest: key_digest,
+              request_digest: Digest::SHA256.hexdigest("tombstone/#{locked_package.id}/#{key_digest}"),
+              status: :rejected,
+              recipient_count: 0
+            )
+            { "status" => "not_issued" }
+          end
+        end
       end
 
       def resolve_existing_pending_attempt(claim, package, link)
@@ -197,7 +211,7 @@ module Sponsors
 
       def resolve_waiver_requirements(package)
         event_ids = package.selling_events.pluck(:id)
-        EventWaiver.where(event_id: event_ids, required: true).map do |waiver|
+        EventWaiver.published.where(event_id: event_ids, required: true).map do |waiver|
           { event_id: waiver.event_id, waiver_id: waiver.id, title: waiver.title }
         end
       end
@@ -218,6 +232,8 @@ module Sponsors
       raise PackageManager::Invalid, "This claim link is not valid." unless link
 
       package = link.sponsor_package
+      self.class.recheck_credential!(link, package)
+
       entries = normalized_recipients
       line_requests = normalized_lines
 
@@ -390,7 +406,7 @@ module Sponsors
       orders = []
       manager = PackageManager.new(package)
 
-      lock_claim_issuance!(manager, claim, package, link, requested.keys.sort) do |events, types, holds|
+      lock_claim_issuance!(manager, claim, package, link, requested.keys.sort) do |events, types, holds, package_lines|
         at = Time.current
 
         holds.each_value do |hold|
@@ -402,7 +418,7 @@ module Sponsors
           end
         end
 
-        check_package_caps!(package, entries, holds, types)
+        check_package_caps!(package, entries, holds, types, package_lines)
         validated_age_ack = validate_claim_age_acknowledgement!(entries, requested, holds, types, events)
         allocations_by_type_id = holds.values.index_by(&:ticket_type_id)
         tiers_by_type_id = lock_active_tiers!(allocations_by_type_id.keys.map { |id| types.fetch(id) }, at: at)
@@ -431,6 +447,12 @@ module Sponsors
                 source: SPONSOR_CLAIM_SOURCE, sponsor_comp_context: context,
                 age_acknowledgement: order_age_ack
               ).order
+
+              expected_ticket_count = event_lines.sum(&:last)
+              unless order.completed? && order.tickets.where(parent_ticket_id: nil).count == expected_ticket_count
+                raise Commerce::OrderCreator::TransientCheckoutError,
+                  "Order did not complete ticket issuance. Please try again."
+              end
 
               order.update_columns(sponsor_claim_id: claim.id,
                 sponsor_claim_recipient_ordinal: entry[:ordinal] + 1)
@@ -477,12 +499,12 @@ module Sponsors
             locked_claim.update!(sponsor_claim_link_id: locked_link.id)
           end
 
-          yield events, types, holds
+          yield events, types, holds, package_lines
         end
       end
     end
 
-    def check_package_caps!(package, entries, holds, types)
+    def check_package_caps!(package, entries, holds, types, package_lines)
       if package.per_claim_cap
         total_tickets = entries.sum { |e| e[:lines].sum(&:last) }
         if total_tickets > package.per_claim_cap
@@ -495,7 +517,7 @@ module Sponsors
 
       entries.each do |entry|
         entry[:lines].each do |allocation_id, quantity|
-          line = package.lines.find_by(inventory_allocation_id: allocation_id)
+          line = package_lines[allocation_id]
           next unless line&.per_type_cap
 
           if quantity > line.per_type_cap

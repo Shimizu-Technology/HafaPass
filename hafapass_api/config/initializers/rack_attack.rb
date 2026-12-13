@@ -185,8 +185,10 @@ class Rack::Attack
   # ─── Public Sponsor Claims ────────────────────────────────────────────────
   # Public sponsor claim lookup and submission (no account required). Tokens
   # arrive strictly in the POST request body (JSON/form, never query params)
-  # under SponsorClaimBodyLimit's aligned size bounds. Throttle both endpoints
-  # by IP and by SHA-256 token digest ahead of controller / tombstone writes.
+  # under SponsorClaimBodyLimit's aligned size bounds. Run path-only IP
+  # throttles FIRST so over-budget IPs receive 429 without reading or parsing
+  # request bodies and malformed/oversized bodies still count against the IP
+  # budget; run per-token throttles next using the cached bounded inspector.
   sponsor_claim_lookup_request = lambda do |req|
     SponsorClaimBodyLimit.lookup_match?(req)
   end
@@ -197,7 +199,8 @@ class Rack::Attack
     next unless sponsor_claim_lookup_request.call(req) || sponsor_claim_submit_request.call(req)
     next req.env["hafapass.sponsor_claim_token_digest"] if req.env.key?("hafapass.sponsor_claim_token_digest")
 
-    token = SponsorClaimBodyLimit.extract_body_token(req)
+    inspection = SponsorClaimBodyLimit.inspect_request!(req)
+    token = inspection[:status] == :ok ? inspection[:token] : nil
     req.env["hafapass.sponsor_claim_token_digest"] = token.present? ? Digest::SHA256.hexdigest(token) : nil
   end
   throttle("sponsor-claims-lookup/ip",
@@ -205,15 +208,15 @@ class Rack::Attack
     period: 10.minutes) do |req|
     req.ip if sponsor_claim_lookup_request.call(req)
   end
-  throttle("sponsor-claims-lookup/token",
-    limit: proc { |_req| env_limit("RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_TOKEN_10M", 30) },
-    period: 10.minutes) do |req|
-    sponsor_claim_token_digest.call(req) if sponsor_claim_lookup_request.call(req)
-  end
   throttle("sponsor-claims-submit/ip",
     limit: proc { |_req| env_limit("RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_IP_10M", 60) },
     period: 10.minutes) do |req|
     req.ip if sponsor_claim_submit_request.call(req)
+  end
+  throttle("sponsor-claims-lookup/token",
+    limit: proc { |_req| env_limit("RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_TOKEN_10M", 30) },
+    period: 10.minutes) do |req|
+    sponsor_claim_token_digest.call(req) if sponsor_claim_lookup_request.call(req)
   end
   throttle("sponsor-claims-submit/token",
     limit: proc { |_req| env_limit("RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_TOKEN_10M", 20) },

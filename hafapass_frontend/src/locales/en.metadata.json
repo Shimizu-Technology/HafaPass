@@ -1517,6 +1517,12 @@
     },
     "storageRequired": {
       "context": "Inline error shown when browser sessionStorage cannot persist the non-PII recovery marker before submitting a sponsor claim, blocking submission to prevent duplicate ticket issuance."
+    },
+    "recipientNameRequired": {
+      "context": "Inline validation error shown when a recipient name is blank or whitespace-only before submitting a sponsor claim. {{n}} is the 1-based recipient ordinal."
+    },
+    "recipientEmailRequired": {
+      "context": "Inline validation error shown when a recipient email is blank or whitespace-only before submitting a sponsor claim. {{n}} is the 1-based recipient ordinal."
     }
   }
 }

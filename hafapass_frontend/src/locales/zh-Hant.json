@@ -280,6 +280,8 @@
     "retryRefresh": "Retry refresh",
     "quantityLabel": "{{ticketType}} quantity for {{recipient}}",
     "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}",
-    "storageRequired": "需要啟用瀏覽器工作階段儲存空間，才能安全領取票券並避免重複發放。請啟用工作階段儲存空間或允許網站儲存後再試一次。"
+    "storageRequired": "需要啟用瀏覽器工作階段儲存空間，才能安全領取票券並避免重複發放。請啟用工作階段儲存空間或允許網站儲存後再試一次。",
+    "recipientNameRequired": "Recipient {{n}} needs a name.",
+    "recipientEmailRequired": "Recipient {{n}} needs a valid email address."
   }
 }
