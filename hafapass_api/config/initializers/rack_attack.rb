@@ -184,38 +184,20 @@ class Rack::Attack
 
   # ─── Public Sponsor Claims ────────────────────────────────────────────────
   # Public sponsor claim lookup and submission (no account required). Tokens
-  # arrive in JSON/form body, never in query params. Throttle both endpoints by
-  # IP and by SHA-256 token digest ahead of controller / tombstone writes.
+  # arrive strictly in the POST request body (JSON/form, never query params)
+  # under SponsorClaimBodyLimit's aligned size bounds. Throttle both endpoints
+  # by IP and by SHA-256 token digest ahead of controller / tombstone writes.
   sponsor_claim_lookup_request = lambda do |req|
-    req.post? && Rack::Utils.unescape_path(req.path.to_s).b.downcase.match?(
-      %r{\A/+api/+v1/+sponsor_claims/+lookup(?:\.[^/]+)?/*\z}
-    )
+    SponsorClaimBodyLimit.lookup_match?(req)
   end
   sponsor_claim_submit_request = lambda do |req|
-    req.post? && Rack::Utils.unescape_path(req.path.to_s).b.downcase.match?(
-      %r{\A/+api/+v1/+sponsor_claims(?:\.[^/]+)?/*\z}
-    )
+    SponsorClaimBodyLimit.submit_match?(req)
   end
   sponsor_claim_token_digest = lambda do |req|
     next unless sponsor_claim_lookup_request.call(req) || sponsor_claim_submit_request.call(req)
     next req.env["hafapass.sponsor_claim_token_digest"] if req.env.key?("hafapass.sponsor_claim_token_digest")
 
-    token = begin
-      if req.media_type == "application/json" && req.body
-        raw = req.body.read(1_048_577)
-        body = raw && raw.bytesize <= 1_048_576 ? JSON.parse(raw) : {}
-        raw_token = body.is_a?(Hash) ? body["token"] : nil
-        raw_token.is_a?(String) ? raw_token.strip : ""
-      else
-        raw_token = req.params["token"]
-        raw_token.is_a?(String) ? raw_token.strip : ""
-      end
-    rescue JSON::ParserError, IOError, ActionController::BadRequest, Rack::QueryParser::ParserError,
-           Rack::QueryParser::ParameterTypeError, Rack::QueryParser::InvalidParameterError
-      ""
-    ensure
-      req.body.rewind if req.media_type == "application/json" && req.body.respond_to?(:rewind)
-    end
+    token = SponsorClaimBodyLimit.extract_body_token(req)
     req.env["hafapass.sponsor_claim_token_digest"] = token.present? ? Digest::SHA256.hexdigest(token) : nil
   end
   throttle("sponsor-claims-lookup/ip",

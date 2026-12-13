@@ -115,18 +115,24 @@ async function hashClaimToken(rawToken) {
 }
 
 function readPendingMarker(storageKey) {
-  if (!storageKey) return null
+  if (!storageKey) return { status: 'unreadable', marker: null }
   try {
     const raw = window.sessionStorage.getItem(storageKey)
-    if (!raw) return null
+    if (raw === null) return { status: 'ok', marker: null }
+    if (typeof raw !== 'string' || raw.trim() === '') return { status: 'unreadable', marker: null }
     const parsed = JSON.parse(raw)
-    if (parsed?.pending !== true) return null
+    if (!parsed || typeof parsed !== 'object' || parsed.pending !== true) {
+      return { status: 'unreadable', marker: null }
+    }
     return {
-      pending: true,
-      key: typeof parsed.key === 'string' && parsed.key.length > 0 ? parsed.key : null,
+      status: 'ok',
+      marker: {
+        pending: true,
+        key: typeof parsed.key === 'string' && parsed.key.length > 0 ? parsed.key : null,
+      },
     }
   } catch {
-    return null
+    return { status: 'unreadable', marker: null }
   }
 }
 
@@ -214,12 +220,14 @@ export default function SponsorClaimPage() {
   const [replayed, setReplayed] = useState(false)
   const [unresolvedAttempt, setUnresolvedAttempt] = useState(null)
   const [reloadGuardActive, setReloadGuardActive] = useState(false)
+  const [storageBlocked, setStorageBlocked] = useState(false)
   const [checkingPending, setCheckingPending] = useState(false)
   const [refreshFailed, setRefreshFailed] = useState(false)
 
   const idempotencyKeyRef = useRef(generateKey())
   const nextRecipientIdRef = useRef(2)
   const hasInitializedRecipientsRef = useRef(false)
+  const initRequestIdRef = useRef(0)
   const lookupRequestIdRef = useRef(0)
   const activeRef = useRef(true)
   const unresolvedAttemptRef = useRef(null)
@@ -315,6 +323,40 @@ export default function SponsorClaimPage() {
     }
   }, [token, t, createRecipient])
 
+  const initializeFromStorage = useCallback(async () => {
+    const initId = ++initRequestIdRef.current
+    setLoading(true)
+    setError(null)
+    setStorageBlocked(false)
+    const storageKey = storageKeyRef.current || await hashClaimToken(token)
+    if (!activeRef.current || initRequestIdRef.current !== initId) return
+    storageKeyRef.current = storageKey
+
+    const markerResult = readPendingMarker(storageKey)
+    if (markerResult.status === 'unreadable') {
+      setStorageBlocked(true)
+      setError(t(
+        'sponsorClaim.storageRequired',
+        'Browser session storage is required to safely claim tickets without duplicate issuance. Enable session storage or allow site storage and try again.'
+      ))
+      setLoading(false)
+      return
+    }
+
+    if (markerResult.marker?.pending) {
+      setReloadGuardActive(true)
+      if (markerResult.marker.key) {
+        pendingReloadKeyRef.current = markerResult.marker.key
+        await lookup({ preserveRecipients: false, pendingKey: markerResult.marker.key })
+      } else {
+        await lookup({ preserveRecipients: false })
+      }
+      return
+    }
+
+    await lookup({ preserveRecipients: false })
+  }, [token, t, lookup])
+
   useEffect(() => {
     activeRef.current = true
     if (!token) {
@@ -322,27 +364,10 @@ export default function SponsorClaimPage() {
       setLoading(false)
       return undefined
     }
-    let cancelled = false
-    ;(async () => {
-      const storageKey = await hashClaimToken(token)
-      if (cancelled || !activeRef.current) return
-      storageKeyRef.current = storageKey
-      const marker = readPendingMarker(storageKey)
-      if (marker?.pending) {
-        setReloadGuardActive(true)
-        if (marker.key) {
-          pendingReloadKeyRef.current = marker.key
-          await lookup({ preserveRecipients: false, pendingKey: marker.key })
-        } else {
-          await lookup({ preserveRecipients: false })
-        }
-      } else {
-        await lookup({ preserveRecipients: false })
-      }
-    })()
+    initializeFromStorage()
     return () => {
-      cancelled = true
       activeRef.current = false
+      initRequestIdRef.current += 1
       lookupRequestIdRef.current += 1
     }
   }, [token]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -427,7 +452,7 @@ export default function SponsorClaimPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    if (reloadGuardActive || refreshFailed) return
+    if (storageBlocked || reloadGuardActive || refreshFailed) return
     setSubmitting(true)
     setError(null)
 
@@ -436,6 +461,32 @@ export default function SponsorClaimPage() {
     if (!storageKeyRef.current && token) {
       storageKeyRef.current = await hashClaimToken(token)
     }
+
+    const existingMarker = readPendingMarker(storageKeyRef.current)
+    if (existingMarker.status === 'unreadable') {
+      setError(t(
+        'sponsorClaim.storageRequired',
+        'Browser session storage is required to safely claim tickets without duplicate issuance. Enable session storage or allow site storage and try again.'
+      ))
+      setSubmitting(false)
+      return
+    }
+
+    if (existingMarker.marker?.pending && (!wasPending || existingMarker.marker.key !== attemptKey)) {
+      setReloadGuardActive(true)
+      setSubmitting(false)
+      if (existingMarker.marker.key) {
+        pendingReloadKeyRef.current = existingMarker.marker.key
+        setCheckingPending(true)
+        try {
+          await lookup({ preserveRecipients: true, pendingKey: existingMarker.marker.key })
+        } finally {
+          if (activeRef.current) setCheckingPending(false)
+        }
+      }
+      return
+    }
+
     if (!writePendingMarker(storageKeyRef.current, attemptKey)) {
       setError(t(
         'sponsorClaim.storageRequired',
@@ -580,6 +631,15 @@ export default function SponsorClaimPage() {
       <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900 px-4">
         <div className="max-w-md w-full bg-white dark:bg-gray-800 rounded-lg shadow p-6 text-center space-y-4">
           <p className="text-red-600 dark:text-red-400">{error}</p>
+          {storageBlocked && (
+            <button
+              type="button"
+              onClick={initializeFromStorage}
+              className="inline-flex items-center px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium"
+            >
+              {t('common.retry', 'Try again')}
+            </button>
+          )}
           {reloadGuardActive && pendingReloadKeyRef.current && (
             <div role="alert" className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded p-3 text-sm text-amber-900 dark:text-amber-200 space-y-2 text-left">
               <p>{t('sponsorClaim.reloadGuardNotice', 'A previous claim submission in this tab may still be processing. Check its status before starting a new claim.')}</p>
@@ -599,6 +659,7 @@ export default function SponsorClaimPage() {
   }
 
   const submitDisabled = submitting
+    || storageBlocked
     || reloadGuardActive
     || refreshFailed
     || (!unresolvedAttempt && activeAgeRequirements.length > 0 && !ageConfirmed)
@@ -673,7 +734,7 @@ export default function SponsorClaimPage() {
           )}
 
           <form onSubmit={handleSubmit} className="space-y-6">
-            <fieldset disabled={submitting || Boolean(unresolvedAttempt) || reloadGuardActive || refreshFailed} className="space-y-6">
+            <fieldset disabled={submitting || Boolean(unresolvedAttempt) || storageBlocked || reloadGuardActive || refreshFailed} className="space-y-6">
               {recipients.map((recipient, ri) => {
                 const recipientLabel = t('sponsorClaim.recipientLabel', 'Recipient {{n}}', { n: ri + 1 })
                 return (

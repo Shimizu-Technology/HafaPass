@@ -1164,4 +1164,114 @@ RSpec.describe Sponsors::ClaimService do
       expect(order.buyer_email).to eq("ana@test.com")
     end
   end
+
+  describe "#release_or_reject_lease" do
+    it "acquires a fresh locked row inside SponsorClaim.transaction for both reject: false and reject: true and guards ownership and zero orders" do
+      hold = hold_for(quantity: 5)
+      link_and_open!(hold)
+      link = create_claim_link!
+      owner_a = Digest::SHA256.hexdigest("worker-a")
+      owner_b = Digest::SHA256.hexdigest("worker-b")
+
+      service = described_class.new(
+        raw_token: link.raw_token,
+        idempotency_key: "lease-cleanup-spec",
+        recipients: [recipient("Ana", "ana@test.com", [hold, 1])],
+        lines: []
+      )
+      service.instance_variable_set(:@lease_owner_digest, owner_a)
+
+      # 1. reject: false releases lease using a fresh locked re-read inside SponsorClaim.transaction
+      claim_release = SponsorClaim.create!(
+        sponsor_package: package,
+        sponsor_claim_link: link,
+        claim_key_digest: described_class.claim_key_digest_for(package, "lease-release-ok"),
+        request_digest: Digest::SHA256.hexdigest("release-ok"),
+        status: :processing,
+        lease_owner_digest: owner_a,
+        lease_expires_at: 2.minutes.from_now
+      )
+      # Dirty the stale in-memory instance to prove the helper re-reads freshly from DB
+      claim_release.sponsor_claim_link_id = link.id + 999
+
+      lock_queries = []
+      subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+        sql = payload[:sql].to_s
+        lock_queries << sql if sql.include?("sponsor_claims") && sql.include?("FOR UPDATE")
+      end
+
+      begin
+        expect(SponsorClaim).to receive(:transaction).at_least(:once).and_call_original
+        service.send(:release_or_reject_lease, claim_release, reject: false)
+      ensure
+        ActiveSupport::Notifications.unsubscribe(subscriber)
+      end
+
+      expect(lock_queries).not_to be_empty
+      expect(claim_release.reload).to be_status_processing
+      expect(claim_release.lease_owner_digest).to be_nil
+      expect(claim_release.lease_expires_at).to be_nil
+
+      # 2. reject: true transitions to :rejected under lock when owned and zero orders
+      claim_reject = SponsorClaim.create!(
+        sponsor_package: package,
+        sponsor_claim_link: link,
+        claim_key_digest: described_class.claim_key_digest_for(package, "lease-reject-ok"),
+        request_digest: Digest::SHA256.hexdigest("reject-ok"),
+        status: :processing,
+        lease_owner_digest: owner_a,
+        lease_expires_at: 2.minutes.from_now
+      )
+      service.send(:release_or_reject_lease, claim_reject, reject: true)
+      expect(claim_reject.reload).to be_status_rejected
+      expect(claim_reject.lease_owner_digest).to be_nil
+      expect(claim_reject.lease_expires_at).to be_nil
+
+      # 3. Refuses to reject or release when ownership changed to a successor worker in DB
+      claim_stolen = SponsorClaim.create!(
+        sponsor_package: package,
+        sponsor_claim_link: link,
+        claim_key_digest: described_class.claim_key_digest_for(package, "lease-stolen"),
+        request_digest: Digest::SHA256.hexdigest("stolen"),
+        status: :processing,
+        lease_owner_digest: owner_a,
+        lease_expires_at: 2.minutes.from_now
+      )
+      # Another worker took over the lease in DB while `claim_stolen` in memory still holds owner_a
+      SponsorClaim.where(id: claim_stolen.id).update_all(
+        lease_owner_digest: owner_b,
+        lease_expires_at: 2.minutes.from_now
+      )
+
+      service.send(:release_or_reject_lease, claim_stolen, reject: true)
+      expect(claim_stolen.reload).to be_status_processing
+      expect(claim_stolen.lease_owner_digest).to eq(owner_b)
+
+      service.send(:release_or_reject_lease, claim_stolen, reject: false)
+      expect(claim_stolen.reload).to be_status_processing
+      expect(claim_stolen.lease_owner_digest).to eq(owner_b)
+
+      # 4. Refuses to reject or release when orders already exist on the claim
+      claim_with_order = SponsorClaim.create!(
+        sponsor_package: package,
+        sponsor_claim_link: link,
+        claim_key_digest: described_class.claim_key_digest_for(package, "lease-with-order"),
+        request_digest: Digest::SHA256.hexdigest("with-order"),
+        status: :processing,
+        lease_owner_digest: owner_a,
+        lease_expires_at: 2.minutes.from_now
+      )
+      existing_order = create(:order, event: event, source: "sponsor_claim",
+        sponsor_claim_id: claim_with_order.id, sponsor_claim_recipient_ordinal: 1)
+      expect(claim_with_order.orders.pluck(:id)).to eq([existing_order.id])
+
+      service.send(:release_or_reject_lease, claim_with_order, reject: true)
+      expect(claim_with_order.reload).to be_status_processing
+      expect(claim_with_order.lease_owner_digest).to eq(owner_a)
+
+      service.send(:release_or_reject_lease, claim_with_order, reject: false)
+      expect(claim_with_order.reload).to be_status_processing
+      expect(claim_with_order.lease_owner_digest).to eq(owner_a)
+    end
+  end
 end

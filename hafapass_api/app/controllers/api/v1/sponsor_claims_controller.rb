@@ -4,9 +4,10 @@ module Api
   module V1
     class SponsorClaimsController < ApplicationController
       skip_before_action :authenticate_user!, only: %i[lookup create]
+      before_action :enforce_body_limit!, only: %i[lookup create]
 
       def lookup
-        result = Sponsors::ClaimService.lookup(token_param, idempotency_key: params[:idempotency_key])
+        result = Sponsors::ClaimService.lookup(token_param, idempotency_key: body_params[:idempotency_key])
         set_claim_response_headers
         payload = {
           package: result.package,
@@ -72,12 +73,31 @@ module Api
         response.set_header("Referrer-Policy", "no-referrer")
       end
 
+      def enforce_body_limit!
+        max_bytes = SponsorClaimBodyLimit.max_bytes_for(request)
+        return unless max_bytes
+
+        if SponsorClaimBodyLimit.content_length_too_large?(request.env, max_bytes: max_bytes) ||
+            request.raw_post.bytesize > max_bytes
+          set_claim_response_headers
+          render json: { error: "Request body is too large." }, status: :content_too_large
+        end
+      end
+
+      def body_params
+        @body_params ||= ActionController::Parameters.new(request.request_parameters)
+      end
+
       def token_param
-        params.require(:token)
+        raw = request.request_parameters["token"]
+        token = raw.is_a?(String) ? raw.strip : ""
+        raise Sponsors::PackageManager::Invalid, "This claim link is not valid." if token.blank?
+
+        token
       end
 
       def validate_raw_claim_input!
-        raw_recipients = params[:recipients]
+        raw_recipients = body_params[:recipients]
         return unless raw_recipients.is_a?(Array)
 
         raw_recipients.each do |entry|
@@ -95,7 +115,7 @@ module Api
       end
 
       def permitted_age_acknowledgement
-        raw_age = params[:age_acknowledgement]
+        raw_age = body_params[:age_acknowledgement]
         return nil if raw_age.nil? || raw_age == ""
 
         unless raw_age.is_a?(ActionController::Parameters) || raw_age.is_a?(Hash)
@@ -121,7 +141,7 @@ module Api
       end
 
       def claim_params
-        params.permit(:token, :idempotency_key,
+        body_params.permit(:token, :idempotency_key,
           age_acknowledgement: [:confirmed, { scope: [:admission_event_id, :selling_ticket_type_id, :min_age, :rule_version, :disclosure_version] }],
           lines: [:allocation_id, :quantity],
           recipients: [:name, :email, :phone, { lines: [:allocation_id, :quantity] }])

@@ -835,4 +835,127 @@ describe('SponsorClaimPage', () => {
     expect(secondPayload.idempotency_key).not.toBe(firstKey)
     expect(secondPayload.recipients[0].lines).toEqual([{ allocation_id: 10, quantity: 1 }])
   })
+
+  it('holds page in storage-blocked state when mount sessionStorage.getItem throws and recovers the original pending marker once readable', async () => {
+    const { createHash } = await import('node:crypto')
+    const rawToken = 'unreadable-mount-recovery-token'
+    const storageKey = `sponsor_claim_pending_${createHash('sha256').update(`sponsor-claim-pending:${rawToken}`).digest('hex')}`
+    const originalKey = 'claim-original-pending-key-999'
+
+    window.sessionStorage.setItem(storageKey, JSON.stringify({ pending: true, key: originalKey }))
+    window.location.hash = `#token=${rawToken}`
+
+    apiClient.post.mockResolvedValueOnce({
+      data: {
+        ...lookupResponse,
+        pending_attempt: { status: 'completed', receipt: receiptResponse.receipt },
+      },
+    })
+
+    let blockReads = true
+    const originalGetItem = Storage.prototype.getItem
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function mockGetItem(key) {
+      if (blockReads) {
+        throw new DOMException('SecurityError', 'SecurityError')
+      }
+      return originalGetItem.call(this, key)
+    })
+
+    try {
+      mount()
+      const user = userEvent.setup()
+
+      // Mount must NOT open the editable form or call lookup while storage is unreadable
+      await waitFor(() => expect(
+        screen.getByText(/Browser session storage is required to safely claim tickets/)
+      ).toBeTruthy())
+      expect(screen.queryByPlaceholderText('Full name')).toBeNull()
+      expect(apiClient.post).not.toHaveBeenCalled()
+
+      // Storage becomes readable again -> clicking Try again reads original marker & routes to recovery
+      blockReads = false
+      await user.click(screen.getByRole('button', { name: 'Try again' }))
+
+      await waitFor(() => expect(screen.getByText('Tickets already claimed')).toBeTruthy())
+      expect(apiClient.post).toHaveBeenCalledTimes(1)
+      expect(apiClient.post.mock.calls[0][0]).toBe('/sponsor_claims/lookup')
+      expect(apiClient.post.mock.calls[0][1]).toEqual({ token: rawToken, idempotency_key: originalKey })
+      expect(window.sessionStorage.length).toBe(0)
+    } finally {
+      getItemSpy.mockRestore()
+    }
+  })
+
+  it('pre-submit guard routes an existing pending marker to recovery and blocks unreadable storage without calling POST /sponsor_claims', async () => {
+    const { createHash } = await import('node:crypto')
+    const rawToken = 'presubmit-guard-token'
+    const storageKey = `sponsor_claim_pending_${createHash('sha256').update(`sponsor-claim-pending:${rawToken}`).digest('hex')}`
+    const existingKey = 'claim-already-pending-key-777'
+
+    window.location.hash = `#token=${rawToken}`
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockResolvedValueOnce({
+        data: {
+          ...lookupResponse,
+          pending_attempt: { status: 'completed', receipt: receiptResponse.receipt },
+        },
+      })
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+
+    // Case 1: storage becomes unreadable right before submit -> blocks with storageRequired, never posts /sponsor_claims
+    const originalGetItem = Storage.prototype.getItem
+    let failGet = true
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function mockGetItem(key) {
+      if (failGet) {
+        throw new DOMException('SecurityError', 'SecurityError')
+      }
+      return originalGetItem.call(this, key)
+    })
+
+    try {
+      await user.click(screen.getByText('Claim Tickets'))
+      await waitFor(() => expect(
+        screen.getByText(/Browser session storage is required to safely claim tickets/)
+      ).toBeTruthy())
+      expect(apiClient.post).toHaveBeenCalledTimes(1)
+      expect(apiClient.post.mock.calls[0][0]).toBe('/sponsor_claims/lookup')
+
+      // Case 2: storage becomes readable and reveals a pre-existing pending marker (e.g. written prior to recovery)
+      // Clicking Claim Tickets must NOT overwrite the marker or POST /sponsor_claims; it must recover original key!
+      failGet = false
+      window.sessionStorage.setItem(storageKey, JSON.stringify({ pending: true, key: existingKey }))
+
+      await user.click(screen.getByText('Claim Tickets'))
+      await waitFor(() => expect(screen.getByText('Tickets already claimed')).toBeTruthy())
+      expect(apiClient.post).toHaveBeenCalledTimes(2)
+      expect(apiClient.post.mock.calls[1][0]).toBe('/sponsor_claims/lookup')
+      expect(apiClient.post.mock.calls[1][1]).toEqual({ token: rawToken, idempotency_key: existingKey })
+    } finally {
+      getItemSpy.mockRestore()
+    }
+  })
+
+  it('treats corrupt non-empty sessionStorage marker conservatively as unreadable rather than overwriting it', async () => {
+    const { createHash } = await import('node:crypto')
+    const rawToken = 'corrupt-marker-token'
+    const storageKey = `sponsor_claim_pending_${createHash('sha256').update(`sponsor-claim-pending:${rawToken}`).digest('hex')}`
+
+    window.sessionStorage.setItem(storageKey, '{corrupt-json')
+    window.location.hash = `#token=${rawToken}`
+
+    mount()
+    await waitFor(() => expect(
+      screen.getByText(/Browser session storage is required to safely claim tickets/)
+    ).toBeTruthy())
+    expect(screen.queryByPlaceholderText('Full name')).toBeNull()
+    expect(apiClient.post).not.toHaveBeenCalled()
+    expect(window.sessionStorage.getItem(storageKey)).toBe('{corrupt-json')
+  })
 })

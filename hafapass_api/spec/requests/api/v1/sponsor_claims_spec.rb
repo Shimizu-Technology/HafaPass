@@ -544,6 +544,140 @@ RSpec.describe "Sponsor Claims API", type: :request do
         expect(Order.where(source: "sponsor_claim").count).to eq(3)
       end
     end
+
+    it "enforces a body-only token contract so query-string tokens are rejected and never bypass per-token throttles" do
+      hold, link = setup_package!
+      raw_token = link.raw_token
+
+      with_env(
+        "RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_IP_10M" => "100",
+        "RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_TOKEN_10M" => "1",
+        "RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_IP_10M" => "100",
+        "RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_TOKEN_10M" => "1"
+      ) do
+        # Exhaust lookup per-token budget with a legitimate body token
+        post "/api/v1/sponsor_claims/lookup",
+          params: { token: raw_token, idempotency_key: "q-body-ok" },
+          headers: { "REMOTE_ADDR" => "203.0.113.40" },
+          as: :json
+        expect(response).to have_http_status(:ok)
+        expect(SponsorClaim.count).to eq(1)
+
+        # Query-string ?token=<valid> with missing body token is rejected without creating a tombstone
+        post "/api/v1/sponsor_claims/lookup?token=#{CGI.escape(raw_token)}",
+          params: { idempotency_key: "q-missing-body" },
+          headers: { "REMOTE_ADDR" => "203.0.113.41" },
+          as: :json
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(SponsorClaim.count).to eq(1)
+
+        # Query-string ?token=<valid> with a different/invalid body token uses ONLY body token (never accepts query token)
+        post "/api/v1/sponsor_claims/lookup?token=#{CGI.escape(raw_token)}",
+          params: { token: "bogus-body-token", idempotency_key: "q-mismatch-body" },
+          headers: { "REMOTE_ADDR" => "203.0.113.42" },
+          as: :json
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(SponsorClaim.count).to eq(1)
+
+        # Query-string ?token=<valid> on submit with missing or mismatched body token is also rejected
+        post "/api/v1/sponsor_claims?token=#{CGI.escape(raw_token)}",
+          params: {
+            idempotency_key: "q-submit-missing",
+            recipients: [{ name: "Ana", email: "ana@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+          },
+          headers: { "REMOTE_ADDR" => "203.0.113.43" },
+          as: :json
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(SponsorClaim.count).to eq(1)
+
+        post "/api/v1/sponsor_claims?token=#{CGI.escape(raw_token)}",
+          params: {
+            token: "bogus-submit-token",
+            idempotency_key: "q-submit-mismatch",
+            recipients: [{ name: "Ana", email: "ana@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+          },
+          headers: { "REMOTE_ADDR" => "203.0.113.44" },
+          as: :json
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(SponsorClaim.count).to eq(1)
+        expect(Order.where(source: "sponsor_claim").count).to eq(0)
+      end
+    end
+
+    it "rejects oversized or malformed JSON bodies before controller writes and enforces per-token throttling above 1 MiB" do
+      hold, link = setup_package!
+      raw_token = link.raw_token
+
+      with_env(
+        "RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_IP_10M" => "100",
+        "RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_TOKEN_10M" => "10",
+        "RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_IP_10M" => "100",
+        "RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_TOKEN_10M" => "1"
+      ) do
+        # 1. Oversized lookup body (> MAX_LOOKUP_BODY_BYTES) rejected with 413 BEFORE controller/tombstone write
+        oversized_lookup = {
+          token: raw_token,
+          idempotency_key: "oversized-lookup-key",
+          padding: "x" * (SponsorClaimBodyLimit::MAX_LOOKUP_BODY_BYTES + 256)
+        }.to_json
+        post "/api/v1/sponsor_claims/lookup",
+          params: oversized_lookup,
+          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.50" }
+        expect(response).to have_http_status(:content_too_large)
+        expect(SponsorClaim.count).to eq(0)
+
+        # 2. Malformed JSON on lookup rejected with 400 BEFORE controller/tombstone write
+        post "/api/v1/sponsor_claims/lookup",
+          params: '{"token": "unterminated',
+          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.51" }
+        expect(response).to have_http_status(:bad_request)
+        expect(SponsorClaim.count).to eq(0)
+
+        # 3. Oversized submit body (> MAX_SUBMIT_BODY_BYTES) rejected with 413 BEFORE controller/claim write
+        oversized_submit = "{\"token\":\"#{raw_token}\",\"idempotency_key\":\"oversized-submit\",\"padding\":\"#{'x' * SponsorClaimBodyLimit::MAX_SUBMIT_BODY_BYTES}\"}"
+        post "/api/v1/sponsor_claims",
+          params: oversized_submit,
+          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.52" }
+        expect(response).to have_http_status(:content_too_large)
+        expect(SponsorClaim.count).to eq(0)
+        expect(Order.where(source: "sponsor_claim").count).to eq(0)
+
+        # 4. Malformed JSON on submit rejected with 400 BEFORE controller/claim write
+        post "/api/v1/sponsor_claims",
+          params: '["not", "an", "object"]',
+          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.53" }
+        expect(response).to have_http_status(:bad_request)
+        expect(SponsorClaim.count).to eq(0)
+
+        # 5. Valid large JSON submit (> 1 MiB, within 8 MiB ceiling) still consumes the per-token budget
+        large_padding = "y" * (1_100_000)
+        large_submit = {
+          token: raw_token,
+          idempotency_key: "large-valid-1",
+          padding: large_padding,
+          recipients: [{ name: "Ana", email: "ana@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+        }.to_json
+        post "/api/v1/sponsor_claims",
+          params: large_submit,
+          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.54" }
+        expect(response).to have_http_status(:created)
+        expect(SponsorClaim.count).to eq(1)
+
+        # Second large submit from a different IP with the same token is throttled (429) — no >1 MiB bypass!
+        large_submit_2 = {
+          token: raw_token,
+          idempotency_key: "large-valid-2",
+          padding: large_padding,
+          recipients: [{ name: "Ben", email: "ben@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+        }.to_json
+        post "/api/v1/sponsor_claims",
+          params: large_submit_2,
+          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.55" }
+        expect(response).to have_http_status(:too_many_requests)
+        expect(SponsorClaim.count).to eq(1)
+        expect(Order.where(source: "sponsor_claim").count).to eq(1)
+      end
+    end
   end
 
   describe "organizer attendee detail authorization for sponsor-claim orders" do

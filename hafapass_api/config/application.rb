@@ -12,6 +12,7 @@ Bundler.require(*Rails.groups)
 require_relative "runtime_configuration"
 require_relative "../lib/order_recovery_body_limit"
 require_relative "../lib/roster_import_body_limit"
+require_relative "../lib/sponsor_claim_body_limit"
 
 module HafapassApi
   class Application < Rails::Application
@@ -41,6 +42,9 @@ module HafapassApi
     # Enforce the order-recovery 16 KB body limit before Rack::Attack and
     # before Rails parses request parameters.
     config.middleware.insert_before Rack::Head, OrderRecoveryBodyLimit
+    # Enforce bounded body limits and body-only token extraction on public
+    # sponsor claim endpoints before Rack::Attack and Rails param parsing.
+    config.middleware.insert_before Rack::Head, SponsorClaimBodyLimit
     # Enforce the bounded 5.5 MiB multipart body limit on roster CSV preview uploads
     # before Rack/Rails parses multipart parameters or writes temp files.
     config.middleware.insert_before ActionDispatch::ShowExceptions, RosterImportBodyLimit::NoStore

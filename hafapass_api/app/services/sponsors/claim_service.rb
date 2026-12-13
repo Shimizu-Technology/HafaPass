@@ -343,8 +343,10 @@ module Sponsors
 
     def replay_under_lock!(claim, package, link)
       Passes::Locking.with_lock_retry do
-        SponsorPackage.transaction do
-          locked_claim = SponsorClaim.lock.find(claim.id)
+        SponsorClaim.transaction do
+          locked_claim = SponsorClaim.lock.find_by(id: claim.id)
+          raise PackageManager::Invalid, "This claim is no longer available." unless locked_claim
+
           package.organization.lock!("FOR KEY SHARE")
           locked_package = SponsorPackage.lock("FOR KEY SHARE").find(package.id)
           locked_link = SponsorClaimLink.lock.find(link.id)
@@ -450,10 +452,11 @@ module Sponsors
 
     def lock_claim_issuance!(manager, claim, package, link, allocation_ids)
       Passes::Locking.with_lock_retry do
-        SponsorPackage.transaction do
-          locked_claim = SponsorClaim.lock.find(claim.id)
+        SponsorClaim.transaction do
+          locked_claim = SponsorClaim.lock.find_by(id: claim.id)
+          raise PackageManager::Invalid, "Claim lease expired." unless locked_claim&.owns_lease?(@lease_owner_digest)
+
           @claim = locked_claim
-          raise PackageManager::Invalid, "Claim lease expired." unless locked_claim.owns_lease?(@lease_owner_digest)
 
           package.organization.lock!("FOR KEY SHARE")
           events, types, all_allocations, package_lines = manager.lock_context_for_claim!
@@ -600,14 +603,20 @@ module Sponsors
     def release_or_reject_lease(claim, reject:)
       return unless claim && @lease_owner_digest
 
-      fresh_claim = SponsorClaim.find_by(id: claim.id)
-      return unless fresh_claim&.status_processing?
-      return unless fresh_claim.owns_lease?(@lease_owner_digest)
+      Passes::Locking.with_lock_retry do
+        SponsorClaim.transaction do
+          locked_claim = SponsorClaim.lock.find_by(id: claim.id)
+          next unless locked_claim&.status_processing?
+          next unless locked_claim.owns_lease?(@lease_owner_digest)
+          next unless locked_claim.orders.none?
 
-      if reject
-        fresh_claim.reject!
-      else
-        fresh_claim.release_lease!(@lease_owner_digest)
+          if reject
+            locked_claim.reject!
+          else
+            locked_claim.release_lease!(@lease_owner_digest)
+          end
+          @claim = locked_claim
+        end
       end
     rescue StandardError
       nil
