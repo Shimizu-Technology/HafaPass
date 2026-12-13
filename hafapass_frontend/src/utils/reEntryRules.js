@@ -183,20 +183,34 @@ function winnerReceiptSupersedesManifest(localState, manifestTicket, manifestMet
     || (localState.status === 'conflict' && localState.details?.winner_by_occurred_at === true)
   if (!isWinningReceipt) return false
 
+  const manifestGeneratedMs = Date.parse(manifestMeta?.generated_at || '')
+  const reconciledMs = Date.parse(localState.reconciled_at || '')
+  const manifestEntryMs = Date.parse(manifestTicket?.last_entry_at || '')
+  const manifestExitMs = Date.parse(manifestTicket?.last_exit_at || '')
+
+  // A receipt reconciled by the server at reconciledMs can never supersede a manifest
+  // generated after reconciledMs or a manifest ticket carrying activity after reconciledMs.
+  if (Number.isFinite(reconciledMs)) {
+    if (Number.isFinite(manifestGeneratedMs) && manifestGeneratedMs > reconciledMs) {
+      return false
+    }
+    if ((Number.isFinite(manifestEntryMs) && manifestEntryMs > reconciledMs)
+      || (Number.isFinite(manifestExitMs) && manifestExitMs > reconciledMs)) {
+      return false
+    }
+  }
+
   const manifestDigest = manifestMeta?.digest || null
   const supersededDigest = localState.superseded_manifest_digest || null
   if (manifestDigest && supersededDigest && manifestDigest === supersededDigest) {
     return true
   }
 
-  const manifestGeneratedMs = Date.parse(manifestMeta?.generated_at || '')
-  const reconciledMs = Date.parse(localState.reconciled_at || '')
   const supersededGeneratedMs = Date.parse(localState.superseded_manifest_generated_at || '')
   if (Number.isFinite(manifestGeneratedMs)) {
-    const cutoffMs = Math.max(
-      Number.isFinite(reconciledMs) ? reconciledMs : 0,
-      Number.isFinite(supersededGeneratedMs) ? supersededGeneratedMs : 0,
-    )
+    const cutoffMs = Number.isFinite(reconciledMs)
+      ? reconciledMs
+      : (Number.isFinite(supersededGeneratedMs) ? supersededGeneratedMs : 0)
     if (cutoffMs > 0) {
       return manifestGeneratedMs <= cutoffMs
     }
@@ -209,8 +223,6 @@ function winnerReceiptSupersedesManifest(localState, manifestTicket, manifestMet
   }
 
   const supersededPriorMs = Date.parse(localState.details?.prior_entry_at || '')
-  const manifestEntryMs = Date.parse(manifestTicket?.last_entry_at || '')
-  const manifestExitMs = Date.parse(manifestTicket?.last_exit_at || '')
   if (Number.isFinite(supersededPriorMs) && Number.isFinite(manifestEntryMs)
     && manifestEntryMs === supersededPriorMs
     && (!Number.isFinite(manifestExitMs) || manifestExitMs <= supersededPriorMs)) {

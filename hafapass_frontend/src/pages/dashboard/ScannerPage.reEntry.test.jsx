@@ -648,6 +648,82 @@ describe('ScannerPage re-entry UX', () => {
     expect(within(waitOverlay).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Scanned 5 min ago — wait 10 min')
     expect(within(waitOverlay).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:40 PM')
   })
+
+  it('respects a real 6:40 PM entry when a delayed 6:23 PM winner_by_occurred_at receipt is applied after saving the 6:41 PM manifest', async () => {
+    const realNow = Date.now.bind(Date)
+    const baseReal = realNow()
+    const virtualBaseMs = Date.parse('2026-12-14T08:45:00.000Z')
+    vi.spyOn(Date, 'now').mockImplementation(() => virtualBaseMs + (realNow() - baseReal))
+
+    const winningDevice = {
+      id: 58, name: 'Gate 2', identifier: 'cooldown-delayed-receipt-dev', effective: true,
+      authorization_expires_at: '2026-12-15T08:45:00.000Z',
+    }
+    const eventMeta = {
+      id: eventId, title: 'Copa Delayed Receipt', timezone: 'Pacific/Guam',
+      re_entry_mode: 'cooldown', re_entry_cooldown_minutes: 15, re_entry_max_count: 3,
+    }
+    const baseTicket = {
+      ticket_id: 312, state: 'valid', occupancy_state: 'outside', occupancy_day: null, re_entry_count: 0,
+      attendee_name: 'Carlos Sablan', ticket_type: 'Spectator', credential_hash: await sha256Hex('qr-312'),
+    }
+
+    await saveDevice(eventId, winningDevice)
+    await saveVerifiedManifest(await signedManifest(eventId, [baseTicket], {
+      version: 1,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:10:00.000000Z',
+      expires_at: '2026-12-15T08:45:00.000Z',
+      event: eventMeta,
+    }))
+
+    // 1. Gate 2 scans offline at 6:15 PM ChST (08:15Z).
+    const action = await queueAdmission({
+      eventId, deviceId: winningDevice.id, manifestVersion: 1, ticket: baseTicket,
+      credentialHash: baseTicket.credential_hash, source: 'offline', reEntryMode: 'cooldown', eventMeta,
+      scannedAt: Date.parse('2026-12-14T08:15:00.000Z'),
+    })
+
+    // 2. Newer signed manifest generated at 6:41 PM (08:41Z) with real 6:40 PM Gate 1 entry is saved FIRST.
+    const newerTicket = {
+      ...baseTicket, state: 'admitted', occupancy_state: 'inside', occupancy_day: '2026-12-14',
+      last_entry_at: '2026-12-14T08:40:00.000000Z', last_entry_gate: 'Gate 1', re_entry_count: 1,
+    }
+    await saveVerifiedManifest(await signedManifest(eventId, [newerTicket], {
+      version: 3,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:41:00.000000Z',
+      expires_at: '2026-12-15T08:45:00.000Z',
+      event: eventMeta,
+    }))
+
+    // 3. Delayed 6:23 PM winning receipt arrives and is applied AFTER the 6:41 PM manifest was saved.
+    await applySyncResults(eventId, { ...winningDevice, last_sequence: action.sequence, last_synced_at: '2026-12-14T08:42:00.000000Z' }, [
+      {
+        action_uuid: action.action_uuid, ticket_id: baseTicket.ticket_id, kind: 'admit', source: 'offline',
+        result: 'conflict', reason_code: 'cooldown_active',
+        occurred_at: '2026-12-14T08:15:00.000Z', received_at: '2026-12-14T08:23:00.000000Z',
+        details: {
+          prior_entry_at: '2026-12-14T08:20:00.000000Z', prior_gate_name: 'Gate 1',
+          cooldown_minutes: 15, elapsed_minutes: 0, remaining_minutes: 20,
+          retry_after_at: '2026-12-14T08:35:00.000000Z', offline_conflict: true, winner_by_occurred_at: true,
+        },
+      },
+    ])
+
+    // 4. At 6:45 PM (08:45Z), the scanner MUST still block for 10 min based on the real 6:40 PM entry.
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    const user = userEvent.setup()
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    await enterCode(user, 'qr-312', 'Check in ticket')
+    const waitOverlay = await screen.findByTestId('scan-result-overlay')
+    expect(waitOverlay).toHaveAttribute('data-result', 'warning')
+    expect(waitOverlay).toHaveTextContent('Wait to re-enter')
+    expect(within(waitOverlay).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Scanned 5 min ago — wait 10 min')
+    expect(within(waitOverlay).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:40 PM')
+  })
 })
 
 describe('ReEntrySettings & AttendanceReport re-entry views', () => {

@@ -937,6 +937,11 @@ export async function applySyncResults(eventId, device, results, owner = current
       const reconciledAt = winningReEntryConflict
         ? (result.received_at || result.synced_at || result.reconciled_at || syncedAt || device?.last_synced_at || new Date(Date.now()).toISOString())
         : null
+      const manifestGeneratedAt = manifest?.envelope?.payload?.generated_at || null
+      const reconciledMs = Date.parse(reconciledAt || '')
+      const manifestGeneratedMs = Date.parse(manifestGeneratedAt || '')
+      const canSupersedeCurrentManifest = Boolean(manifest)
+        && (!Number.isFinite(manifestGeneratedMs) || !Number.isFinite(reconciledMs) || manifestGeneratedMs <= reconciledMs)
       const winningEntryAt = result.occurred_at || state?.last_entry_at || state?.occurred_at || null
       const winningEntryGate = state?.last_entry_gate || device?.name || storedDevice?.name || null
       await transaction.objectStore('scan_states').put({
@@ -978,9 +983,9 @@ export async function applySyncResults(eventId, device, results, owner = current
                     prior_time_authoritative: true,
                     winner_by_occurred_at: true,
                     reconciled_at: reconciledAt,
-                    superseded_manifest_digest: manifest?.envelope?.digest || null,
-                    superseded_manifest_version: manifest?.envelope?.payload?.version ?? null,
-                    superseded_manifest_generated_at: manifest?.envelope?.payload?.generated_at || null,
+                    superseded_manifest_digest: canSupersedeCurrentManifest ? (manifest?.envelope?.digest || null) : null,
+                    superseded_manifest_version: canSupersedeCurrentManifest ? (manifest?.envelope?.payload?.version ?? null) : null,
+                    superseded_manifest_generated_at: canSupersedeCurrentManifest ? manifestGeneratedAt : null,
                   }
                 : {}),
         ...(result.ticket?.occupancy_state ? { occupancy_state: result.ticket.occupancy_state } : {}),

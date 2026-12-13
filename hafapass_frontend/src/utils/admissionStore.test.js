@@ -1407,6 +1407,103 @@ describe('admissionStore', () => {
     })
   })
 
+  it('does not let a delayed winner_by_occurred_at receipt supersede a newer manifest already saved in IndexedDB', async () => {
+    const eventId = 91019
+    const device = {
+      id: 56, name: 'Gate 2', identifier: 'winner-delayed-receipt', effective: true,
+      authorization_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    }
+    const eventMeta = { timezone: 'Pacific/Guam', re_entry_mode: 'cooldown', re_entry_cooldown_minutes: 15, re_entry_max_count: 3 }
+    const initialTicket = {
+      ticket_id: 64, state: 'valid', occupancy_state: 'outside', occupancy_day: null, re_entry_count: 0,
+      attendee_name: 'Carlos Sablan', ticket_type: 'General', credential_hash: 'f'.repeat(64),
+    }
+
+    await clearEventAdmissionData(eventId)
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, [initialTicket], {
+      version: 1,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:10:00.000000Z',
+      event: { id: eventId, title: 'Delayed Receipt Race', ...eventMeta },
+    }))
+
+    // 1. Gate 2 scans offline at 6:15 PM ChST (08:15Z).
+    const winningAction = await queueAdmission({
+      eventId, deviceId: device.id, manifestVersion: 1, ticket: initialTicket,
+      credentialHash: initialTicket.credential_hash, source: 'offline', reEntryMode: 'cooldown', eventMeta,
+      scannedAt: Date.parse('2026-12-14T08:15:00.000Z'),
+    })
+
+    // 2. Server reconciled the 6:15 PM scan at 6:23 PM (response dropped). Later, a newer manifest
+    //    generated at 6:41 PM (08:41Z) with a real 6:40 PM Gate 1 entry is saved BEFORE the delayed receipt arrives.
+    const newerTicket = {
+      ...initialTicket,
+      state: 'admitted',
+      occupancy_state: 'inside',
+      occupancy_day: '2026-12-14',
+      last_entry_at: '2026-12-14T08:40:00.000000Z',
+      last_entry_gate: 'Gate 1',
+      re_entry_count: 1,
+    }
+    const newerManifest = await saveVerifiedManifest(await signedManifest(eventId, [newerTicket], {
+      version: 3,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:41:00.000000Z',
+      event: { id: eventId, title: 'Delayed Receipt Race', ...eventMeta },
+    }))
+
+    // 3. Delayed 6:23 PM winning receipt arrives and is applied while the 6:41 PM manifest is in IndexedDB.
+    await applySyncResults(eventId, { ...device, last_sequence: winningAction.sequence, last_synced_at: '2026-12-14T08:42:00.000000Z' }, [{
+      action_uuid: winningAction.action_uuid,
+      ticket_id: 64,
+      kind: 'admit',
+      source: 'offline',
+      result: 'conflict',
+      reason_code: 'cooldown_active',
+      occurred_at: '2026-12-14T08:15:00.000Z',
+      received_at: '2026-12-14T08:23:00.000000Z',
+      details: {
+        prior_entry_at: '2026-12-14T08:20:00.000000Z',
+        prior_gate_name: 'Gate 1',
+        cooldown_minutes: 15,
+        elapsed_minutes: 0,
+        remaining_minutes: 20,
+        retry_after_at: '2026-12-14T08:35:00.000000Z',
+        offline_conflict: true,
+        winner_by_occurred_at: true,
+      },
+    }])
+
+    const stored = await localScanState(eventId, 64)
+    expect(stored).toMatchObject({
+      winner_by_occurred_at: true,
+      reconciled_at: '2026-12-14T08:23:00.000000Z',
+      superseded_manifest_digest: null,
+      superseded_manifest_version: null,
+      superseded_manifest_generated_at: null,
+    })
+
+    const newerMeta = {
+      digest: newerManifest.digest,
+      version: newerManifest.payload.version,
+      generated_at: newerManifest.payload.generated_at,
+    }
+    // 4. At 6:45 PM (08:45Z), the real 6:40 PM Gate 1 entry is respected (10 min cooldown left).
+    expect(evaluateLocalReEntry({
+      manifestTicket: newerTicket, localState: stored, eventMeta, manifestMeta: newerMeta,
+      nowMs: Date.parse('2026-12-14T08:45:00.000Z'),
+    })).toMatchObject({
+      allowed: false,
+      reasonCode: 'cooldown_active',
+      details: {
+        prior_entry_at: '2026-12-14T08:40:00.000000Z',
+        prior_gate_name: 'Gate 1',
+        remaining_minutes: 10,
+      },
+    })
+  })
+
   it('captures owned organization and legacy grants only, retaining per-grant snapshot fences and journals', async () => {
     await clearAllAdmissionData()
     window.localStorage.setItem('hafapass_scanner_user_id', 'enumeration-owner')
