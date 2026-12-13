@@ -621,6 +621,93 @@ describe('door scan feedback', () => {
     expect(overlay()).not.toHaveTextContent('6:45 PM')
   })
 
+  it('preserves ee278297 server-confirmed details.prior_entry_at before and after saving a fresh signed manifest without a check-in time', async () => {
+    const confirmedTicket = {
+      ...(await alumniTicket('instant')),
+      ticket_id: 701,
+      state: 'admitted',
+      credential_hash: await sha256Hex('ee278297-confirmed-qr'),
+    }
+    const untrustedTicket = {
+      ...(await alumniTicket('instant')),
+      ticket_id: 702,
+      attendee_name: 'Jose Cruz',
+      state: 'admitted',
+      credential_hash: await sha256Hex('legacy-untrusted-qr'),
+    }
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, [confirmedTicket, untrustedTicket, ...await refusedTickets()], { version: 1, schema_version: 2 }))
+    const db = await openDB('hafapass-admissions')
+    // ee278297-shape already_admitted record: explicit details.prior_entry_at, no prior_time_authoritative flag.
+    await db.put('scan_states', {
+      event_id: eventId,
+      ticket_id: confirmedTicket.ticket_id,
+      status: 'conflict',
+      reason_code: 'already_admitted',
+      action_uuid: 'ee278297-confirmed-conflict',
+      occurred_at: '2026-12-14T08:15:00.000000Z',
+      last_entry_at: '2026-12-14T08:15:00.000000Z',
+      details: { prior_entry_at: '2026-12-14T08:15:00.000000Z' },
+    })
+    // Untrusted pre-ee278297 legacy conflict: no details.prior_entry_at, no prior_time_authoritative flag.
+    await db.put('scan_states', {
+      event_id: eventId,
+      ticket_id: untrustedTicket.ticket_id,
+      status: 'conflict',
+      reason_code: 'already_admitted',
+      action_uuid: 'legacy-untrusted-conflict',
+      occurred_at: '2026-12-14T08:45:00.000Z',
+      last_entry_at: '2026-12-14T08:45:00.000Z',
+    })
+    db.close()
+
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    const user = userEvent.setup()
+    const firstRender = render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    // Before saving a fresh manifest: confirmed receipt time (6:15 PM) is shown; untrusted 6:45 PM is suppressed.
+    await enterCode(user, 'ee278297-confirmed-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+    await armed()
+    await user.click(dismissButton())
+
+    await enterCode(user, 'legacy-untrusted-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).queryByTestId('scan-result-overlay-prior-time')).not.toBeInTheDocument()
+    expect(overlay()).not.toHaveTextContent('6:45 PM')
+    firstRender.unmount()
+
+    // Save a fresh signed manifest v2 still carrying no check-in times.
+    await saveVerifiedManifest(await signedManifest(eventId, [confirmedTicket, untrustedTicket, ...await refusedTickets()], { version: 2, schema_version: 2 }))
+    expect(await admissionStore.localScanState(eventId, confirmedTicket.ticket_id)).toMatchObject({
+      last_entry_at: '2026-12-14T08:15:00.000000Z',
+      occurred_at: '2026-12-14T08:15:00.000000Z',
+      prior_time_authoritative: true,
+    })
+    expect(await admissionStore.localScanState(eventId, untrustedTicket.ticket_id)).toMatchObject({
+      last_entry_at: null,
+      occurred_at: null,
+      prior_time_authoritative: false,
+    })
+
+    // After saving the fresh manifest: confirmed 6:15 PM is still shown; untrusted 6:45 PM stays suppressed.
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    await enterCode(user, 'ee278297-confirmed-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+    await armed()
+    await user.click(dismissButton())
+
+    await enterCode(user, 'legacy-untrusted-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).queryByTestId('scan-result-overlay-prior-time')).not.toBeInTheDocument()
+    expect(overlay()).not.toHaveTextContent('6:45 PM')
+  })
+
   it('maps terminal sync rejection reason codes to human-readable messages and deduplicates repeated directives in the overlay', async () => {
     const tickets = await Promise.all([
       ['cancelled', 'Cancelled ticket', 'sync-cancel-qr', 610],

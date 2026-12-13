@@ -243,7 +243,10 @@ const SYNC_REJECTION_MESSAGES = {
 function trustedLocalPriorScanAt(state) {
   if (!state) return null
   if (['conflict', 'rejected'].includes(state.status) || state.reason_code === 'already_admitted') {
-    return state.prior_time_authoritative === true ? (state.last_entry_at || state.occurred_at || null) : null
+    if (state.prior_time_authoritative === true) {
+      return state.last_entry_at || state.occurred_at || null
+    }
+    return state.reason_code === 'already_admitted' ? (state.details?.prior_entry_at || null) : null
   }
   return state.last_entry_at || state.occurred_at || null
 }
@@ -1143,7 +1146,10 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         if (response.data?.device?.id !== currentDevice.id || !Array.isArray(results) || batch.some(action => !results.some(result => result.action_uuid === action.action_uuid && result.kind === action.kind && ['accepted', 'conflict', 'rejected'].includes(result.result)))) {
           throw new Error('The server did not confirm every saved scan. They remain on this device; please retry synchronization.')
         }
-        await applySyncResults(selectedEventId, response.data.device, response.data.results, owner, { context: failureContext })
+        await applySyncResults(selectedEventId, response.data.device, response.data.results, owner, {
+          context: failureContext,
+          syncedAt: response.data?.server_now,
+        })
         if (!current()) return
         const pendingAfterSync = await queuedActions(selectedEventId, currentDevice.id)
         if (!current()) return
@@ -1744,6 +1750,11 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
           manifestTicket: ticket,
           localState,
           eventMeta: manifestEvent,
+          manifestMeta: {
+            digest: scanManifest.digest,
+            version: scanManifest.payload?.version,
+            generated_at: scanManifest.payload?.generated_at,
+          },
           nowMs: scanTime,
         })
         if (!localEval.allowed) {

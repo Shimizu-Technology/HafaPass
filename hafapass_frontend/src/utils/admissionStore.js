@@ -9,6 +9,14 @@ export { currentScannerOwner } from './scannerAccountBinding'
 const DB_NAME = 'hafapass-admissions'
 const DB_VERSION = 3
 
+const CLEAR_WINNER_PROVENANCE = {
+  winner_by_occurred_at: false,
+  reconciled_at: null,
+  superseded_manifest_digest: null,
+  superseded_manifest_version: null,
+  superseded_manifest_generated_at: null,
+}
+
 const manifestContextError = message => Object.assign(new Error(message), { manifestContextChanged: true })
 let legacyOwnerProof = null
 
@@ -345,7 +353,7 @@ export async function saveVerifiedManifest(envelope, { isCurrent = () => true } 
               && nextState.prior_time_authoritative !== true
               && !unsettledTickets.has(Number(state.ticket_id))
             if (legacyAlreadyAdmitted) {
-              const verifiedPriorAt = ticket?.checked_in_at || ticket?.last_entry_at || null
+              const verifiedPriorAt = ticket?.checked_in_at || ticket?.last_entry_at || nextState.details?.prior_entry_at || null
               nextState = {
                 ...nextState,
                 last_entry_at: verifiedPriorAt,
@@ -608,6 +616,7 @@ export async function queueAdmission({
   }
   await scanStates.put({
     ...prior,
+    ...CLEAR_WINNER_PROVENANCE,
     event_id: Number(eventId),
     ticket_id: Number(ticket.ticket_id),
     status: 'pending',
@@ -666,6 +675,7 @@ export async function queueExit({
   await transaction.objectStore('queue').put(action)
   await scanStates.put({
     ...prior,
+    ...CLEAR_WINNER_PROVENANCE,
     event_id: Number(eventId),
     ticket_id: Number(ticket.ticket_id),
     status: 'exited_pending',
@@ -781,7 +791,7 @@ export async function acknowledgeScanRejections(eventId, records, owner = curren
   return true
 }
 
-export async function applySyncResults(eventId, device, results, owner = currentScannerOwner(), { context } = {}) {
+export async function applySyncResults(eventId, device, results, owner = currentScannerOwner(), { context, syncedAt } = {}) {
   if (!owner || owner !== currentScannerOwner()) return 0
   const db = await database()
   const transaction = db.transaction(['devices', 'queue', 'scan_states', 'journal_devices', 'manifests', 'trusted_keys', 'rejected_scans'], 'readwrite')
@@ -902,6 +912,7 @@ export async function applySyncResults(eventId, device, results, owner = current
     } else if (result.kind === 'exit') {
       await transaction.objectStore('scan_states').put({
         ...state,
+        ...CLEAR_WINNER_PROVENANCE,
         event_id: key[0],
         ticket_id: key[1],
         status: result.result === 'accepted' ? 'exited' : result.result,
@@ -923,8 +934,14 @@ export async function applySyncResults(eventId, device, results, owner = current
       const winningReEntryConflict = reEntryConflict && result.details?.winner_by_occurred_at === true
       const authoritativePriorAt = result.details?.prior_entry_at || result.checked_in_at || null
       const authoritativePriorGate = result.details?.prior_gate_name ?? result.details?.prior_entry_gate ?? null
+      const reconciledAt = winningReEntryConflict
+        ? (result.received_at || result.synced_at || result.reconciled_at || syncedAt || device?.last_synced_at || new Date(Date.now()).toISOString())
+        : null
+      const winningEntryAt = result.occurred_at || state?.last_entry_at || state?.occurred_at || null
+      const winningEntryGate = state?.last_entry_gate || device?.name || storedDevice?.name || null
       await transaction.objectStore('scan_states').put({
         ...state,
+        ...CLEAR_WINNER_PROVENANCE,
         event_id: key[0],
         ticket_id: key[1],
         status: result.result,
@@ -955,8 +972,15 @@ export async function applySyncResults(eventId, device, results, owner = current
                 }
               : winningReEntryConflict
                 ? {
-                    last_entry_at: result.occurred_at || state?.last_entry_at || state?.occurred_at,
+                    occupancy_state: state?.occupancy_state || 'inside',
+                    last_entry_at: winningEntryAt,
+                    last_entry_gate: winningEntryGate,
                     prior_time_authoritative: true,
+                    winner_by_occurred_at: true,
+                    reconciled_at: reconciledAt,
+                    superseded_manifest_digest: manifest?.envelope?.digest || null,
+                    superseded_manifest_version: manifest?.envelope?.payload?.version ?? null,
+                    superseded_manifest_generated_at: manifest?.envelope?.payload?.generated_at || null,
                   }
                 : {}),
         ...(result.ticket?.occupancy_state ? { occupancy_state: result.ticket.occupancy_state } : {}),
