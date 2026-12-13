@@ -520,6 +520,8 @@ function NightsTable({ nights, compact = false }) {
   </div>
 }
 
+const REPORT_ACCESS_DENIED_STATUSES = new Set([401, 403, 404])
+
 function ReconciliationReport({ packageId, revision, beginRequest }) {
   const { t } = useTranslation()
   const [report, setReport] = useState(null)
@@ -541,7 +543,11 @@ function ReconciliationReport({ packageId, revision, beginRequest }) {
     setError('')
     apiClient.get(`${PACKAGES}/${packageId}/report`, request.config)
       .then(response => { if (request.current() && requestId.current === id) setReport(response.data) })
-      .catch(err => { if (request.current() && requestId.current === id) setError(err.response?.data?.error || t('sponsorReport.loadError')) })
+      .catch(err => {
+        if (!request.current() || requestId.current !== id) return
+        if (REPORT_ACCESS_DENIED_STATUSES.has(err.response?.status)) setReport(null)
+        setError(err.response?.data?.error || t('sponsorReport.loadError'))
+      })
       .finally(() => {
         if (request.current() && requestId.current === id) setLoading(false)
         request.release()
@@ -568,7 +574,7 @@ function ReconciliationReport({ packageId, revision, beginRequest }) {
 
   if (!report && loading) return <section className="card p-4 sm:p-5"><p role="status">{t('sponsorReport.loading')}</p></section>
   if (!report && error) return <section className="card p-4 sm:p-5">
-    <p className="text-sm text-red-700">{error}</p>
+    <p role="alert" className="text-sm text-red-700">{error}</p>
     <button className="btn-secondary mt-2" type="button" onClick={loadReport}>{t('sponsorReport.retry')}</button>
   </section>
 
@@ -634,7 +640,11 @@ function SponsorReportSummary({ sponsorId, revision, beginRequest }) {
     setError('')
     apiClient.get(`${SPONSORS}/${sponsorId}/report`, request.config)
       .then(response => { if (request.current() && requestId.current === id) setReport(response.data) })
-      .catch(err => { if (request.current() && requestId.current === id) setError(err.response?.data?.error || t('sponsorReport.loadError')) })
+      .catch(err => {
+        if (!request.current() || requestId.current !== id) return
+        if (REPORT_ACCESS_DENIED_STATUSES.has(err.response?.status)) setReport(null)
+        setError(err.response?.data?.error || t('sponsorReport.loadError'))
+      })
       .finally(() => {
         if (request.current() && requestId.current === id) setLoading(false)
         request.release()
@@ -658,7 +668,7 @@ function SponsorReportSummary({ sponsorId, revision, beginRequest }) {
   }
   if (!report && loading) return <p role="status" className="text-xs text-neutral-500">{t('sponsorReport.loading')}</p>
   if (!report && error) return <div className="flex flex-wrap items-center gap-2">
-    <span className="text-xs text-red-700">{error}</span>
+    <span role="alert" className="text-xs text-red-700">{error}</span>
     <button className="btn-secondary text-xs" type="button" onClick={load}>{t('sponsorReport.retry')}</button>
   </div>
 

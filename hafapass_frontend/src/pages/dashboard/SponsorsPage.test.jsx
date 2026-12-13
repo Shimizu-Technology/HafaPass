@@ -1098,5 +1098,88 @@ describe('Sponsors workspace', () => {
       await waitFor(() => expect(within(summary).getByText('$75.00')).toBeVisible())
       await waitFor(() => expect(screen.getByText('Replaced Guest')).toBeInTheDocument())
     })
+
+    it('clears loaded package report recipient PII and totals on 403 refresh while keeping Retry', async () => {
+      const user = userEvent.setup()
+      detail = { ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [line] }
+      let reportCalls = 0
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsor_packages/5/report') {
+          reportCalls += 1
+          if (reportCalls === 1) return { data: reportData }
+          if (reportCalls === 2) throw { response: { status: 500, data: { error: 'Transient server error' } } }
+          throw { response: { status: 403, data: { error: 'You do not have permission to perform this action' } } }
+        }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Reconciliation report' }))
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Reconciliation report' })).toBeVisible())
+      expect(screen.getByText('Ana Cruz')).toBeInTheDocument()
+      expect(screen.getByText('(ana@test.com)')).toBeInTheDocument()
+      expect(screen.getAllByText('$200.00').length).toBeGreaterThanOrEqual(1)
+
+      // Transient 500 error keeps loaded report intact alongside inline error banner
+      await user.click(screen.getByRole('button', { name: 'Refresh report' }))
+      expect(await screen.findByText('Transient server error')).toBeVisible()
+      expect(screen.getByText('Ana Cruz')).toBeInTheDocument()
+      expect(screen.getAllByText('$200.00').length).toBeGreaterThanOrEqual(1)
+
+      // Definitive 403 access denial clears stale recipient PII and totals, showing only error & Retry
+      await user.click(screen.getByRole('button', { name: 'Refresh report' }))
+      expect(await screen.findByText('You do not have permission to perform this action')).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible()
+      expect(screen.queryByRole('heading', { name: 'Reconciliation report' })).not.toBeInTheDocument()
+      expect(screen.queryByText('Ana Cruz')).not.toBeInTheDocument()
+      expect(screen.queryByText('(ana@test.com)')).not.toBeInTheDocument()
+      expect(screen.queryByText('Claimer')).not.toBeInTheDocument()
+      expect(screen.queryByText('(claim@test.com)')).not.toBeInTheDocument()
+      expect(screen.queryByText('$200.00')).not.toBeInTheDocument()
+    })
+
+    it('clears loaded sponsor summary totals on 403 refresh while keeping Retry', async () => {
+      const user = userEvent.setup()
+      let summaryCalls = 0
+      const loadedSummary = {
+        sponsor: { id: 3, name: 'Demo Sponsor' },
+        total_packages_count: 1, included_packages_count: 1, omitted_packages_count: 0, partial: false,
+        packages: [{
+          package: { id: 5, name: 'VIP Opening Package', state: 'open' },
+          lines: [{
+            allocation_id: 7, event_id: 12, event_name: 'Night 1', ticket_type_name: 'VIP Pass',
+            held: 10, assigned: 2, claimed: 1, gross_issued: 3, corrections: 0, returned: 0,
+            net_issued: 3, unclaimed: 5, released: 0, face_value_cents: 12500, nights: [],
+          }],
+        }],
+        totals: {
+          held: 10, assigned: 2, claimed: 1, gross_issued: 3, corrections: 0, returned: 0,
+          net_issued: 3, unclaimed: 5, released: 0, face_value_cents: 12500, nights: [],
+        },
+      }
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsors/3/report') {
+          summaryCalls += 1
+          if (summaryCalls === 1) return { data: loadedSummary }
+          throw { response: { status: 403, data: { error: 'Forbidden sponsor summary' } } }
+        }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+
+      mount('/dashboard/sponsors')
+      await user.click(await screen.findByText('Sponsor directory'))
+      await user.click(screen.getByRole('button', { name: 'Sponsor summary' }))
+
+      const summary = await screen.findByRole('region', { name: 'Sponsor summary' })
+      expect(within(summary).getAllByText('$125.00').length).toBeGreaterThanOrEqual(1)
+      expect(within(summary).getByText('VIP Opening Package')).toBeVisible()
+
+      await user.click(within(summary).getByRole('button', { name: 'Refresh report' }))
+      expect(await screen.findByText('Forbidden sponsor summary')).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible()
+      expect(screen.queryByRole('region', { name: 'Sponsor summary' })).not.toBeInTheDocument()
+      expect(screen.queryByText('$125.00')).not.toBeInTheDocument()
+      expect(screen.queryByText('VIP Opening Package')).not.toBeInTheDocument()
+    })
   })
 })

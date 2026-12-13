@@ -18,6 +18,8 @@ module Sponsors
         {
           lines: lines,
           totals: result.fetch(:totals),
+          # Compatibility aggregate: true only when lines exist and every line permits
+          # recipient viewing; the Organizer UI gates each line via line[:can_view_recipients].
           can_view_recipients: lines.any? && lines.all? { |line| line[:can_view_recipients] }
         }
       end
@@ -219,7 +221,7 @@ module Sponsors
         .where("orders.sponsor_claim_id IS NULL OR sponsor_claims.status = :completed",
           completed: SponsorClaim.statuses[:completed])
         .select(:id, :inventory_allocation_id, :event_id, :ticket_type_id, :parent_ticket_id, :status, :face_value_cents)
-        .includes(:ticket_type, :child_tickets)
+        .includes(:ticket_type)
         .group_by(&:inventory_allocation_id)
     end
 
@@ -247,7 +249,20 @@ module Sponsors
       SponsorCompCorrection.where(inventory_allocation_id: allocation_ids).distinct.pluck(:old_ticket_id).to_set
     end
 
+    def load_pass_children(pass_parent_ids)
+      return {} if pass_parent_ids.empty?
+
+      Ticket.where(parent_ticket_id: pass_parent_ids)
+        .select(:id, :parent_ticket_id, :event_id, :status)
+        .group_by(&:parent_ticket_id)
+    end
+
     def load_night_admissions(root_tickets_by_alloc)
+      pass_parent_ids = root_tickets_by_alloc.values.flatten
+        .select { |root| active_ticket?(root) && root.pass_parent? }
+        .map(&:id)
+      children_by_parent = load_pass_children(pass_parent_ids)
+
       scannable_map = {}
 
       root_tickets_by_alloc.each do |alloc_id, roots|
@@ -255,7 +270,7 @@ module Sponsors
           next unless active_ticket?(root)
 
           if root.pass_parent?
-            root.child_tickets.each do |child|
+            children_by_parent.fetch(root.id, []).each do |child|
               next unless active_ticket?(child)
 
               (scannable_map[[alloc_id, child.event_id]] ||= []) << child.id

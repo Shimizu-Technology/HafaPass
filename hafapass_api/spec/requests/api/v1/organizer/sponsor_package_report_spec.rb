@@ -519,6 +519,97 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       expect(body2["lines"].first).not_to have_key("recipients")
     end
 
+    it "projects only non-PII columns for issued pass child tickets in aggregate-only reports" do
+      night1 = create(:event, :published, organizer_profile: profile, max_capacity: 100, title: "Pass Night 1",
+        starts_at: 2.days.from_now)
+      night2 = create(:event, :published, organizer_profile: profile, max_capacity: 100, title: "Pass Night 2",
+        starts_at: 3.days.from_now)
+      pass_type = create(:ticket_type, :free, event: event, quantity_available: 100, is_pass: true)
+      pass_type.ticket_type_included_events.create!(included_event: night1, position: 0)
+      pass_type.ticket_type_included_events.create!(included_event: night2, position: 1)
+
+      package = package_for(event: event)
+      hold = hold_for(pass_type, quantity: 4)
+      link_and_open!(package, hold)
+
+      issued = issue_comp(package, hold, name: "Pass Secret Guest", email: "pass-secret@example.test")
+      root = issued.orders.sole.tickets.where(parent_ticket_id: nil).sole
+      child1 = root.child_tickets.find_by!(event_id: night1.id)
+      child2 = root.child_tickets.find_by!(event_id: night2.id)
+      root.child_tickets.update_all(
+        attendee_name: "Pass Secret Guest",
+        attendee_email: "pass-secret@example.test",
+        holder_email: "pass-holder-secret@example.test"
+      )
+      expect(child1.reload.attendee_name).to eq("Pass Secret Guest")
+      expect(child1.attendee_email).to eq("pass-secret@example.test")
+      expect(child1.holder_email).to eq("pass-holder-secret@example.test")
+
+      # Admit Night 1 only; leave Night 2 as no-show
+      create(:admission_action, organization: organization, event: night1, ticket: child1,
+        kind: :admit, result: :accepted, reason_code: "admitted")
+
+      capture_sql = lambda do |&block|
+        queries = []
+        callback = lambda do |_name, _start, _finish, _id, payload|
+          next if payload[:name] == "SCHEMA" || payload[:cached]
+          next if payload[:sql].match?(/\A\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE SAVEPOINT|SET TRANSACTION)/i)
+
+          queries << payload[:sql]
+        end
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record", &block)
+        queries
+      end
+
+      assert_no_ticket_pii_sql = lambda do |queries|
+        child_queries = queries.select { |sql| sql.include?('"tickets"') && sql.include?('"parent_ticket_id"') }
+        expect(child_queries).not_to be_empty
+        queries.each do |sql|
+          expect(sql).not_to match(/["']?tickets["']?\.\*/i)
+          expect(sql).not_to match(/\battendee_name\b|\battendee_email\b|\bholder_email\b/i)
+        end
+      end
+
+      # 1. Sponsor summary (include_recipients: false)
+      summary_queries = capture_sql.call do
+        get "/api/v1/organizer/sponsors/#{sponsor.id}/report", headers: owner_headers
+        expect(response).to have_http_status(:ok)
+      end
+      assert_no_ticket_pii_sql.call(summary_queries)
+
+      summary_body = response.parsed_body
+      expect(response.body).not_to include("Pass Secret Guest", "pass-secret@example.test", "pass-holder-secret@example.test")
+      expect(summary_body["packages"].sole["lines"].sole).not_to have_key("recipients")
+      summary_nights = summary_body["totals"]["nights"]
+      expect(summary_nights.map { |n| [n["event_id"], n["scannable_count"], n["checked_in"], n["no_show"]] }).to eq([
+        [night1.id, 1, 1, 0],
+        [night2.id, 1, 0, 1]
+      ])
+
+      # 2. Package report without view_attendees
+      inventory_only_user = create(:user)
+      create(:organization_membership, organization: organization, user: inventory_only_user, role: :manager)
+      allow(OrganizationAuthorization).to receive(:permissions_for_events)
+        .with(hash_including(user: inventory_only_user, organization: organization))
+        .and_return(event.id => { manage_inventory: true, view_attendees: false })
+
+      package_queries = capture_sql.call do
+        get report_url(package), headers: auth_headers(inventory_only_user).merge("X-Organization-Id" => organization.id.to_s)
+        expect(response).to have_http_status(:ok)
+      end
+      assert_no_ticket_pii_sql.call(package_queries)
+
+      pkg_body = response.parsed_body
+      expect(response.body).not_to include("Pass Secret Guest", "pass-secret@example.test", "pass-holder-secret@example.test")
+      expect(pkg_body["can_view_recipients"]).to eq(false)
+      expect(pkg_body["lines"].sole).not_to have_key("recipients")
+      expect(pkg_body["totals"]["nights"].map { |n| [n["event_id"], n["scannable_count"], n["checked_in"], n["no_show"]] }).to eq([
+        [night1.id, 1, 1, 0],
+        [night2.id, 1, 0, 1]
+      ])
+      expect(child2.reload).to be_issued
+    end
+
     it "agrees with InventoryAllocation#report on returned and net_issued across pass child cancellation, correction, and return" do
       night1 = create(:event, :published, organizer_profile: profile, max_capacity: 100, title: "Pass Night 1")
       night2 = create(:event, :published, organizer_profile: profile, max_capacity: 100, title: "Pass Night 2")
@@ -786,12 +877,12 @@ RSpec.describe "Sponsor package report MVCC snapshot consistency", :non_transact
     allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(true)
   end
 
-  def setup_claimable_package!
+  def setup_claimable_package!(name: "Snapshot Pkg", ticket_type: type, hold_name: "Snapshot Hold", quantity: 10)
     package = organization.sponsor_packages.create!(
-      name: "Snapshot Pkg", sponsor: sponsor, event: event, claim_deadline_at: deadline
+      name: name, sponsor: sponsor, event: ticket_type.event, claim_deadline_at: deadline
     )
-    hold = type.inventory_allocations.build
-    InventoryAllocationManager.new(hold).save!(name: "Snapshot Hold", purpose: "sponsor", quantity: 10)
+    hold = ticket_type.inventory_allocations.build
+    InventoryAllocationManager.new(hold).save!(name: hold_name, purpose: "sponsor", quantity: quantity)
     mgr = Sponsors::PackageManager.new(package, actor: user)
     mgr.link!(hold)
     Sponsors::PackageManager.new(package.reload, actor: user).open!
@@ -853,8 +944,14 @@ RSpec.describe "Sponsor package report MVCC snapshot consistency", :non_transact
     expect(line_after[:recipients].map { |r| r[:name] }).to eq(["Race Claimer"])
   end
 
-  it "keeps batched sponsor rollups snapshot-consistent under concurrent claim commits" do
-    package, hold, raw_token = setup_claimable_package!
+  it "keeps batched multi-package sponsor rollups snapshot-consistent under concurrent claim commits" do
+    type_b = create(:ticket_type, :free, event: event, quantity_available: 100, name: "Snapshot Type B")
+    package_a, hold_a, raw_token_a = setup_claimable_package!(
+      name: "Snapshot Pkg A", ticket_type: type, hold_name: "Snapshot Hold A", quantity: 10
+    )
+    package_b, hold_b, raw_token_b = setup_claimable_package!(
+      name: "Snapshot Pkg B", ticket_type: type_b, hold_name: "Snapshot Hold B", quantity: 6
+    )
     claim_committed = false
 
     allow_any_instance_of(Sponsors::PackageReport).to receive(:load_root_tickets).and_wrap_original do |original, *args|
@@ -863,10 +960,17 @@ RSpec.describe "Sponsor package report MVCC snapshot consistency", :non_transact
         worker = Thread.new do
           ActiveRecord::Base.connection_pool.with_connection do
             Sponsors::ClaimService.claim(
-              raw_token: raw_token,
-              idempotency_key: "snapshot-race-rollup",
-              recipients: [{ name: "Rollup Claimer", email: "rollup@example.test",
-                lines: [{ allocation_id: hold.id, quantity: 1 }] }],
+              raw_token: raw_token_a,
+              idempotency_key: "snapshot-race-rollup-a",
+              recipients: [{ name: "Rollup Claimer A", email: "rollup-a@example.test",
+                lines: [{ allocation_id: hold_a.id, quantity: 1 }] }],
+              lines: []
+            )
+            Sponsors::ClaimService.claim(
+              raw_token: raw_token_b,
+              idempotency_key: "snapshot-race-rollup-b",
+              recipients: [{ name: "Rollup Claimer B", email: "rollup-b@example.test",
+                lines: [{ allocation_id: hold_b.id, quantity: 1 }] }],
               lines: []
             )
           end
@@ -876,14 +980,44 @@ RSpec.describe "Sponsor package report MVCC snapshot consistency", :non_transact
       original.call(*args)
     end
 
-    rollup_before = Sponsors::PackageReport.for_sponsor([package], include_recipients: false)
+    rollup_before = Sponsors::PackageReport.for_sponsor([package_a, package_b], include_recipients: false)
+    pkg_a_before = rollup_before[:packages].find { |p| p[:package]["id"] == package_a.id }[:lines].sole
+    pkg_b_before = rollup_before[:packages].find { |p| p[:package]["id"] == package_b.id }[:lines].sole
+
+    expect(pkg_a_before[:claimed]).to eq(0)
+    expect(pkg_a_before[:gross_issued]).to eq(0)
+    expect(pkg_a_before[:net_issued]).to eq(0)
+    expect(pkg_a_before[:unclaimed]).to eq(10)
+    expect(pkg_b_before[:claimed]).to eq(0)
+    expect(pkg_b_before[:gross_issued]).to eq(0)
+    expect(pkg_b_before[:net_issued]).to eq(0)
+    expect(pkg_b_before[:unclaimed]).to eq(6)
+    expect(rollup_before[:totals][:held]).to eq(16)
     expect(rollup_before[:totals][:claimed]).to eq(0)
     expect(rollup_before[:totals][:gross_issued]).to eq(0)
-    expect(rollup_before[:totals][:unclaimed]).to eq(10)
+    expect(rollup_before[:totals][:net_issued]).to eq(0)
+    expect(rollup_before[:totals][:unclaimed]).to eq(16)
 
-    rollup_after = Sponsors::PackageReport.for_sponsor([package], include_recipients: false)
-    expect(rollup_after[:totals][:claimed]).to eq(1)
-    expect(rollup_after[:totals][:gross_issued]).to eq(1)
-    expect(rollup_after[:totals][:unclaimed]).to eq(9)
+    expect(SponsorClaim.where(status: :completed).count).to eq(2)
+    expect(hold_a.reload.issued_quantity).to eq(1)
+    expect(hold_b.reload.issued_quantity).to eq(1)
+
+    rollup_after = Sponsors::PackageReport.for_sponsor([package_a, package_b], include_recipients: false)
+    pkg_a_after = rollup_after[:packages].find { |p| p[:package]["id"] == package_a.id }[:lines].sole
+    pkg_b_after = rollup_after[:packages].find { |p| p[:package]["id"] == package_b.id }[:lines].sole
+
+    expect(pkg_a_after[:claimed]).to eq(1)
+    expect(pkg_a_after[:gross_issued]).to eq(1)
+    expect(pkg_a_after[:net_issued]).to eq(1)
+    expect(pkg_a_after[:unclaimed]).to eq(9)
+    expect(pkg_b_after[:claimed]).to eq(1)
+    expect(pkg_b_after[:gross_issued]).to eq(1)
+    expect(pkg_b_after[:net_issued]).to eq(1)
+    expect(pkg_b_after[:unclaimed]).to eq(5)
+    expect(rollup_after[:totals][:held]).to eq(16)
+    expect(rollup_after[:totals][:claimed]).to eq(2)
+    expect(rollup_after[:totals][:gross_issued]).to eq(2)
+    expect(rollup_after[:totals][:net_issued]).to eq(2)
+    expect(rollup_after[:totals][:unclaimed]).to eq(14)
   end
 end
