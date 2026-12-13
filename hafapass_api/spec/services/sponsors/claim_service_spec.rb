@@ -490,6 +490,103 @@ RSpec.describe Sponsors::ClaimService do
       }.to raise_error(Commerce::OrderCreator::AgeConfirmationRefreshRequired)
     end
 
+    it "projects multi-night pass age requirements across all included admission nights" do
+      pass_event = create(:event, :published, organization: organization, title: "Festival Passes", max_capacity: 50)
+      night1 = create(:event, :published, organization: organization, title: "Night 1", max_capacity: 50, age_restriction: :twenty_one_plus)
+      night2 = create(:event, :published, organization: organization, title: "Night 2", max_capacity: 50, age_restriction: :eighteen_plus)
+      series = create(:event_series, organization: organization, events: [pass_event, night1, night2])
+      pass_type = create(:ticket_type, event: pass_event, name: "2-Night Pass", price_cents: 9000,
+        quantity_available: 10, is_pass: true)
+      pass_type.ticket_type_included_events.create!(included_event: night1)
+      pass_type.ticket_type_included_events.create!(included_event: night2)
+
+      pass_hold = hold_for(pass_type, quantity: 5)
+      pkg = organization.sponsor_packages.create!(
+        name: "Pass Age Pkg", sponsor: sponsor, event_series: series,
+        claim_deadline_at: 3.days.from_now.change(usec: 0)
+      )
+      mgr = Sponsors::PackageManager.new(pkg, actor: actor)
+      mgr.link!(pass_hold)
+      mgr.open!
+      link = Sponsors::ClaimLinkManager.create!(SponsorPackage.find(pkg.id), actor: actor)
+
+      allow(AgeRestrictions::Resolver).to receive(:enforcement_enabled?).and_return(true)
+
+      lookup_result = described_class.lookup(link.raw_token)
+      expect(lookup_result.age_requirements.size).to eq(2)
+      expect(lookup_result.age_requirements.map { |e| [e["selling_ticket_type_id"], e["admission_event_id"], e["min_age"]] })
+        .to contain_exactly([pass_type.id, night1.id, 21], [pass_type.id, night2.id, 18])
+
+      pass_ack = {
+        confirmed: true,
+        scope: lookup_result.age_requirements.map do |entry|
+          entry.slice("selling_ticket_type_id", "admission_event_id", "min_age", "rule_version", "disclosure_version")
+        end
+      }
+      result = described_class.claim(
+        raw_token: link.raw_token, idempotency_key: "age-pass-multi-night",
+        recipients: [recipient("Ana", "ana@test.com", [pass_hold, 1])],
+        lines: [], age_acknowledgement: pass_ack
+      )
+      expect(result.replayed).to be(false)
+      order = Order.where(source: "sponsor_claim", event: pass_event).sole
+      expect(order.age_acknowledgement_scope.size).to eq(2)
+      expect(order.age_acknowledgement_scope.map { |e| e["admission_event_id"] })
+        .to contain_exactly(night1.id, night2.id)
+    end
+
+    it "accepts a multi-order claim whose union age scope exceeds 100 entries when each order scope is <= 100" do
+      pass_event = create(:event, :published, organization: organization, title: "Series Passes", max_capacity: 100)
+      nights = Array.new(11) do |idx|
+        create(:event, :published, organization: organization, title: "Night #{idx + 1}",
+          max_capacity: 50, age_restriction: :eighteen_plus)
+      end
+      series = create(:event_series, organization: organization, events: [pass_event, *nights])
+      pkg = organization.sponsor_packages.create!(
+        name: "Big Series Pass Pkg", sponsor: sponsor, event_series: series,
+        claim_deadline_at: 3.days.from_now.change(usec: 0)
+      )
+      mgr = Sponsors::PackageManager.new(pkg, actor: actor)
+
+      holds = Array.new(10) do |idx|
+        pass_tt = create(:ticket_type, event: pass_event, name: "All-Nights Pass #{idx + 1}",
+          price_cents: 5000, quantity_available: 10, is_pass: true)
+        nights.each { |night| pass_tt.ticket_type_included_events.create!(included_event: night) }
+        h = hold_for(pass_tt, quantity: 5)
+        mgr.link!(h)
+        h
+      end
+      mgr.open!
+      link = Sponsors::ClaimLinkManager.create!(SponsorPackage.find(pkg.id), actor: actor)
+
+      allow(AgeRestrictions::Resolver).to receive(:enforcement_enabled?).and_return(true)
+
+      lookup_result = described_class.lookup(link.raw_token)
+      # 10 pass types * 11 restricted admission nights = 110 union entries (> 100 per-order cap)
+      expect(lookup_result.age_requirements.size).to eq(110)
+
+      claim_ack = {
+        confirmed: true,
+        scope: lookup_result.age_requirements.map do |entry|
+          entry.slice("selling_ticket_type_id", "admission_event_id", "min_age", "rule_version", "disclosure_version")
+        end
+      }
+      recipients_payload = holds.each_with_index.map do |h, idx|
+        recipient("Guest #{idx + 1}", "guest#{idx + 1}@test.com", [h, 1])
+      end
+
+      result = described_class.claim(
+        raw_token: link.raw_token, idempotency_key: "age-union-over-100",
+        recipients: recipients_payload, lines: [], age_acknowledgement: claim_ack
+      )
+      expect(result.replayed).to be(false)
+      orders = Order.where(source: "sponsor_claim")
+      expect(orders.count).to eq(10)
+      orders.each do |order|
+        expect(order.age_acknowledgement_scope.size).to eq(11)
+      end
+    end
+
     it "reloads claim and releases lease when audit write fails after complete!" do
       hold = hold_for
       link_and_open!(hold)

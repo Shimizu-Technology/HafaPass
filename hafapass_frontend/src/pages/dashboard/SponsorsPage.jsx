@@ -282,19 +282,43 @@ function StockLine({ line, packageData, busy, mutate, unresolvedComps, onUnresol
 
 function ClaimLinkPanel({ item, busy, mutate }) {
   const [url, setUrl] = useState(null)
+  const [now, setNow] = useState(() => Date.now())
+
+  const deadlineMs = item.claim_deadline_at ? Date.parse(item.claim_deadline_at) : null
+  const validDeadline = Number.isFinite(deadlineMs) ? deadlineMs : null
+
+  useEffect(() => {
+    const currentNow = Date.now()
+    setNow(currentNow)
+    if (!item.public_claims_enabled || item.cutoff || validDeadline == null) return undefined
+    const remaining = validDeadline - currentNow
+    if (remaining <= 0) return undefined
+    const delay = Math.min(remaining, 2_147_483_647)
+    const timer = window.setTimeout(() => setNow(Date.now()), delay)
+    return () => window.clearTimeout(timer)
+  }, [item.public_claims_enabled, item.claim_link_active, item.cutoff, validDeadline, now])
 
   if (!item.public_claims_enabled) return null
 
   const path = `${PACKAGES}/${item.id}`
+  const isExpired = Boolean(item.cutoff || (validDeadline != null && now >= validDeadline))
 
   const createLink = () => mutate('post', `${path}/claim_link`, undefined, response => setUrl(response.data.claim_url))
   const rotateLink = () => mutate('post', `${path}/claim_link/rotate`, undefined, response => setUrl(response.data.claim_url))
   const revokeLink = () => { setUrl(null); mutate('delete', `${path}/claim_link`) }
   const revealLink = () => mutate('get', `${path}/claim_link`, undefined, response => setUrl(response.data.claim_url))
-  const copyUrl = () => { if (url) navigator.clipboard?.writeText(url) }
+  const copyUrl = () => {
+    const currentNow = Date.now()
+    if (item.cutoff || (validDeadline != null && currentNow >= validDeadline)) {
+      setNow(currentNow)
+      setUrl(null)
+      return
+    }
+    if (url) navigator.clipboard?.writeText(url)
+  }
 
-  const linkExpired = Boolean(item.claim_link_active && item.cutoff)
-  const linkShareable = Boolean(item.claim_link_active && !item.cutoff)
+  const linkExpired = Boolean(item.claim_link_active && isExpired)
+  const linkShareable = Boolean(item.claim_link_active && !isExpired)
 
   return <section className="card space-y-3 p-4 sm:p-5" aria-label="Public claim link">
     <h3 className="text-sm font-semibold">Public claim link</h3>
@@ -316,9 +340,9 @@ function ClaimLinkPanel({ item, busy, mutate }) {
       </div>
     </> : <>
       <p className="text-sm text-neutral-600">No active claim link. Create one so recipients can claim tickets from this package.</p>
-      {item.state === 'open' && !item.cutoff && <button type="button" className="btn-primary" disabled={busy}
+      {item.state === 'open' && !isExpired && <button type="button" className="btn-primary" disabled={busy}
         onClick={createLink}>Create claim link</button>}
-      {(item.state !== 'open' || item.cutoff) && <p className="text-xs text-neutral-500">Open the package with a future deadline to create a claim link.</p>}
+      {(item.state !== 'open' || isExpired) && <p className="text-xs text-neutral-500">Open the package with a future deadline to create a claim link.</p>}
     </>}
   </section>
 }

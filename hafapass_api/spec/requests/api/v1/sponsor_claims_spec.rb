@@ -215,6 +215,72 @@ RSpec.describe "Sponsor Claims API", type: :request do
 
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to include("disclosure_version")
+      expect(response.parsed_body["attempt_not_issued"]).to be(true)
+    end
+
+    it "sets attempt_not_issued: true on confirmed non-issued refusals (insufficient stock, invalid age ack, refresh required)" do
+      hold, link = setup_package!
+
+      post "/api/v1/sponsor_claims", params: {
+        token: link.raw_token,
+        idempotency_key: "claim-not-enough",
+        recipients: [{ name: "Ana", email: "ana@test.com", lines: [{ allocation_id: hold.id, quantity: 10 }] },
+                     { name: "Ben", email: "ben@test.com", lines: [{ allocation_id: hold.id, quantity: 5 }] }]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["attempt_not_issued"]).to be(true)
+
+      post "/api/v1/sponsor_claims", params: {
+        token: link.raw_token,
+        idempotency_key: "claim-bad-ack",
+        recipients: [{ name: "Ana", email: "ana@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }],
+        age_acknowledgement: []
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("invalid_age_acknowledgement")
+      expect(response.parsed_body["attempt_not_issued"]).to be(true)
+    end
+
+    it "omits attempt_not_issued on policy-off or expired-link replay after commit, and replays once restored" do
+      hold, link = setup_package!
+      claim_params = {
+        token: link.raw_token,
+        idempotency_key: "claim-ambiguous-replay",
+        recipients: [{ name: "Ana Cruz", email: "ana@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+      }
+
+      # Original claim commits (simulating client losing response)
+      post "/api/v1/sponsor_claims", params: claim_params, as: :json
+      expect(response).to have_http_status(:created)
+      original_receipt = response.parsed_body["receipt"]
+
+      # Policy switched off before replay: must refuse WITHOUT attempt_not_issued: true
+      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(false)
+      post "/api/v1/sponsor_claims", params: claim_params, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["attempt_not_issued"]).to be_nil
+
+      # Policy restored -> same-key replay succeeds with original receipt and no extra orders
+      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(true)
+      post "/api/v1/sponsor_claims", params: claim_params, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["replayed"]).to be(true)
+      expect(response.parsed_body["receipt"]).to eq(original_receipt)
+      expect(Order.where(source: "sponsor_claim").count).to eq(1)
+
+      # Link expired before replay: must refuse WITHOUT attempt_not_issued: true
+      link.update_columns(expires_at: 1.hour.ago)
+      post "/api/v1/sponsor_claims", params: claim_params, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["attempt_not_issued"]).to be_nil
+
+      # Deadline/link extended -> same-key replay succeeds with original receipt
+      link.update_columns(expires_at: 3.days.from_now)
+      post "/api/v1/sponsor_claims", params: claim_params, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["replayed"]).to be(true)
+      expect(response.parsed_body["receipt"]).to eq(original_receipt)
+      expect(Order.where(source: "sponsor_claim").count).to eq(1)
     end
   end
 

@@ -40,12 +40,17 @@ module Api
       rescue Sponsors::ClaimService::ClaimInProgress => e
         render json: { error: e.message, code: "claim_in_progress" }, status: :conflict
       rescue Sponsors::PackageManager::Invalid => e
-        render json: { error: e.message }, status: :unprocessable_entity
+        payload = { error: e.message }
+        payload[:attempt_not_issued] = true if e.respond_to?(:attempt_not_issued?) && e.attempt_not_issued?
+        render json: payload, status: :unprocessable_entity
       rescue Commerce::OrderCreator::AgeConfirmationRefreshRequired
-        render json: { error: "Please refresh to confirm age", code: "age_confirmation_refresh_required" },
-          status: :unprocessable_entity
+        render json: {
+          error: "Please refresh to confirm age",
+          code: "age_confirmation_refresh_required",
+          attempt_not_issued: true
+        }, status: :unprocessable_entity
       rescue Commerce::OrderCreator::CheckoutError => e
-        render json: { error: e.message }, status: :unprocessable_entity
+        render json: { error: e.message, attempt_not_issued: true }, status: :unprocessable_entity
       end
 
       private
@@ -65,13 +70,13 @@ module Api
 
         raw_recipients.each do |entry|
           unless entry.is_a?(ActionController::Parameters)
-            raise Sponsors::PackageManager::Invalid, "Each recipient must be an object."
+            raise Sponsors::ClaimService::NotIssuedInvalid, "Each recipient must be an object."
           end
           next unless entry[:lines].is_a?(Array)
 
           entry[:lines].each do |line|
             unless line.is_a?(ActionController::Parameters)
-              raise Sponsors::PackageManager::Invalid, "Each ticket line must be an object."
+              raise Sponsors::ClaimService::NotIssuedInvalid, "Each ticket line must be an object."
             end
           end
         end
@@ -82,8 +87,11 @@ module Api
         return nil if raw_age.nil? || raw_age == ""
 
         unless raw_age.is_a?(ActionController::Parameters) || raw_age.is_a?(Hash)
-          render json: { error: "Age acknowledgement must be an object.", code: "invalid_age_acknowledgement" },
-            status: :unprocessable_entity
+          render json: {
+            error: "Age acknowledgement must be an object.",
+            code: "invalid_age_acknowledgement",
+            attempt_not_issued: true
+          }, status: :unprocessable_entity
           return nil
         end
 
@@ -93,8 +101,11 @@ module Api
         elsif permitted.is_a?(Hash)
           permitted
         else
-          render json: { error: "Age acknowledgement must be an object.", code: "invalid_age_acknowledgement" },
-            status: :unprocessable_entity
+          render json: {
+            error: "Age acknowledgement must be an object.",
+            code: "invalid_age_acknowledgement",
+            attempt_not_issued: true
+          }, status: :unprocessable_entity
           nil
         end
       end

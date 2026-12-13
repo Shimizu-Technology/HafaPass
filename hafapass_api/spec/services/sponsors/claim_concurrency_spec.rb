@@ -100,7 +100,7 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
   end
 
   describe "in-flight same key with live stale-worker lease takeover" do
-    it "fences the stale worker when it resumes after replacement ownership commits" do
+    it "fences the stale worker during cleanup while successor B holds the live processing lease, then lets B issue once" do
       hold = hold_for(quantity: 5)
       link_and_open!(hold)
       link = create_claim_link!
@@ -109,8 +109,8 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
       idempotency_key = "same-key-live-takeover"
       recipients_input = [recipient("Ana", "ana@test.com", hold, 1)]
 
-      paused = Queue.new
-      resume_stale = Queue.new
+      a_paused = Queue.new
+      resume_a = Queue.new
       stale_result = Queue.new
 
       stale_service = Sponsors::ClaimService.new(
@@ -118,10 +118,10 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
         recipients: recipients_input, lines: []
       )
 
-      # Pause stale worker right after lease acquisition (before issuance transaction)
+      # Pause stale worker A right after lease acquisition (before issuance transaction)
       allow(stale_service).to receive(:issue!).and_wrap_original do |orig, *args|
-        paused << true
-        resume_stale.pop(timeout: RACE_TIMEOUT) || raise("never resumed stale worker")
+        a_paused << true
+        resume_a.pop(timeout: RACE_TIMEOUT) || raise("never resumed stale worker A")
         orig.call(*args)
       end
 
@@ -136,17 +136,31 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
         ActiveRecord::Base.connection_pool.release_connection
       end
 
-      expect(paused.pop(timeout: RACE_TIMEOUT)).to be(true)
+      expect(a_paused.pop(timeout: RACE_TIMEOUT)).to be(true)
 
-      # Expire worker A's lease and let worker B take over on a separate connection
+      # Expire worker A's lease and let successor B acquire the processing lease, then pause B before completion
       claim_record = SponsorClaim.find_by!(sponsor_package_id: package.id)
       claim_record.update_columns(lease_expires_at: 5.minutes.ago)
 
+      b_paused = Queue.new
+      resume_b = Queue.new
       takeover_result = Queue.new
+
+      takeover_service = Sponsors::ClaimService.new(
+        raw_token: token, idempotency_key: idempotency_key,
+        recipients: recipients_input, lines: []
+      )
+
+      allow(takeover_service).to receive(:issue!).and_wrap_original do |orig, *args|
+        b_paused << true
+        resume_b.pop(timeout: RACE_TIMEOUT) || raise("never resumed successor worker B")
+        orig.call(*args)
+      end
+
       takeover_thread = Thread.new do
         Thread.current.report_on_exception = false
         ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do
-          takeover_result << claim(token, key: idempotency_key, recipients: recipients_input)
+          takeover_result << takeover_service.call
         end
       rescue StandardError => e
         takeover_result << e
@@ -154,18 +168,34 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
         ActiveRecord::Base.connection_pool.release_connection
       end
 
-      b_outcome = takeover_result.pop(timeout: RACE_TIMEOUT)
-      takeover_thread.join(RACE_TIMEOUT)
-      expect(b_outcome).to be_a(Sponsors::ClaimService::ClaimResult)
-      expect(b_outcome.replayed).to be(false)
+      expect(b_paused.pop(timeout: RACE_TIMEOUT)).to be(true)
 
-      # Now resume stale worker A; it must fail lease ownership and leave B's completed claim intact
-      resume_stale << :go
+      b_state_before_a = SponsorClaim.find(claim_record.id)
+      b_lease_digest = b_state_before_a.lease_owner_digest
+      expect(b_state_before_a.status_processing?).to be(true)
+      expect(b_lease_digest).to be_present
+
+      # Resume stale worker A while B still owns the live processing lease.
+      # A must fail lease ownership, run ClaimService's cleanup path, and leave B's lease untouched.
+      resume_a << :go
       a_outcome = stale_result.pop(timeout: RACE_TIMEOUT)
       stale_thread.join(RACE_TIMEOUT)
 
       expect(a_outcome).to be_a(Sponsors::PackageManager::Invalid)
       expect(a_outcome.message).to include("lease expired")
+
+      after_a_cleanup = SponsorClaim.find(claim_record.id)
+      expect(after_a_cleanup.status_processing?).to be(true)
+      expect(after_a_cleanup.lease_owner_digest).to eq(b_lease_digest)
+      expect(Order.where(source: "sponsor_claim").count).to eq(0)
+
+      # Release successor B so it completes and issues once
+      resume_b << :go
+      b_outcome = takeover_result.pop(timeout: RACE_TIMEOUT)
+      takeover_thread.join(RACE_TIMEOUT)
+
+      expect(b_outcome).to be_a(Sponsors::ClaimService::ClaimResult)
+      expect(b_outcome.replayed).to be(false)
       expect(SponsorClaim.count).to eq(1)
       expect(claim_record.reload.status_completed?).to be(true)
       expect(claim_record.lease_owner_digest).to be_nil
@@ -219,14 +249,15 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
         first_event = [event, event2].min_by(&:id)
         first_event.lock!("FOR NO KEY UPDATE")
         observer = ApplicationRecord.connection
-        owner_pid = observer.select_value("SELECT pg_backend_pid()")
+        owner_pid = observer.select_value("SELECT pg_backend_pid()").to_i
+        seen_worker_pids = []
 
         contenders.each do |work|
           pids = Queue.new
           worker = Thread.new do
             Thread.current.report_on_exception = false
             ApplicationRecord.connection_pool.with_connection(prevent_permanent_checkout: true) do |conn|
-              pids << conn.select_value("SELECT pg_backend_pid()")
+              pids << conn.select_value("SELECT pg_backend_pid()").to_i
               work.call
             end
           ensure
@@ -235,13 +266,20 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
           workers << worker
           worker_pid = pids.pop(timeout: RACE_TIMEOUT) || raise("worker never started")
           expect(worker_pid).not_to eq(owner_pid)
+          expected_blockers = [owner_pid, *seen_worker_pids]
           deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + RACE_TIMEOUT
-          until observer.select_value("SELECT cardinality(pg_blocking_pids(#{worker_pid.to_i})) > 0")
+          blocking_pids = []
+          until (blocking_pids = observer.select_values(
+            "SELECT unnest(pg_blocking_pids(#{worker_pid.to_i}))"
+          ).map(&:to_i)).any? { |pid| expected_blockers.include?(pid) }
             raise "Contender finished before blocking: #{worker.value.inspect}" unless worker.alive?
             raise "Timed out waiting for contender to block" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
 
             sleep 0.02
           end
+          expect(blocking_pids).to include(owner_pid) if seen_worker_pids.empty?
+          expect(blocking_pids & expected_blockers).not_to be_empty
+          seen_worker_pids << worker_pid
         end
       end
 

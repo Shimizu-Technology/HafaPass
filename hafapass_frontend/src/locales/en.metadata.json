@@ -1496,6 +1496,24 @@
     },
     "claimInProgress": {
       "context": "Error shown when another request with the same key is currently being processed (409 in-progress)."
+    },
+    "pendingRecovery": {
+      "context": "Warning banner shown while a previous claim attempt has an unknown outcome and edits are locked until retried."
+    },
+    "reloadGuardNotice": {
+      "context": "Warning banner shown after a page reload when a prior claim submission in the same tab had an unknown outcome."
+    },
+    "reloadGuardConfirm": {
+      "context": "Confirmation button that clears the reload warning banner after the claimant checks their email."
+    },
+    "retryRefresh": {
+      "context": "Button shown when refreshing claim details after an age-confirmation refresh error fails."
+    },
+    "quantityLabel": {
+      "context": "Accessible label for a ticket quantity input. {{ticketType}} is the ticket type name and {{recipient}} is the recipient label."
+    },
+    "quantityLabelWithEvent": {
+      "context": "Accessible label for a ticket quantity input when event context is included to disambiguate identical ticket type names across events. {{ticketType}} is the ticket type name, {{event}} is the event title, and {{recipient}} is the recipient label."
     }
   }
 }

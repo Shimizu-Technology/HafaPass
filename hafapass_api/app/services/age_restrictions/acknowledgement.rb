@@ -9,7 +9,7 @@ module AgeRestrictions
     VALID_MIN_AGES = [18, 21].freeze
 
     class << self
-      def normalize(raw)
+      def normalize(raw, max_scope_entries: MAX_SCOPE_ENTRIES)
         return nil if raw.nil? || raw == ""
 
         hash = coerce_hash(raw)
@@ -25,7 +25,7 @@ module AgeRestrictions
         unless raw_scope.is_a?(Array)
           raise InvalidError, "Age acknowledgement scope must be an array"
         end
-        if raw_scope.size > MAX_SCOPE_ENTRIES
+        if raw_scope.size > max_scope_entries
           raise InvalidError, "Age acknowledgement scope exceeds the maximum number of entries"
         end
 

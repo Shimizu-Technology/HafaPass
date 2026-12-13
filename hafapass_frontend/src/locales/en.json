@@ -3027,6 +3027,12 @@
     "ticketCount": "{{count}} ticket(s)",
     "ageCheckbox": "I confirm that all recipients meet the minimum age requirements and will present valid photo ID at the door.",
     "claimConflict": "This claim key was already used. Review your details and try again.",
-    "claimInProgress": "This claim is being processed. Please wait a moment and try again."
+    "claimInProgress": "This claim is being processed. Please wait a moment and try again.",
+    "pendingRecovery": "Your previous claim attempt may still be processing. Retry now to recover its status before making any edits.",
+    "reloadGuardNotice": "A previous claim submission in this tab had an unknown outcome. Check your email for a confirmation before starting a new claim.",
+    "reloadGuardConfirm": "I checked my email — start a new claim",
+    "retryRefresh": "Retry refresh",
+    "quantityLabel": "{{ticketType}} quantity for {{recipient}}",
+    "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}"
   }
 }

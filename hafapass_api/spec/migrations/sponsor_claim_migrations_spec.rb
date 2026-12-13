@@ -66,21 +66,29 @@ RSpec.describe "Sponsor claim migration retry safety", :non_transactional do
 
   it "rebuilds invalid concurrent indexes and is idempotent on CHECK constraint rerun" do
     index_name = "index_orders_on_sponsor_claim_event_ordinal"
-    connection.execute(
-      "UPDATE pg_index SET indisvalid = false WHERE indexrelid = '#{index_name}'::regclass"
-    )
-    invalid_index = connection.indexes(:orders).find { |idx| idx.name == index_name }
-    expect(invalid_index).to be_present
-    expect(invalid_index.valid?).to be(false)
+    begin
+      connection.execute(
+        "UPDATE pg_index SET indisvalid = false WHERE indexrelid = '#{index_name}'::regclass"
+      )
+      invalid_index = connection.indexes(:orders).find { |idx| idx.name == index_name }
+      expect(invalid_index).to be_present
+      expect(invalid_index.valid?).to be(false)
 
-    AddSponsorClaimToOrders.new.migrate(:up)
-    ValidateSponsorClaimConstraints.new.migrate(:up)
+      AddSponsorClaimToOrders.new.migrate(:up)
+      ValidateSponsorClaimConstraints.new.migrate(:up)
 
-    %w[index_orders_on_sponsor_claim_event_ordinal index_orders_on_sponsor_claim_id].each do |name|
-      rebuilt = connection.indexes(:orders).find { |idx| idx.name == name }
-      expect(rebuilt).to be_present
-      expect(rebuilt.valid?).to be(true)
+      %w[index_orders_on_sponsor_claim_event_ordinal index_orders_on_sponsor_claim_id].each do |name|
+        rebuilt = connection.indexes(:orders).find { |idx| idx.name == name }
+        expect(rebuilt).to be_present
+        expect(rebuilt.valid?).to be(true)
+      end
+      expect(connection.check_constraint_exists?(:orders, name: "orders_sponsor_claim_fields_together")).to be(true)
+    ensure
+      current_index = connection.indexes(:orders).find { |idx| idx.name == index_name }
+      if current_index.nil? || !current_index.valid?
+        AddSponsorClaimToOrders.new.migrate(:up)
+        ValidateSponsorClaimConstraints.new.migrate(:up)
+      end
     end
-    expect(connection.check_constraint_exists?(:orders, name: "orders_sponsor_claim_fields_together")).to be(true)
   end
 end

@@ -43,6 +43,7 @@ const receiptResponse = {
 describe('SponsorClaimPage', () => {
   beforeEach(() => {
     window.location.hash = ''
+    window.sessionStorage.clear()
     vi.clearAllMocks()
   })
   afterEach(cleanup)
@@ -365,5 +366,236 @@ describe('SponsorClaimPage', () => {
     expect(submitted.age_acknowledgement.scope).toEqual([
       { selling_ticket_type_id: 1, admission_event_id: 1, min_age: 21, rule_version: 1, disclosure_version: 'age-photo-id-v1' },
     ])
+  })
+
+  it('keeps edits locked across 422 without attempt_not_issued after timeout and replays the exact same key once restored', async () => {
+    window.location.hash = '#token=test-token-123'
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce(new Error('Network Timeout'))
+      .mockRejectedValueOnce({
+        response: { status: 422, data: { error: 'Public claims are not available for this organization.' } },
+      })
+      .mockResolvedValueOnce({ data: { ...receiptResponse, replayed: true } })
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+
+    // After timeout, edits are locked
+    await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
+    expect(screen.getByPlaceholderText('Phone (optional)').closest('fieldset').disabled).toBe(true)
+    const firstPayload = apiClient.post.mock.calls[1][1]
+
+    // Replay refused with 422 (policy off, NO attempt_not_issued: true) -> edits MUST remain locked!
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByText('Public claims are not available for this organization.')).toBeTruthy())
+    expect(screen.getByPlaceholderText('Phone (optional)').closest('fieldset').disabled).toBe(true)
+    expect(apiClient.post.mock.calls[2][1]).toEqual(firstPayload)
+
+    // Policy restored -> clicking retry replays exact same key and payload and succeeds
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByText('Tickets already claimed')).toBeTruthy())
+    expect(apiClient.post.mock.calls[3][1]).toEqual(firstPayload)
+  })
+
+  it('stores only a non-PII hashed marker in sessionStorage during an unresolved submit and guards page reload', async () => {
+    const rawToken = 'secret-raw-claim-token-xyz'
+    window.location.hash = `#token=${rawToken}`
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce(new Error('Network Timeout'))
+      .mockResolvedValueOnce({ data: lookupResponse })
+
+    const firstMount = mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Secret')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana-secret@test.com')
+    await user.type(screen.getByPlaceholderText('Phone (optional)'), '671-555-9999')
+    await user.click(screen.getByText('Claim Tickets'))
+
+    await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
+
+    // Verify sessionStorage has a marker with ZERO PII and ZERO raw token
+    expect(window.sessionStorage.length).toBe(1)
+    const storedKey = window.sessionStorage.key(0)
+    const storedVal = window.sessionStorage.getItem(storedKey)
+    expect(storedKey).toMatch(/^sponsor_claim_pending_[0-9a-f]{64}$/)
+    expect(storedKey).not.toContain(rawToken)
+    expect(storedVal).not.toContain(rawToken)
+    expect(storedVal).not.toContain('Ana Secret')
+    expect(storedVal).not.toContain('ana-secret@test.com')
+    expect(storedVal).not.toContain('671-555-9999')
+    expect(JSON.parse(storedVal)).toEqual({ pending: true })
+
+    // Simulate reload: unmount and remount with the same token
+    firstMount.unmount()
+    mount()
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
+    expect(screen.getByText(/previous claim submission in this tab had an unknown outcome/i)).toBeTruthy()
+    expect(screen.getByText('Claim Tickets').disabled).toBe(true)
+
+    // Explicit confirmation clears reload guard and marker
+    await user.click(screen.getByRole('button', { name: /I checked my email/i }))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(window.sessionStorage.length).toBe(0)
+    expect(screen.getByText('Claim Tickets').disabled).toBe(false)
+  })
+
+  it('unchecks age confirmation immediately when adding a stricter ticket type or a new recipient with restricted tickets', async () => {
+    window.location.hash = '#token=test-token-123'
+    const multiAgeLookup = {
+      ...lookupResponse,
+      lines: [
+        { allocation_id: 10, ticket_type_id: 1, ticket_type_name: 'Club 21+', event_id: 1, quantity_available: 5, per_type_cap: null },
+        { allocation_id: 11, ticket_type_id: 2, ticket_type_name: 'Floor 18+', event_id: 2, quantity_available: 5, per_type_cap: null },
+      ],
+      age_requirements: [
+        { selling_ticket_type_id: 1, admission_event_id: 1, min_age: 21, rule_version: 1, disclosure_version: 'age-photo-id-v1' },
+        { selling_ticket_type_id: 2, admission_event_id: 2, min_age: 18, rule_version: 1, disclosure_version: 'age-photo-id-v1' },
+      ],
+    }
+    apiClient.post.mockResolvedValueOnce({ data: multiAgeLookup })
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByLabelText('Club 21+ quantity for Recipient 1')).toBeTruthy())
+
+    // Zero out 21+ so only 18+ is selected
+    const clubQty = screen.getByLabelText('Club 21+ quantity for Recipient 1')
+    await user.clear(clubQty)
+    await user.type(clubQty, '0')
+
+    // Confirm for 18+
+    const checkbox = screen.getByRole('checkbox')
+    await user.click(checkbox)
+    expect(checkbox.checked).toBe(true)
+    expect(screen.getByText('Claim Tickets').disabled).toBe(false)
+
+    // Set 21+ quantity back to 1 -> checkbox MUST immediately uncheck and disable submit
+    await user.clear(clubQty)
+    await user.type(clubQty, '1')
+    expect(checkbox.checked).toBe(false)
+    expect(screen.getByText('Claim Tickets').disabled).toBe(true)
+
+    // Re-check for both 18+ and 21+
+    await user.click(checkbox)
+    expect(checkbox.checked).toBe(true)
+    expect(screen.getByText('Claim Tickets').disabled).toBe(false)
+
+    // Add a second recipient (starts with restricted tickets) -> checkbox MUST immediately uncheck
+    await user.click(screen.getByText(/Add another recipient/))
+    expect(checkbox.checked).toBe(false)
+    expect(screen.getByText('Claim Tickets').disabled).toBe(true)
+  })
+
+  it('reconciles recipient lines to empty when all stock disappears on age refresh', async () => {
+    window.location.hash = '#token=test-token-123'
+    const lookupWithAge = {
+      ...lookupResponse,
+      age_requirements: [{ selling_ticket_type_id: 1, admission_event_id: 1, min_age: 18, rule_version: 1, disclosure_version: 'age-photo-id-v1' }],
+    }
+    const emptyLinesLookup = {
+      ...lookupResponse,
+      lines: [],
+      age_requirements: [],
+    }
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupWithAge })
+      .mockRejectedValueOnce({
+        response: { status: 422, data: { error: 'Please refresh', code: 'age_confirmation_refresh_required', attempt_not_issued: true } },
+      })
+      .mockResolvedValueOnce({ data: emptyLinesLookup })
+      .mockRejectedValueOnce({
+        response: { status: 422, data: { error: 'Recipient 1 needs between 1 and 20 ticket lines.', attempt_not_issued: true } },
+      })
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByRole('checkbox'))
+    await user.click(screen.getByText('Claim Tickets'))
+
+    await waitFor(() => expect(screen.getByText('Please refresh to confirm age')).toBeTruthy())
+    expect(screen.queryByLabelText('GA quantity for Recipient 1')).toBeNull()
+
+    // Submit after empty refresh must send empty lines (no stale positive quantities)
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledTimes(4))
+    expect(apiClient.post.mock.calls[3][1].recipients[0].lines).toEqual([])
+  })
+
+  it('recovers cleanly from a failed age refresh via Retry refresh while preserving recipient identity', async () => {
+    window.location.hash = '#token=test-token-123'
+    const lookupWithAge = {
+      ...lookupResponse,
+      age_requirements: [{ selling_ticket_type_id: 1, admission_event_id: 1, min_age: 18, rule_version: 1, disclosure_version: 'age-photo-id-v1' }],
+    }
+    const refreshedLookup = {
+      ...lookupResponse,
+      age_requirements: [{ selling_ticket_type_id: 1, admission_event_id: 1, min_age: 21, rule_version: 2, disclosure_version: 'age-photo-id-v1' }],
+    }
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupWithAge })
+      .mockRejectedValueOnce({
+        response: { status: 422, data: { error: 'Please refresh', code: 'age_confirmation_refresh_required', attempt_not_issued: true } },
+      })
+      .mockRejectedValueOnce({ response: { status: 503, data: { error: 'Temporary lookup outage' } } })
+      .mockResolvedValueOnce({ data: refreshedLookup })
+      .mockResolvedValueOnce({ data: receiptResponse })
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.type(screen.getByPlaceholderText('Phone (optional)'), '671-555-0100')
+    await user.click(screen.getByRole('checkbox'))
+    await user.click(screen.getByText('Claim Tickets'))
+
+    // Lookup error is preserved (not overwritten), submit is disabled, Retry refresh is shown
+    await waitFor(() => expect(screen.getByText('Temporary lookup outage')).toBeTruthy())
+    expect(screen.getByPlaceholderText('Full name').value).toBe('Ana Cruz')
+    expect(screen.getByPlaceholderText('Email address').value).toBe('ana@test.com')
+    expect(screen.getByPlaceholderText('Phone (optional)').value).toBe('671-555-0100')
+    expect(screen.getByText('Claim Tickets').disabled).toBe(true)
+
+    // Click Retry refresh -> succeeds with updated 21+ requirement
+    await user.click(screen.getByRole('button', { name: 'Retry refresh' }))
+    await waitFor(() => expect(screen.getByText('21+ · photo ID required')).toBeTruthy())
+    expect(screen.getByRole('checkbox').checked).toBe(false)
+
+    // Re-confirm and submit succeeds
+    await user.click(screen.getByRole('checkbox'))
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByText('Tickets claimed successfully!')).toBeTruthy())
+  })
+
+  it('disambiguates accessible quantity labels with event_title when two events share a ticket type name', async () => {
+    window.location.hash = '#token=test-token-123'
+    const twoEventLookup = {
+      ...lookupResponse,
+      lines: [
+        { allocation_id: 10, ticket_type_id: 1, ticket_type_name: 'GA', event_id: 1, event_title: 'Night 1', quantity_available: 5, per_type_cap: null },
+        { allocation_id: 11, ticket_type_id: 2, ticket_type_name: 'GA', event_id: 2, event_title: 'Night 2', quantity_available: 5, per_type_cap: null },
+      ],
+    }
+    apiClient.post.mockResolvedValueOnce({ data: twoEventLookup })
+
+    mount()
+    await waitFor(() => expect(screen.getByLabelText('GA (Night 1) quantity for Recipient 1')).toBeTruthy())
+    expect(screen.getByLabelText('GA (Night 2) quantity for Recipient 1')).toBeTruthy()
   })
 })

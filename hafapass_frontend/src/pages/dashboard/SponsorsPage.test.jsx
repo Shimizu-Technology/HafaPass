@@ -383,6 +383,43 @@ describe('Sponsors workspace', () => {
       expect(screen.getByRole('button', { name: 'Revoke link' })).toBeTruthy()
     })
 
+    it('switches an already-revealed URL to expired state and blocks copying once claim_deadline_at passes', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        const baseNow = new Date('2027-06-01T12:00:00Z')
+        vi.setSystemTime(baseNow)
+        const writeText = vi.fn()
+        Object.defineProperty(navigator, 'clipboard', {
+          value: { writeText },
+          configurable: true,
+        })
+
+        openWithClaimLink({
+          claim_link_active: true,
+          cutoff: false,
+          claim_deadline_at: new Date(baseNow.getTime() + 60_000).toISOString(),
+        })
+        apiClient.request.mockResolvedValueOnce({ data: { claim_url: 'https://app.test/claim#token=live123' } })
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+        mount()
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Reveal link' })).toBeTruthy())
+        await user.click(screen.getByRole('button', { name: 'Reveal link' }))
+        expect(await screen.findByLabelText('Claim URL')).toHaveValue('https://app.test/claim#token=live123')
+        expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+
+        // Advance time past claim_deadline_at while the panel stays open
+        await vi.advanceTimersByTimeAsync(61_000)
+
+        await waitFor(() => expect(screen.getByText(/expired.*Extend the package deadline/i)).toBeTruthy())
+        expect(screen.queryByLabelText('Claim URL')).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull()
+        expect(writeText).not.toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('shows hint when package is not open', async () => {
       openWithClaimLink({ state: 'draft' })
       mount()

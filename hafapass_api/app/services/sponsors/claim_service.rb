@@ -6,6 +6,7 @@ module Sponsors
     MAX_LINES_PER_RECIPIENT = 20
     MAX_TICKETS_PER_LINE = 10
     MAX_KEY_BYTES = 255
+    MAX_CLAIM_AGE_SCOPE_ENTRIES = 500
     CONTROL_CHARACTERS = /[[:cntrl:]]/
     SPONSOR_CLAIM_SOURCE = "sponsor_claim"
 
@@ -14,6 +15,11 @@ module Sponsors
 
     class ClaimConflict < StandardError; end
     class ClaimInProgress < StandardError; end
+    class NotIssuedInvalid < PackageManager::Invalid
+      def attempt_not_issued?
+        true
+      end
+    end
 
     class << self
       def lookup(raw_token)
@@ -64,7 +70,7 @@ module Sponsors
       private
 
       def build_lookup_result(package)
-        lines_data = package.lines.includes(inventory_allocation: :ticket_type).map do |line|
+        lines_data = package.lines.includes(inventory_allocation: { ticket_type: :event }).map do |line|
           allocation = line.inventory_allocation
           tt = allocation.ticket_type
           at = Time.current
@@ -72,7 +78,8 @@ module Sponsors
           next nil if available <= 0
 
           { allocation_id: allocation.id, ticket_type_id: tt.id, ticket_type_name: tt.name,
-            event_id: tt.event_id, quantity_available: available, per_type_cap: line.per_type_cap }
+            event_id: tt.event_id, event_title: tt.event.title, quantity_available: available,
+            per_type_cap: line.per_type_cap }
         end.compact
 
         age_reqs = resolve_age_requirements(package)
@@ -159,8 +166,8 @@ module Sponsors
     end
 
     def validate_inputs!
-      raise PackageManager::Invalid, "A claim key is required." if @idempotency_key.blank?
-      raise PackageManager::Invalid, "The claim key is too long." if @idempotency_key.bytesize > MAX_KEY_BYTES
+      raise NotIssuedInvalid, "A claim key is required." if @idempotency_key.blank?
+      raise NotIssuedInvalid, "The claim key is too long." if @idempotency_key.bytesize > MAX_KEY_BYTES
     end
 
     def claim_key_digest(package)
@@ -209,6 +216,9 @@ module Sponsors
         return claim if claim.status_completed?
 
         if claim.status_rejected?
+          if !claim.status_completed? && claim.orders.none?
+            raise NotIssuedInvalid, "This claim was rejected; review the details and try again."
+          end
           raise PackageManager::Invalid, "This claim was rejected; review the details and try again."
         end
 
@@ -263,7 +273,7 @@ module Sponsors
 
         holds.each_value do |hold|
           if requested.fetch(hold.id) > hold.remaining_quantity(at: at)
-            raise PackageManager::Invalid, "There are not enough tickets available in #{hold.name}."
+            raise NotIssuedInvalid, "There are not enough tickets available in #{hold.name}."
           end
         end
 
@@ -340,7 +350,7 @@ module Sponsors
       if package.per_claim_cap
         total_tickets = entries.sum { |e| e[:lines].sum(&:last) }
         if total_tickets > package.per_claim_cap
-          raise PackageManager::Invalid, "This claim exceeds the per-claim cap of #{package.per_claim_cap} tickets."
+          raise NotIssuedInvalid, "This claim exceeds the per-claim cap of #{package.per_claim_cap} tickets."
         end
       end
 
@@ -350,7 +360,7 @@ module Sponsors
           next unless line&.per_type_cap
 
           if quantity > line.per_type_cap
-            raise PackageManager::Invalid,
+            raise NotIssuedInvalid,
               "Recipient #{entry[:ordinal] + 1} exceeds the per-type cap of #{line.per_type_cap} for #{types.fetch(holds.fetch(allocation_id).ticket_type_id).name}."
           end
         end
@@ -379,7 +389,10 @@ module Sponsors
 
     def validate_claim_age_acknowledgement!(requested, holds, types, events)
       normalized = begin
-        AgeRestrictions::Acknowledgement.normalize(@age_acknowledgement)
+        AgeRestrictions::Acknowledgement.normalize(
+          @age_acknowledgement,
+          max_scope_entries: MAX_CLAIM_AGE_SCOPE_ENTRIES
+        )
       rescue AgeRestrictions::Acknowledgement::InvalidError => e
         raise Commerce::OrderCreator::CheckoutError, e.message
       end
@@ -430,17 +443,17 @@ module Sponsors
 
     def normalized_recipients
       unless @recipients_input.is_a?(Array) && @recipients_input.size.between?(1, MAX_RECIPIENTS)
-        raise PackageManager::Invalid, "Add between 1 and #{MAX_RECIPIENTS} recipients."
+        raise NotIssuedInvalid, "Add between 1 and #{MAX_RECIPIENTS} recipients."
       end
 
       @recipients_input.each_with_index.map do |raw, ordinal|
-        raise PackageManager::Invalid, "Each recipient must be an object." unless raw.respond_to?(:key?)
+        raise NotIssuedInvalid, "Each recipient must be an object." unless raw.respond_to?(:key?)
 
         label = "Recipient #{ordinal + 1}"
         name = text(raw, :name, 160, label, required: true)
         email = text(raw, :email, 255, label, required: true).downcase
         unless URI::MailTo::EMAIL_REGEXP.match?(email) && !MessageDelivery.placeholder_email?(email)
-          raise PackageManager::Invalid, "#{label} needs a valid email address."
+          raise NotIssuedInvalid, "#{label} needs a valid email address."
         end
 
         recipient_lines = match_lines_to_recipient(raw, ordinal, label)
@@ -452,24 +465,24 @@ module Sponsors
     def match_lines_to_recipient(raw, _ordinal, label)
       lines = param(raw, :lines)
       unless lines.is_a?(Array) && lines.size.between?(1, MAX_LINES_PER_RECIPIENT)
-        raise PackageManager::Invalid, "#{label} needs between 1 and #{MAX_LINES_PER_RECIPIENT} ticket lines."
+        raise NotIssuedInvalid, "#{label} needs between 1 and #{MAX_LINES_PER_RECIPIENT} ticket lines."
       end
 
       normalized = lines.map do |line|
-        raise PackageManager::Invalid, "#{label} has an invalid ticket line." unless line.respond_to?(:key?)
+        raise NotIssuedInvalid, "#{label} has an invalid ticket line." unless line.respond_to?(:key?)
 
         allocation_id = Integer(param(line, :allocation_id).to_s, 10, exception: false)
         quantity = Integer(param(line, :quantity).to_s, 10, exception: false)
-        raise PackageManager::Invalid, "#{label} has an invalid hold." unless allocation_id&.positive?
+        raise NotIssuedInvalid, "#{label} has an invalid hold." unless allocation_id&.positive?
         unless quantity&.between?(1, MAX_TICKETS_PER_LINE)
-          raise PackageManager::Invalid, "Enter a whole number of tickets between 1 and #{MAX_TICKETS_PER_LINE}."
+          raise NotIssuedInvalid, "Enter a whole number of tickets between 1 and #{MAX_TICKETS_PER_LINE}."
         end
 
         [allocation_id, quantity]
       end
 
       if normalized.map(&:first).uniq.size != normalized.size
-        raise PackageManager::Invalid, "#{label} lists the same hold more than once."
+        raise NotIssuedInvalid, "#{label} lists the same hold more than once."
       end
 
       normalized.sort
@@ -491,12 +504,12 @@ module Sponsors
 
     def text(raw, key, limit, label, required:)
       value = param(raw, key)
-      raise PackageManager::Invalid, "#{label} has an invalid #{key}." unless value.nil? || value.is_a?(String)
+      raise NotIssuedInvalid, "#{label} has an invalid #{key}." unless value.nil? || value.is_a?(String)
 
       value = value.to_s.strip
-      raise PackageManager::Invalid, "#{label} needs a #{key}." if required && value.empty?
+      raise NotIssuedInvalid, "#{label} needs a #{key}." if required && value.empty?
       if value.length > limit || CONTROL_CHARACTERS.match?(value)
-        raise PackageManager::Invalid, "#{label} has an invalid #{key}."
+        raise NotIssuedInvalid, "#{label} has an invalid #{key}."
       end
 
       value.presence
