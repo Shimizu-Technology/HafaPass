@@ -136,6 +136,12 @@ module Admissions
             re_entry_count: ticket.re_entry_count,
             re_entry_conflict_flagged: ticket.re_entry_conflict_flagged
           )
+        elsif entry[:state] == "admitted"
+          prior_entry_at = (ticket.last_entry_at || ticket.checked_in_at)&.iso8601(6)
+          if prior_entry_at
+            entry[:checked_in_at] = prior_entry_at
+            entry[:last_entry_at] = prior_entry_at
+          end
         end
         payload = DoorPayload.call(ticket, required_waivers_by_event: required_waivers_by_event, event: event)
         if (rule = payload[:id_check])

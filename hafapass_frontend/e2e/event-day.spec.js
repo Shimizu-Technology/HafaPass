@@ -85,14 +85,18 @@ for (const fragment of ['', '#manual-ticket-entry']) {
 
     await page.getByLabel('Ticket QR code').fill(credentials[1])
     await page.getByRole('button', { name: 'Check in ticket' }).click()
-    await expect(page.getByText('Already scanned on this device')).toBeVisible()
     // Needs-attention results hold a full-screen amber alert dialog until
     // tapped. It ignores taps for a moment after appearing (data-armed).
-    await expect(page.getByTestId('scan-result-overlay')).toHaveAttribute('data-result', 'warning')
+    const duplicateOverlay = page.getByTestId('scan-result-overlay')
+    await expect(duplicateOverlay).toHaveAttribute('data-result', 'warning')
     await expect(page.getByRole('alertdialog', { name: 'Check ticket' })).toBeVisible()
-    await expect(page.getByTestId('scan-result-overlay')).toHaveAttribute('data-armed', 'true')
+    await expect(duplicateOverlay.getByTestId('scan-result-overlay-reason')).toHaveText('Already scanned on this device')
+    await expect(duplicateOverlay.getByTestId('scan-result-overlay-attendee')).toHaveText('Jose Cruz')
+    await expect(duplicateOverlay.getByTestId('scan-result-overlay-prior-time')).toContainText('Prior scan · ')
+    await expect(duplicateOverlay).toHaveAttribute('data-armed', 'true')
     await page.getByRole('button', { name: 'Check ticket. Dismiss scan result' }).click()
-    await expect(page.getByTestId('scan-result-overlay')).toHaveCount(0)
+    await expect(duplicateOverlay).toHaveCount(0)
+    await expect(page.getByText('Already scanned on this device', { exact: true })).toBeVisible()
 
     await context.setOffline(false)
     await expect.poll(() => syncedActions.length).toBe(1)
@@ -152,14 +156,20 @@ test('online scanner waits neutrally before accepted and refused acknowledgement
     expect(actions[0]).toMatchObject({ ticket_id: index + 1, kind: 'admit', source: 'online' })
     await json(held[index], { device: { ...device, last_sequence: actions[0].sequence }, summary: {},
       results: actions.map(action => ({ ...action, result: verdict, reason_code: verdict === 'accepted' ? 'admitted' : 'refund_pending' })) })
-    await expect(page.getByText(verdict === 'accepted' ? 'Admission confirmed' : 'Refund pending — do not admit', { exact: true })).toBeVisible()
     await expect(page.getByTestId('scanner-pending-count')).toHaveText('0')
-    if (verdict === 'rejected') {
+    if (verdict === 'accepted') {
+      await expect(page.getByText('Admission confirmed', { exact: true })).toBeVisible()
+    } else {
       // A refusal holds the red overlay until staff tap it away.
-      await expect(page.getByTestId('scan-result-overlay')).toHaveAttribute('data-result', 'error')
-      await expect(page.getByTestId('scan-result-overlay')).toHaveAttribute('data-armed', 'true')
+      const refusalOverlay = page.getByTestId('scan-result-overlay')
+      await expect(refusalOverlay).toHaveAttribute('data-result', 'error')
+      await expect(page.getByRole('alertdialog', { name: 'Do not admit' })).toBeVisible()
+      await expect(refusalOverlay.getByTestId('scan-result-overlay-reason')).toHaveText('Refund pending')
+      await expect(refusalOverlay.getByTestId('scan-result-overlay-attendee')).toHaveText('Synthetic Guest')
+      await expect(refusalOverlay).toHaveAttribute('data-armed', 'true')
       await page.getByRole('button', { name: 'Do not admit. Dismiss scan result' }).click()
-      await expect(page.getByTestId('scan-result-overlay')).toHaveCount(0)
+      await expect(refusalOverlay).toHaveCount(0)
+      await expect(page.getByText('Refund pending — do not admit', { exact: true })).toBeVisible()
     }
   }
 })

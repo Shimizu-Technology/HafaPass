@@ -538,15 +538,52 @@ it('adds one-click starter templates, scoping alumni door verification to the ch
   await user.selectOptions(screen.getByLabelText('Ask these questions for'), 'Free Alumni')
   apiClient.post.mockResolvedValueOnce({
     data: {
-      registration_questions: [],
+      registration_questions: [{ id: 1, prompt: 'Graduation Year' }],
+      updated_questions: [],
       skipped_prompts: [],
-      ticket_type: { id: 18, attendee_info_mode: 'name_only', door_check_mode: 'verify', door_alert_label: 'FREE ALUMNI — CHECK ID' },
+      ticket_type: { id: 18, attendee_info_mode: 'name_only', door_check_mode: 'verify', door_alert_label: 'FREE ALUMNI — CHECK ID', door_check_mode_changed: true },
     },
   })
   await user.click(screen.getByRole('button', { name: 'Add Alumni Door Verification template' }))
   await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/organizer/events/11/registration_questions/apply_template',
     { template: 'alumni_door_verification', ticket_type_id: 18 }, expect.anything()))
-  await screen.findByText(/Alumni Door Verification template confirmed\. Hold & Verify is now on for "Free Alumni"\./)
+  await screen.findByText(/Alumni Door Verification template confirmed \(added 1 question\)\. Hold & Verify is now on for "Free Alumni"\./)
+
+  // Already-verify ticket type with all prompts skipped: reports no changes needed.
+  apiClient.post.mockResolvedValueOnce({
+    data: {
+      registration_questions: [],
+      updated_questions: [],
+      skipped_prompts: ['Graduation Year'],
+      ticket_type: { id: 18, attendee_info_mode: 'name_only', door_check_mode: 'verify', door_alert_label: 'FREE ALUMNI — CHECK ID', door_check_mode_changed: false },
+    },
+  })
+  await user.click(screen.getByRole('button', { name: 'Add Alumni Door Verification template' }))
+  await screen.findByText(/No changes needed for "Free Alumni": the template question was already set up and Hold & Verify was already on\./)
+
+  // Missing or non-verify ticket_type fallback: never claims Hold & Verify is on.
+  apiClient.post.mockResolvedValueOnce({
+    data: {
+      registration_questions: [],
+      updated_questions: [{ id: 1, prompt: 'Graduation Year' }],
+      skipped_prompts: [],
+      ticket_type: { id: 18, attendee_info_mode: 'name_only', door_check_mode: 'instant', door_check_mode_changed: false },
+    },
+  })
+  await user.click(screen.getByRole('button', { name: 'Add Alumni Door Verification template' }))
+  const nonVerifyNotice = await screen.findByText(/Alumni Door Verification template confirmed for "Free Alumni" \(updated 1 question\)\./)
+  expect(nonVerifyNotice).not.toHaveTextContent(/Hold & Verify/)
+
+  apiClient.post.mockResolvedValueOnce({
+    data: {
+      registration_questions: [{ id: 2, prompt: 'Graduation Year' }],
+      updated_questions: [],
+      skipped_prompts: [],
+    },
+  })
+  await user.click(screen.getByRole('button', { name: 'Add Alumni Door Verification template' }))
+  const missingTicketTypeNotice = await screen.findByText(/Alumni Door Verification template confirmed for "Free Alumni" \(added 1 question\)\./)
+  expect(missingTicketTypeNotice).not.toHaveTextContent(/Hold & Verify/)
 
   await user.click(screen.getByRole('button', { name: 'Add Merch / T-Shirt Size template' }))
   await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/organizer/events/11/registration_questions/apply_template',

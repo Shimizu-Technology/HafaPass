@@ -102,7 +102,7 @@ RSpec.describe "Organizer scoped registration questions and attendee info", type
     expect(door).to have_attributes(show_on_scanner: true, ticket_type_ids: [alumni.id], required: true)
     expect(response.parsed_body["ticket_type"]).to eq(
       "id" => alumni.id, "attendee_info_mode" => "name_only", "door_check_mode" => "verify",
-      "door_alert_label" => "FREE ALUMNI — CHECK ID"
+      "door_alert_label" => "FREE ALUMNI — CHECK ID", "door_check_mode_changed" => true
     )
     expect(alumni.reload).to have_attributes(attendee_info_mode: "name_only", door_check_mode: "verify",
       door_alert_label: "FREE ALUMNI — CHECK ID", door_instructions: "Check alumni ID or confirm graduation year before admitting.")
@@ -124,7 +124,7 @@ RSpec.describe "Organizer scoped registration questions and attendee info", type
     expect(response).to have_http_status(:created)
     expect(response.parsed_body["ticket_type"]).to eq(
       "id" => alumni.id, "attendee_info_mode" => "name_only", "door_check_mode" => "verify",
-      "door_alert_label" => "FREE ALUMNI — CHECK ID"
+      "door_alert_label" => "FREE ALUMNI — CHECK ID", "door_check_mode_changed" => true
     )
     expect(alumni.reload).to have_attributes(door_check_mode: "verify", scanner_show_buyer: true,
       door_alert_label: "FREE ALUMNI — CHECK ID", door_instructions: "Check the list at the second table")
@@ -133,10 +133,20 @@ RSpec.describe "Organizer scoped registration questions and attendee info", type
     expect(response).to have_http_status(:created)
     expect(response.parsed_body["ticket_type"]).to eq(
       "id" => student.id, "attendee_info_mode" => "name_only", "door_check_mode" => "verify",
-      "door_alert_label" => "WRISTBAND REQUIRED"
+      "door_alert_label" => "WRISTBAND REQUIRED", "door_check_mode_changed" => true
     )
     expect(student.reload).to have_attributes(door_check_mode: "verify", door_alert_label: "WRISTBAND REQUIRED",
       door_instructions: "Use a blue wristband")
+
+    apply_template("alumni_door_verification", ticket_type: student)
+    expect(response).to have_http_status(:created)
+    expect(response.parsed_body["registration_questions"]).to eq([])
+    expect(response.parsed_body["updated_questions"]).to eq([])
+    expect(response.parsed_body["skipped_prompts"]).to eq(["Graduation Year"])
+    expect(response.parsed_body["ticket_type"]).to eq(
+      "id" => student.id, "attendee_info_mode" => "name_only", "door_check_mode" => "verify",
+      "door_alert_label" => "WRISTBAND REQUIRED", "door_check_mode_changed" => false
+    )
   end
 
   it "requires a ticket type for alumni door verification and extends it to a second ticket type" do

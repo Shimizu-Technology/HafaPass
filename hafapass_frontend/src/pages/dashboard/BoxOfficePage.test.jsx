@@ -127,6 +127,7 @@ describe('uncertain box office sale', () => {
     for (const label of [idCheck, senior]) {
       expect(label).toHaveClass('line-clamp-2', 'break-words')
       expect(label).not.toHaveClass('truncate')
+      expect(label).toHaveAttribute('title', label.textContent)
     }
     expect(screen.getByRole('button', { name: 'Add Free Alumni (ID check)' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Add Free Alumni Senior' })).toBeEnabled()

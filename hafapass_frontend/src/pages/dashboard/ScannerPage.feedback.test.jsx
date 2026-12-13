@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import apiClient from '../../api/client'
+import * as admissionStore from '../../utils/admissionStore'
 import { clearAllAdmissionData, clearEventAdmissionData, loadUsableManifest, queuedActions, saveDevice, saveVerifiedManifest, sha256Hex } from '../../utils/admissionStore'
 import { signedManifest } from '../../test/manifestFixture'
 import { SCANNER_SOUND_KEY } from '../../hooks/useScanSound'
@@ -452,10 +453,13 @@ describe('door scan feedback', () => {
     await enterCode(user, 'confirm-qr')
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
     expect(within(overlay()).getByText('Already scanned on this device')).toBeInTheDocument()
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent(/Prior scan · /)
     expect(vibrate).toHaveBeenCalledTimes(1)
     await acknowledge()
     expect(await screen.findByText('Admission confirmed')).toBeInTheDocument()
     expect(overlay()).not.toBeInTheDocument()
+    expect(screen.queryByTestId('scan-result-overlay-prior-time')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Prior scan/i)).not.toBeInTheDocument()
     expect(vibrate).toHaveBeenCalledTimes(1)
   })
 
@@ -497,14 +501,15 @@ describe('door scan feedback', () => {
     expect(vibrate).toHaveBeenCalledTimes(1)
   })
 
-  it('shows reason, attendee name, and prior check-in time on the first online already_admitted flash', async () => {
+  it('shows reason, attendee name, and authoritative prior check-in time on the first online already_admitted flash with production response shape', async () => {
     const ticket = await alumniTicket('instant')
     await prepareOnline([ticket], 2, () => Promise.resolve({
       data: {
         status: 'rejected',
         reason_code: 'already_admitted',
-        details: { prior_entry_at: '2026-12-14T08:15:00Z' },
-        ticket: { ...ticket, attendee_name: 'Maria Cruz' },
+        details: { prior_entry_at: '2026-12-14T08:15:00.000000Z' },
+        age_rule_format: 1,
+        age_rule_revision: 1,
       },
     }))
     await enterCode(userEvent.setup(), 'alumni-qr')
@@ -512,6 +517,157 @@ describe('door scan feedback', () => {
     expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Already admitted')
     expect(within(overlay()).getByTestId('scan-result-overlay-attendee')).toHaveTextContent('Maria Cruz')
     expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+  })
+
+  it('shows authoritative prior check-in time on a freshly downloaded offline manifest duplicate', async () => {
+    const admittedTicket = {
+      ...(await alumniTicket('instant')),
+      state: 'admitted',
+      checked_in_at: '2026-12-14T08:15:00.000000Z',
+      last_entry_at: '2026-12-14T08:15:00.000000Z',
+    }
+    await prepareOffline([admittedTicket], 2)
+    await enterCode(userEvent.setup(), 'alumni-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Already admitted')
+    expect(within(overlay()).getByTestId('scan-result-overlay-attendee')).toHaveTextContent('Maria Cruz')
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+  })
+
+  it('replaces a losing offline attempt timestamp with the server authoritative prior time on already_admitted sync conflict', async () => {
+    const ticket = await alumniTicket('instant')
+    const { acknowledge } = await prepareOnline([ticket], 2)
+    const user = userEvent.setup()
+    await enterCode(user, 'alumni-qr')
+    expect(await screen.findByText('Waiting for server confirmation')).toBeInTheDocument()
+    await acknowledge({
+      result: 'conflict',
+      reason_code: 'already_admitted',
+      occurred_at: '2026-12-14T09:30:00.000000Z',
+      details: { prior_entry_at: '2026-12-14T08:15:00.000000Z' },
+    })
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Already admitted on another device')
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+    await armed()
+    await user.click(dismissButton())
+
+    // Subsequent local rescan uses the server's authoritative time (6:15 PM), never the losing attempt (7:30 PM).
+    await enterCode(user, 'alumni-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+  })
+
+  it('maps terminal sync rejection reason codes to human-readable messages and deduplicates repeated directives in the overlay', async () => {
+    const tickets = await Promise.all([
+      ['cancelled', 'Cancelled ticket', 'sync-cancel-qr', 610],
+      ['refunded', 'Refunded ticket', 'sync-refund-qr', 611],
+      ['revoked', 'Revoked ticket', 'sync-revoke-qr', 612],
+      ['transferred', 'Transferred ticket', 'sync-transfer-qr', 613],
+      ['disputed', 'Payment disputed', 'sync-dispute-qr', 614],
+      ['wrong_event', 'Wrong event ticket', 'sync-wrong-event-qr', 615],
+      ['refund_pending', 'Refund pending', 'sync-refund-pending-qr', 616],
+    ].map(async ([reason, expected, qr, ticket_id]) => ({
+      reason, expected, qr,
+      ticket: {
+        ticket_id, state: 'valid', attendee_name: `Guest ${ticket_id}`, ticket_type: 'General',
+        door_check_mode: 'instant', credential_hash: await sha256Hex(qr),
+      },
+    })))
+    const { acknowledge } = await prepareOnline(tickets.map(item => item.ticket), 1)
+    const user = userEvent.setup()
+    for (const item of tickets) {
+      await enterCode(user, item.qr)
+      await screen.findByText('Waiting for server confirmation')
+      await acknowledge({ result: 'rejected', reason_code: item.reason })
+      await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
+      expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent(item.expected)
+      expect(within(overlay()).getByTestId('scan-result-overlay-attendee')).toHaveTextContent(`Guest ${item.ticket.ticket_id}`)
+      expect(within(overlay()).queryByTestId('scan-result-overlay-prior-time')).not.toBeInTheDocument()
+      await armed()
+      await user.click(dismissButton())
+    }
+  })
+
+  it('carries the verified attendee on the changed-ID-requirement warning', async () => {
+    const manifestTicket = {
+      ...(await alumniTicket('verify')),
+      id_check: { min_age: 21, rule_version: 1, label: '21+ CHECK ID' },
+    }
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, [manifestTicket], {
+      schema_version: 2,
+      age_rule_format: 1,
+      age_rule_revision: 1,
+    }))
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+    const user = userEvent.setup()
+    await enterCode(user, 'alumni-qr')
+    const dialog = await screen.findByRole('dialog')
+    // A newer age-rule revision arrives in session storage while the hold card is open,
+    // invalidating the offline ID rule before staff tap ID OK & Admit.
+    const owner = admissionStore.currentScannerOwner()
+    window.sessionStorage.setItem(`hafapass:scanner-age:v2:${encodeURIComponent(owner)}:${eventId}`, JSON.stringify({ revision: 2, skewMs: 0 }))
+    await user.click(within(dialog).getByRole('button', { name: 'ID OK & Admit' }))
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Scan the ticket again')
+    expect(within(overlay()).getByTestId('scan-result-overlay-attendee')).toHaveTextContent('Maria Cruz')
+    expect(screen.getByText('The ID requirements changed during the check.')).toBeInTheDocument()
+  })
+
+  it('drops a stale async !action duplicate lookup if the event context changes before IndexedDB resolves', async () => {
+    const ticket = await alumniTicket('instant')
+    let resolveLateState
+    const lateLookup = new Promise(resolve => { resolveLateState = resolve })
+    const secondEventId = eventId + 1
+    const manifestOne = await signedManifest(eventId, [ticket], { schema_version: 1 })
+    const manifestTwo = await signedManifest(secondEventId, [], { schema_version: 1, event: { id: secondEventId, title: 'Second Event', timezone: 'Pacific/Guam' } })
+    apiClient.get.mockImplementation(url => {
+      if (url === '/organizer/events') {
+        return Promise.resolve({
+          data: {
+            events: [
+              { id: eventId, status: 'published', title: 'First Event' },
+              { id: secondEventId, status: 'published', title: 'Second Event' },
+            ],
+          },
+        })
+      }
+      if (url.includes(`/${secondEventId}/`) && url.endsWith('/manifest')) return Promise.resolve({ data: manifestTwo })
+      if (url.endsWith('/manifest')) return Promise.resolve({ data: manifestOne })
+      return Promise.resolve({ data: { counts: { admitted: 0, remaining: 1, conflicts: 0, rejected: 0 }, permissions: {}, recent_actions: [] } })
+    })
+    apiClient.post.mockImplementation(url => Promise.resolve({ data: url.includes(`/${secondEventId}/`) ? { ...device, id: 92 } : device }))
+
+    const queueSpy = vi.spyOn(admissionStore, 'queueAdmission').mockResolvedValueOnce(null)
+    const realLocalScanState = admissionStore.localScanState
+    let stateCalls = 0
+    const stateSpy = vi.spyOn(admissionStore, 'localScanState').mockImplementation((...args) => {
+      stateCalls += 1
+      if (stateCalls === 2) return lateLookup
+      return realLocalScanState(...args)
+    })
+    onTestFinished(() => { queueSpy.mockRestore(); stateSpy.mockRestore() })
+
+    render(<ScannerPage />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+    const user = userEvent.setup()
+    await enterCode(user, 'alumni-qr')
+    await waitFor(() => expect(stateCalls).toBe(2))
+
+    // Switch event while the !action localScanState lookup is still pending.
+    await user.selectOptions(screen.getByLabelText('Event to scan'), String(secondEventId))
+    await waitFor(() => expect(screen.getByLabelText('Event to scan')).toHaveValue(String(secondEventId)))
+
+    await act(async () => {
+      resolveLateState({ status: 'accepted', last_entry_at: '2026-12-14T08:15:00.000000Z' })
+      await lateLookup
+    })
+    expect(overlay()).not.toBeInTheDocument()
+    expect(screen.queryByText('Already scanned on this device')).not.toBeInTheDocument()
+    expect(screen.queryByText('Maria Cruz')).not.toBeInTheDocument()
   })
 
   it('uses distinct vibration patterns for admit, verify, refuse, already_inside, and exit', async () => {
@@ -542,7 +698,7 @@ describe('door scan feedback', () => {
     await enterCode(user, 'alumni-qr')
     await screen.findByRole('dialog', { name: 'FREE ALUMNI — CHECK ID' })
     const verifyPattern = vibrate.mock.calls.at(-1)?.[0]
-    expect(verifyPattern).toEqual([60, 50, 140])
+    expect(verifyPattern).toEqual([180])
     await user.click(screen.getByRole('button', { name: 'Do Not Admit / Cancel' }))
 
     // 2. Admit
@@ -562,6 +718,8 @@ describe('door scan feedback', () => {
     // 4. Already inside
     await enterCode(user, 'inside-vibe-qr')
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent(/^Scanned in at /)
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).not.toHaveTextContent(/Already inside/i)
     const alreadyInsidePattern = vibrate.mock.calls.at(-1)?.[0]
     expect(alreadyInsidePattern).toEqual([120, 50, 120, 50, 180])
     await armed()

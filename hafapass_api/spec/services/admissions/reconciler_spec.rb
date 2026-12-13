@@ -48,10 +48,19 @@ RSpec.describe Admissions::Reconciler, :post_rollout_scan_access do
     expect(ticket.reload).to be_checked_in
 
     second_device = create(:scanner_device, organization: organization, event: event, user: actor)
+    expected_prior_at = (ticket.last_entry_at || ticket.checked_in_at).iso8601(6)
+    preview = described_class.new(device: second_device, actor: actor, actions: []).preview(
+      ticket_id: ticket.id,
+      credential_hash: manifest.payload.fetch("tickets").find { |item| item.fetch("ticket_id") == ticket.id }.fetch("credential_hash"),
+      manifest_version: manifest.version
+    )
+    expect(preview).to include(status: "rejected", reason_code: "already_admitted", details: { prior_entry_at: expected_prior_at })
+
     duplicate = described_class.call(device: second_device, actor: actor,
       actions: [scan_input(sequence: 1, uuid: "second-door-scan")]).first
     expect(duplicate.action).to be_result_conflict
     expect(duplicate.action.reason_code).to eq("already_admitted")
+    expect(duplicate.action.metadata["prior_entry_at"]).to eq(expected_prior_at)
 
     reversal = described_class.call(device: device, actor: actor, actions: [{
       action_uuid: "reverse-door-scan",

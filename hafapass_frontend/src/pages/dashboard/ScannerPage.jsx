@@ -217,6 +217,29 @@ function observedScanTime({ clock, skewMs }) {
 
 const HEADCOUNT_FORMAT = new Intl.NumberFormat('en-US')
 
+const SYNC_REJECTION_MESSAGES = {
+  already_admitted: 'Already admitted on another device',
+  cancelled: 'Cancelled ticket',
+  refunded: 'Refunded ticket',
+  revoked: 'Revoked ticket',
+  credential_revoked: 'Ticket code replaced or revoked',
+  credential_not_in_manifest: 'Ticket code not on event list',
+  transferred: 'Transferred ticket',
+  disputed: 'Payment disputed',
+  payment_blocked: 'Payment blocked',
+  inventory_retained: 'Ticket held after cancellation or refund',
+  unfulfilled: 'Unfulfilled ticket',
+  wrong_event: 'Wrong event ticket',
+  event_unavailable: 'Event check-in unavailable',
+  pass_container: 'Scan the ticket for this night',
+  ticket_not_found: 'Ticket not found',
+  not_admissible: 'Ticket is not valid for entry',
+  device_authorization_expired: 'Scanner access expired',
+  manifest_not_active: 'Ticket list out of date',
+  manifest_not_found: 'Ticket list out of date',
+  scan_time_invalid: 'Device clock out of sync',
+}
+
 function admissionAcknowledgement(current, receipt, timezone = DEFAULT_EVENT_TIME_ZONE) {
   const result = receipt.result || receipt.status
   const { buyer_name: _cachedBuyer, ...priorTicket } = current.ticket || {}
@@ -261,19 +284,37 @@ function admissionAcknowledgement(current, receipt, timezone = DEFAULT_EVENT_TIM
       ? { ...formatted, ticket: mergedTicket, priorScanAt: receipt.details?.prior_entry_at || null }
       : {
           type: result === 'conflict' ? 'warning' : 'error',
-          message: receipt.reason_code === 'already_admitted' ? 'Already admitted on another device' : 'Do not admit — scan rejected',
+          message: SYNC_REJECTION_MESSAGES[receipt.reason_code] || 'Do not admit — scan rejected',
           detail: 'The server refused this entry. Ask a door manager to check the ticket and saved scan.',
           ticket: mergedTicket,
-          priorScanAt: receipt.details?.prior_entry_at || receipt.checked_in_at || mergedTicket?.checked_in_at || mergedTicket?.last_entry_at || null,
+          priorScanAt: receipt.reason_code === 'already_admitted'
+            ? (receipt.details?.prior_entry_at || receipt.checked_in_at || mergedTicket?.checked_in_at || mergedTicket?.last_entry_at || null)
+            : null,
         }
   }
   // A verdict that arrives while the guest waits is the door decision. Later
   // receipts for an already-decided scan update the panel, not the overlay,
   // except a confirmation: an amber "Already scanned" overlay must not keep
   // contradicting a panel that now says "Admission confirmed", so it clears.
+  // Explicitly clear priorScanAt before applying next so a superseded duplicate
+  // timestamp never leaks onto a later confirmed admit, refusal, or exit.
   const isSuccess = next.type === 'success' || next.type === 'exit_success'
-  if (current.type === 'pending') return { ...current, ...next, alertType: next.type }
-  return { ...current, ...next, alertType: isSuccess && current.alertType !== next.type ? undefined : current.alertType }
+  if (current.type === 'pending') return { ...current, priorScanAt: null, ...next, alertType: next.type }
+  return { ...current, priorScanAt: null, ...next, alertType: isSuccess && current.alertType !== next.type ? undefined : current.alertType }
+}
+
+function overlaySubtext(headline, message) {
+  if (!message) return null
+  const normalizedHeadline = headline.trim().toLowerCase()
+  let text = message.trim()
+  if (text.toLowerCase() === normalizedHeadline) return null
+  const escapedHeadline = headline.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  text = text
+    .replace(new RegExp(`^${escapedHeadline}\\s*[—–-]\\s*`, 'i'), '')
+    .replace(new RegExp(`\\s*[—–-]\\s*${escapedHeadline}$`, 'i'), '')
+    .trim()
+  if (!text || text.toLowerCase() === normalizedHeadline) return null
+  return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
 // Full-screen door feedback, readable at arm's length in a dark, loud venue.
@@ -287,7 +328,7 @@ export const ADMITTED_OVERLAY_MS = 1200
 const SCAN_VIBRATION_PATTERNS = {
   admit: 80,
   exit: [50, 40, 50],
-  verify: [60, 50, 140],
+  verify: [180],
   already_inside: [120, 50, 120, 50, 180],
   refuse: [100, 60, 100],
 }
@@ -410,8 +451,9 @@ function ScanResultOverlay({ id, type, ticket, headline: customHeadline, subtext
   }
   const [classes, Icon, defaultHeadline] = OVERLAY_STYLES[type]
   const headline = customHeadline || defaultHeadline
+  const displaySubtext = overlaySubtext(headline, subtext)
   const formattedPriorTime = priorScanAt ? formatGateTime(priorScanAt, timezone) : null
-  const showPriorTime = Boolean(formattedPriorTime && (!subtext || !subtext.includes(formattedPriorTime)))
+  const showPriorTime = Boolean(formattedPriorTime && (!displaySubtext || !displaySubtext.includes(formattedPriorTime)))
   return (
     <div ref={dialogRef} role="alertdialog" aria-modal="true" aria-labelledby={headlineId} aria-describedby={SCAN_RESULT_MESSAGE_ID}
       data-testid="scan-result-overlay" data-result={type} data-armed={armed}
@@ -421,7 +463,7 @@ function ScanResultOverlay({ id, type, ticket, headline: customHeadline, subtext
         className={`h-full w-full focus:outline-none ${layout}`}>
         <Icon aria-hidden="true" className="h-20 w-20 shrink-0 sm:h-24 sm:w-24" strokeWidth={2.5} />
         <span id={headlineId} className="font-display text-4xl font-bold sm:text-6xl">{headline}</span>
-        {subtext && <span data-testid="scan-result-overlay-reason" className="max-w-lg text-xl font-bold sm:text-2xl">{subtext}</span>}
+        {displaySubtext && <span data-testid="scan-result-overlay-reason" className="max-w-lg text-xl font-bold sm:text-2xl">{displaySubtext}</span>}
         {ticket?.attendee_name && <span data-testid="scan-result-overlay-attendee" className="max-w-lg text-xl font-semibold opacity-95 sm:text-2xl">{ticket.attendee_name}</span>}
         {showPriorTime && (
           <span data-testid="scan-result-overlay-prior-time" className="rounded-full bg-neutral-950/15 px-4 py-1 text-lg font-bold">
@@ -1726,7 +1768,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       (idRequired && ['credential_hash', 'min_age', 'rule_version', 'service_day']
         .some(field => held.ticket.id_check_scope[field] !== presented[field])))
     if (changedCheck || (idDenied && !idRequired)) {
-      showResult({ type: 'warning', message: 'Scan the ticket again', detail: 'The ID requirements changed during the check.' })
+      showResult({ type: 'warning', message: 'Scan the ticket again', detail: 'The ID requirements changed during the check.', ticket: doorTicket })
       return
     }
 
@@ -1813,6 +1855,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     }
     if (!action) {
       const existingState = await localScanState(eventId, ticket.ticket_id).catch(() => null)
+      if (!current() || accessRefused() || accessExpired() || currentManifestRef.current?.digest !== scanManifest.digest) return
       showResult({
         type: 'warning',
         message: 'Already scanned on this device',
@@ -2492,8 +2535,8 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         </select>
       </div>
 
-      <div className={`flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-xl border border-neutral-200 bg-white px-2.5 py-2 sm:grid sm:gap-2 sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0 sm:col-span-2 sm:row-start-5 sm:mb-4 sm:mt-5 ${liveHeadcount != null ? 'sm:grid-cols-5' : 'sm:grid-cols-4'}`} aria-label="Check-in status">
-        <div className={`min-w-0 basis-full flex flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-neutral-100 pb-1.5 sm:basis-auto sm:block sm:rounded-xl sm:border sm:p-3 ${online ? 'sm:border-emerald-200 sm:bg-emerald-50' : 'sm:border-amber-200 sm:bg-amber-50'}`}>
+      <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-neutral-200 bg-white px-2.5 py-1.5 sm:grid sm:gap-2 sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0 sm:col-span-2 sm:row-start-5 sm:mb-4 sm:mt-5 ${liveHeadcount != null ? 'sm:grid-cols-5' : 'sm:grid-cols-4'}`} aria-label="Check-in status">
+        <div className={`min-w-0 inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:block sm:rounded-xl sm:border sm:p-3 ${online ? 'sm:border-emerald-200 sm:bg-emerald-50' : 'sm:border-amber-200 sm:bg-amber-50'}`}>
           <p className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold sm:flex sm:rounded-none sm:bg-transparent sm:p-0 sm:gap-2 sm:text-sm ${online ? 'bg-emerald-50 text-emerald-900 sm:text-inherit' : 'bg-amber-100 text-amber-950 sm:text-inherit'}`}>
             {online ? <ShieldCheck className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" /> : <CloudOff className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />}
             {online ? 'Online' : 'Offline mode'}
@@ -2501,13 +2544,14 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
           {ready && <p className="text-[11px] leading-tight text-neutral-700 sm:mt-1 sm:text-xs"><ListAge checkedAt={listCheckedAt} staleClassName="font-bold text-amber-950" /></p>}
         </div>
         {liveHeadcount != null && (
-          <div className="flex items-baseline gap-1 text-xs sm:block sm:rounded-xl sm:border sm:border-brand-200 sm:bg-brand-50/70 sm:p-3">
+          <div className="flex flex-wrap items-baseline gap-x-1 text-xs sm:block sm:rounded-xl sm:border sm:border-brand-200 sm:bg-brand-50/70 sm:p-3">
             <p className="flex items-center gap-1 text-xs leading-tight font-medium text-brand-950 sm:text-sm">
               <Users aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /> {isCooldownMode ? 'Entered' : 'Tickets inside'}
             </p>
-            <p className="text-xs font-bold tabular-nums text-brand-950 sm:text-xl" data-testid="scanner-live-headcount">{HEADCOUNT_FORMAT.format(liveHeadcount)}</p>
+            <p className="text-sm font-bold tabular-nums text-brand-950 sm:text-xl" data-testid="scanner-live-headcount">{HEADCOUNT_FORMAT.format(liveHeadcount)}</p>
             {(!online || pendingCount > 0 || untrackedPreReEntry > 0) && (
-              <p className="hidden text-[11px] leading-tight text-brand-900 sm:block">
+              <p className="text-[11px] leading-tight text-brand-900 sm:mt-0.5" data-testid="scanner-headcount-qualifier">
+                <span aria-hidden="true" className="sm:hidden">· </span>
                 {untrackedPreReEntry > 0 ? `+${HEADCOUNT_FORMAT.format(untrackedPreReEntry)} earlier check-ins` : 'At last sync'}
               </p>
             )}
@@ -2515,11 +2559,11 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         )}
         <div className="flex items-baseline gap-1 text-xs sm:block sm:rounded-xl sm:border sm:border-neutral-200 sm:bg-white sm:p-3">
           <p className="text-xs leading-tight text-neutral-600 sm:text-sm sm:text-neutral-700">Waiting to sync</p>
-          <p className={`text-xs font-bold text-neutral-950 sm:text-xl${liveHeadcount != null ? ' tabular-nums' : ''}`} data-testid="scanner-pending-count">{liveHeadcount != null ? HEADCOUNT_FORMAT.format(pendingCount) : pendingCount}</p>
+          <p className={`text-sm font-bold sm:text-xl${pendingCount > 0 ? ' text-amber-800' : ' text-neutral-950'}${liveHeadcount != null ? ' tabular-nums' : ''}`} data-testid="scanner-pending-count">{liveHeadcount != null ? HEADCOUNT_FORMAT.format(pendingCount) : pendingCount}</p>
         </div>
         <div className="flex items-baseline gap-1 text-xs sm:block sm:rounded-xl sm:border sm:border-neutral-200 sm:bg-white sm:p-3">
           <p className="text-xs leading-tight text-neutral-600 sm:text-sm sm:text-neutral-700">Scans this session</p>
-          <p className={`text-xs font-bold text-neutral-950 sm:text-xl${liveHeadcount != null ? ' tabular-nums' : ''}`}>{liveHeadcount != null ? HEADCOUNT_FORMAT.format(sessionCount) : sessionCount}</p>
+          <p className={`text-sm font-bold text-neutral-950 sm:text-xl${liveHeadcount != null ? ' tabular-nums' : ''}`}>{liveHeadcount != null ? HEADCOUNT_FORMAT.format(sessionCount) : sessionCount}</p>
         </div>
         <button onClick={() => syncQueue()} disabled={!ready || !online || syncing} className="ml-auto btn-secondary inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 !px-3 !py-1.5 text-xs disabled:opacity-50 sm:ml-0 sm:min-h-11 sm:flex-row sm:gap-2 sm:!px-6 sm:!py-3 sm:text-base">
           {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin sm:h-4 sm:w-4" /> : <RefreshCw className="h-3.5 w-3.5 sm:h-4 sm:w-4" />} Sync now
@@ -2556,8 +2600,8 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
             })}
           </div>
         )}
-        {pendingCount > 0 && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950 sm:mb-4">Sync saved scans before switching accounts or signing out. Unconfirmed scans need the original staff account to recover online.</p>}
-        {!online && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950 sm:mb-4">{ready ? (isExitScanMode ? 'Offline scans stay on this device. Offline exit scans keep tickets marked inside at other gates until this phone reconnects and syncs.' : 'Offline scans stay on this device. Other gates may have newer admissions. Sync when connected.') : 'Connect to prepare this device before scanning. Offline check-in needs saved event access and a verified ticket list.'}</p>}
+        {pendingCount > 0 && <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-snug text-amber-950 sm:mb-4 sm:p-3 sm:text-sm">Sync saved scans before switching accounts or signing out. Unconfirmed scans need the original staff account to recover online.</p>}
+        {!online && <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-snug text-amber-950 sm:mb-4 sm:p-3 sm:text-sm">{ready ? (isExitScanMode ? 'Offline scans stay on this device. Offline exit scans keep tickets marked inside at other gates until this phone reconnects and syncs.' : 'Offline scans stay on this device. Other gates may have newer admissions. Sync when connected.') : 'Connect to prepare this device before scanning. Offline check-in needs saved event access and a verified ticket list.'}</p>}
         {ready && !online && !hasCurrentAgeRules(manifest.payload, ageStatus.revision) &&
           <p role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm font-semibold text-amber-950">Age rules not loaded · check ID manually</p>}
         {ready && Math.abs(ageStatus.skewMs) > SCANNER_CLOCK_SKEW_LIMIT &&
@@ -2640,7 +2684,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
               {soundOn ? <Volume2 aria-hidden="true" className="h-5 w-5" /> : <VolumeX aria-hidden="true" className="h-5 w-5" />} Sound
             </button>
           </div>
-          <div className={`relative ${scanning ? 'aspect-[4/3]' : 'min-h-[4.5rem] py-3 sm:min-h-0 sm:py-0 sm:aspect-[4/3]'} max-h-[60dvh] landscape:max-h-[45dvh]`}>
+          <div className={`relative ${scanning ? 'aspect-[4/3]' : 'min-h-[3.25rem] py-2 sm:min-h-0 sm:py-0 sm:aspect-[4/3]'} max-h-[60dvh] landscape:max-h-[45dvh]`}>
             {effectiveDirection === 'exit' && (
               <div className="pointer-events-none absolute top-3 left-3 z-10 inline-flex items-center gap-1.5 rounded-full bg-sky-800 px-3 py-1 text-xs font-extrabold tracking-wide text-white shadow">
                 <LogOut aria-hidden="true" className="h-3.5 w-3.5" /> EXIT MODE
@@ -2656,15 +2700,14 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
           </div>
 
         </section>
-        <ResultPanel result={scanResult} timezone={eventTimezone} panelRef={resultPanelRef} canOverride={canOverride} online={online} overrideBusy={overrideBusy} onOverride={submitLeadOverride} />
         {scanning && (!wakeLock.supported || wakeLock.failed) && <p className="rounded-xl border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-800">This browser can’t keep the screen on. Set Auto-Lock or Screen timeout to Never while scanning.</p>}
         {cameraError && <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{cameraError} You can enter the ticket QR code below or find the attendee online.</p>}
       </div>
 
       <div className="flex flex-col gap-3 sm:col-span-2 sm:row-start-10 sm:mb-6 sm:block sm:space-y-5 sm:self-start lg:col-span-1 lg:col-start-1 lg:row-start-12 lg:mb-0">
         <section id="manual-ticket-entry" className="scroll-mt-24 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-5">
-          <h2 className="text-sm font-semibold text-neutral-950 sm:text-base">Enter a ticket QR code</h2>
-          <p id="manual-ticket-help" className="mb-2 mt-0.5 text-xs text-neutral-600 sm:mb-3 sm:mt-0 sm:text-sm sm:text-neutral-700">Paste the QR code or link from the ticket. Some tickets ask you to check details before admitting. For a ticket number such as HP-T123, use attendee lookup below.</p>
+          <h2 className="mb-1.5 text-sm font-semibold text-neutral-950 sm:mb-0 sm:text-base">Enter a ticket QR code</h2>
+          <p id="manual-ticket-help" className="sr-only sm:not-sr-only sm:mb-3 sm:mt-0 sm:text-sm sm:text-neutral-700">Paste the QR code or link from the ticket. Some tickets ask you to check details before admitting. For a ticket number such as HP-T123, use attendee lookup below.</p>
           <label htmlFor="manual-ticket-code" className="sr-only sm:not-sr-only sm:mb-1 sm:block sm:text-sm sm:font-medium sm:text-neutral-800">Ticket QR code</label>
           <form onSubmit={event => { event.preventDefault(); primeSound(); if (credentialInFlightRef.current) return; processCredential(manualCode); setManualCode('') }} className="flex flex-row gap-2">
             <input value={manualCode} onChange={event => setManualCode(event.target.value)} id="manual-ticket-code" className="input min-w-0 flex-1 text-base sm:text-sm" aria-describedby="manual-ticket-help" placeholder="Paste ticket QR code or link" disabled={!ready} />
@@ -2673,6 +2716,8 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
             </button>
           </form>
         </section>
+
+        <ResultPanel result={scanResult} timezone={eventTimezone} panelRef={resultPanelRef} canOverride={canOverride} online={online} overrideBusy={overrideBusy} onOverride={submitLeadOverride} />
 
         <section id="attendee-lookup" className="scroll-mt-24 rounded-2xl border border-neutral-200 bg-white p-5">
           <h2 className="font-semibold text-neutral-950">Find an attendee</h2>

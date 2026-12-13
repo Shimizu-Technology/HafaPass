@@ -243,6 +243,12 @@ RSpec.describe Admissions::ManifestBuilder do
       transferred.id => { "state" => "transferred", "attendee_name" => "Old Holder" },
       used.id => { "state" => "admitted", "attendee_name" => "Inside Guest" }
     )
+    used_entry = manifest.payload.fetch("tickets").find { |entry| entry["ticket_id"] == used.id }
+    expected_prior_at = (used.last_entry_at || used.checked_in_at).iso8601(6)
+    expect(used_entry).to include("checked_in_at" => expected_prior_at, "last_entry_at" => expected_prior_at)
+    valid_entry = manifest.payload.fetch("tickets").find { |entry| entry["ticket_id"] == ticket.id }
+    expect(valid_entry).not_to have_key("checked_in_at")
+    expect(valid_entry).not_to have_key("last_entry_at")
     expect(Admissions::ManifestSigner.verify(digest: manifest.digest, signature: manifest.signature)).to be(true)
     expect(manifest.payload.to_json).not_to include("door@example.com")
   end

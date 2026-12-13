@@ -931,7 +931,7 @@ function BoxOfficePageSession({ id, identity }) {
             return (
               <div key={tt.id} className="flex items-center justify-between gap-3 p-4 sm:p-5 bg-white border border-neutral-200 rounded-xl">
                 <div className="min-w-0 flex-1">
-                  <p className="font-medium text-neutral-900 line-clamp-2 break-words leading-snug">{tt.name}</p>
+                  <p title={tt.name} className="font-medium text-neutral-900 line-clamp-2 break-words leading-snug">{tt.name}</p>
                   <p className="text-sm text-neutral-500">
                     ${((tt.current_price_cents ?? tt.price_cents) / 100).toFixed(2)} · {available === Number.MAX_SAFE_INTEGER ? 'Unlimited' : `${available} at door`}
                   </p>

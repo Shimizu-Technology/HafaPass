@@ -1010,6 +1010,51 @@ describe('admissionStore', () => {
     expect(await queuedActions(eventId, device.id)).toHaveLength(0)
   })
 
+  it('replaces optimistic timestamps with server authoritative prior_entry_at on already_admitted sync conflict and clears when absent', async () => {
+    const eventId = 91011
+    const device = { id: 52, identifier: 'conflict-time-device', effective: true, authorization_expires_at: new Date(Date.now() + 60_000).toISOString() }
+    await saveDevice(eventId, device)
+
+    const losingFirst = await queueAdmission({
+      eventId, deviceId: device.id, manifestVersion: 1,
+      ticket: { ticket_id: 31, attendee_name: 'Maria Cruz', ticket_type: 'Alumni' },
+      credentialHash: 'a'.repeat(64), source: 'offline',
+      scannedAt: Date.parse('2026-12-14T08:45:00.000Z'),
+    })
+    expect((await localScanState(eventId, 31)).last_entry_at).toBe('2026-12-14T08:45:00.000Z')
+
+    await applySyncResults(eventId, { ...device, last_sequence: losingFirst.sequence }, [{
+      action_uuid: losingFirst.action_uuid,
+      ticket_id: 31,
+      kind: 'admit',
+      result: 'conflict',
+      reason_code: 'already_admitted',
+      occurred_at: '2026-12-14T08:45:00.000Z',
+      details: { prior_entry_at: '2026-12-14T08:15:00.000000Z' },
+    }])
+    const withAuthoritative = await localScanState(eventId, 31)
+    expect(withAuthoritative.last_entry_at).toBe('2026-12-14T08:15:00.000000Z')
+    expect(withAuthoritative.occurred_at).toBe('2026-12-14T08:15:00.000000Z')
+
+    const losingSecond = await queueAdmission({
+      eventId, deviceId: device.id, manifestVersion: 1,
+      ticket: { ticket_id: 32, attendee_name: 'Jose Cruz', ticket_type: 'Alumni' },
+      credentialHash: 'b'.repeat(64), source: 'offline',
+      scannedAt: Date.parse('2026-12-14T08:50:00.000Z'),
+    })
+    await applySyncResults(eventId, { ...device, last_sequence: losingSecond.sequence }, [{
+      action_uuid: losingSecond.action_uuid,
+      ticket_id: 32,
+      kind: 'admit',
+      result: 'conflict',
+      reason_code: 'already_admitted',
+      occurred_at: '2026-12-14T08:50:00.000Z',
+    }])
+    const withoutAuthoritative = await localScanState(eventId, 32)
+    expect(withoutAuthoritative.last_entry_at).toBeNull()
+    expect(withoutAuthoritative.occurred_at).toBeNull()
+  })
+
   it('captures owned organization and legacy grants only, retaining per-grant snapshot fences and journals', async () => {
     await clearAllAdmissionData()
     window.localStorage.setItem('hafapass_scanner_user_id', 'enumeration-owner')

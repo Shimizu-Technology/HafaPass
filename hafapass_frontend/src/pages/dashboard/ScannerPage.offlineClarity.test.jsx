@@ -202,17 +202,18 @@ describe('offline scan results', () => {
   })
 
   it.each([
-    ['cancelled', 'Cancelled ticket'],
-    ['refund_pending', 'Refund pending — do not admit'],
-    ['transferred', 'Transferred ticket'],
-    ['payment_blocked', 'Payment blocked'],
-  ])('keeps a %s ticket red with its reason', async (state, message) => {
+    ['cancelled', 'Cancelled ticket', 'Cancelled ticket'],
+    ['refund_pending', 'Refund pending', 'Refund pending — do not admit'],
+    ['transferred', 'Transferred ticket', 'Transferred ticket'],
+    ['payment_blocked', 'Payment blocked', 'Payment blocked'],
+  ])('keeps a %s ticket red with its reason', async (state, overlayReason, panelMessage) => {
     await prepareOffline([await ticket(502, 'refused-qr', { state })])
     await enterCode('refused-qr')
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
     expect(overlay()).toHaveClass('bg-red-700')
     expect(overlay()).toHaveTextContent('Do not admit')
-    expect(within(overlay()).getByText(message)).toBeInTheDocument()
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent(overlayReason)
+    expect(screen.getAllByText(panelMessage).length).toBeGreaterThanOrEqual(1)
     expect(screen.queryByText('Can’t verify on this phone')).not.toBeInTheDocument()
     expect(await queuedActions(eventId, device.id)).toHaveLength(0)
   })
