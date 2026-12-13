@@ -222,15 +222,31 @@ RSpec.describe "AgeRestrictions reservation compatibility (p1.01)" do
     end
 
     it "requires acknowledgement for sponsor_claim even though complimentary is true" do
+      allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(true)
+      allow(LaunchCapabilities).to receive(:enabled?).and_call_original
+      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(true)
+
+      actor = create(:user)
+      create(:organization_membership, organization: event.organization, user: actor, role: :manager)
+      sponsor = event.organization.sponsors.create!(name: "Age Sponsor")
+      package = event.organization.sponsor_packages.create!(
+        name: "Age Package", sponsor: sponsor, event: event,
+        claim_deadline_at: 3.days.from_now.change(usec: 0)
+      )
+      hold = ticket_type.inventory_allocations.build
+      InventoryAllocationManager.new(hold).save!(name: "Sponsor block", quantity: 5, purpose: "sponsor")
+      mgr = Sponsors::PackageManager.new(package, actor: actor)
+      mgr.link!(hold)
+      mgr.open!
+      link = Sponsors::ClaimLinkManager.create!(SponsorPackage.find(package.id), actor: actor)
+      recipients = [{ name: "Sponsor Claimant", email: "claimant@example.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+
       expect {
-        Commerce::OrderCreator.call(
-          event: event,
-          line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
-          buyer_email: "claimant@example.invalid",
-          buyer_name: "Sponsor Claimant",
-          complimentary: true,
-          service_fee: false,
-          source: "sponsor_claim"
+        Sponsors::ClaimService.claim(
+          raw_token: link.raw_token,
+          idempotency_key: "sponsor-age-missing",
+          recipients: recipients,
+          lines: []
         )
       }.to raise_error(Commerce::OrderCreator::AgeConfirmationRefreshRequired, "Please refresh to confirm age")
 
@@ -238,18 +254,16 @@ RSpec.describe "AgeRestrictions reservation compatibility (p1.01)" do
         confirmed: true,
         scope: [{ selling_ticket_type_id: ticket_type.id, admission_event_id: event.id, min_age: 21, rule_version: 1, disclosure_version: "age-photo-id-v1" }]
       }
-      result = Commerce::OrderCreator.call(
-        event: event,
-        line_items: [{ ticket_type_id: ticket_type.id, quantity: 1 }],
-        buyer_email: "claimant@example.invalid",
-        buyer_name: "Sponsor Claimant",
-        complimentary: true,
-        service_fee: false,
-        source: "sponsor_claim",
+      Sponsors::ClaimService.claim(
+        raw_token: link.raw_token,
+        idempotency_key: "sponsor-age-valid",
+        recipients: recipients,
+        lines: [],
         age_acknowledgement: valid_ack
       )
-      expect(result.order.age_acknowledgement_status).to eq("acknowledged")
-      expect(result.order.age_acknowledged_at).to be_present
+      order = Order.find_by!(source: "sponsor_claim", buyer_email: "claimant@example.com")
+      expect(order.age_acknowledgement_status).to eq("acknowledged")
+      expect(order.age_acknowledged_at).to be_present
     end
   end
 end

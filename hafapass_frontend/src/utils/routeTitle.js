@@ -14,6 +14,7 @@ export const PRIVATE_BUYER_ROUTE_PATTERNS = Object.freeze([
   '/orders/recover',
   '/tickets/:credential',
   '/waivers/sign',
+  '/claim',
   '/email-confirm/:token',
   '/email-preferences/:token',
   '/unsubscribe/:token',

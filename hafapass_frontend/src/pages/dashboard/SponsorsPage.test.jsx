@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -585,6 +585,184 @@ describe('Sponsors workspace', () => {
       })
       expect(retryConfig.headers['Idempotency-Key']).toBe(firstKey)
       await waitFor(() => expect(screen.queryByRole('region', { name: 'Pending comp corrections' })).not.toBeInTheDocument())
+    })
+  })
+
+  describe('claim link lifecycle', () => {
+    function openWithClaimLink(overrides = {}) {
+      detail = {
+        ...detail, state: 'open', lines: [line], eligible_holds: [],
+        public_claims_enabled: true, claim_link_active: false, cutoff: false,
+        accepts_assignments: false, linking_enabled: true,
+        ...overrides,
+      }
+      apiClient.get.mockReset().mockImplementation(async url => ({ data: url === path ? detail : directory }))
+    }
+
+    it('shows create button when no active link and package is open', async () => {
+      openWithClaimLink()
+      mount()
+      await waitFor(() => expect(screen.getByText('Public claim link')).toBeTruthy())
+      expect(screen.getByRole('button', { name: 'Create claim link' })).toBeTruthy()
+    })
+
+    it('hides claim link panel when public_claims_enabled is false', async () => {
+      openWithClaimLink({ public_claims_enabled: false })
+      mount()
+      expect(await screen.findByRole('heading', { name: 'Two-night package' })).toBeTruthy()
+      expect(screen.queryByText('Public claim link')).toBeNull()
+    })
+
+    it('shows reveal and revoke when link is active', async () => {
+      openWithClaimLink({ claim_link_active: true })
+      mount()
+      await waitFor(() => expect(screen.getByText('Public claim link')).toBeTruthy())
+      expect(screen.getByRole('button', { name: 'Reveal link' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Rotate link' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Revoke link' })).toBeTruthy()
+    })
+
+    it('reveals the claim URL with an accessible label on click', async () => {
+      openWithClaimLink({ claim_link_active: true })
+      apiClient.request.mockResolvedValueOnce({ data: { claim_url: 'https://app.test/claim#token=abc123' } })
+      const user = userEvent.setup()
+      mount()
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Reveal link' })).toBeTruthy())
+      await user.click(screen.getByRole('button', { name: 'Reveal link' }))
+      await waitFor(() => expect(apiClient.request).toHaveBeenCalledTimes(1))
+      expect(apiClient.request.mock.calls[0][0].method).toBe('get')
+      expect(await screen.findByLabelText('Claim URL')).toHaveValue('https://app.test/claim#token=abc123')
+    })
+
+    it('shows expired state without reveal/copy when link is active but cutoff has passed', async () => {
+      openWithClaimLink({ claim_link_active: true, cutoff: true })
+      mount()
+      await waitFor(() => expect(screen.getByText(/expired.*Extend the package deadline/i)).toBeTruthy())
+      expect(screen.queryByRole('button', { name: 'Reveal link' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Rotate link' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Revoke link' })).toBeTruthy()
+    })
+
+    it('switches an already-revealed URL to expired state and blocks copying once claim_deadline_at passes', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        const baseNow = new Date('2027-06-01T12:00:00Z')
+        vi.setSystemTime(baseNow)
+        const writeText = vi.fn()
+        Object.defineProperty(navigator, 'clipboard', {
+          value: { writeText },
+          configurable: true,
+        })
+
+        openWithClaimLink({
+          claim_link_active: true,
+          cutoff: false,
+          claim_deadline_at: new Date(baseNow.getTime() + 60_000).toISOString(),
+        })
+        apiClient.request.mockResolvedValueOnce({ data: { claim_url: 'https://app.test/claim#token=live123' } })
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+        mount()
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Reveal link' })).toBeTruthy())
+        await user.click(screen.getByRole('button', { name: 'Reveal link' }))
+        expect(await screen.findByLabelText('Claim URL')).toHaveValue('https://app.test/claim#token=live123')
+        expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+
+        // Advance time past claim_deadline_at while the panel stays open
+        await vi.advanceTimersByTimeAsync(61_000)
+
+        await waitFor(() => expect(screen.getByText(/expired.*Extend the package deadline/i)).toBeTruthy())
+        expect(screen.queryByLabelText('Claim URL')).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull()
+        expect(writeText).not.toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('refuses copy and clears revealed URL when wall clock passes claim_deadline_at before timer fires', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        const baseNow = new Date('2027-06-01T12:00:00Z')
+        vi.setSystemTime(baseNow)
+        const writeText = vi.fn()
+        Object.defineProperty(navigator, 'clipboard', {
+          value: { writeText },
+          configurable: true,
+        })
+
+        openWithClaimLink({
+          claim_link_active: true,
+          cutoff: false,
+          claim_deadline_at: new Date(baseNow.getTime() + 60_000).toISOString(),
+        })
+        apiClient.request.mockResolvedValueOnce({ data: { claim_url: 'https://app.test/claim#token=guard123' } })
+        mount()
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Reveal link' })).toBeTruthy())
+        fireEvent.click(screen.getByRole('button', { name: 'Reveal link' }))
+        expect(await screen.findByLabelText('Claim URL')).toHaveValue('https://app.test/claim#token=guard123')
+
+        // Move wall clock past deadline WITHOUT firing the 60s timer
+        vi.setSystemTime(new Date(baseNow.getTime() + 61_000))
+
+        // Clicking Copy before timer runs must refuse copy and switch to expired state
+        fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+        expect(writeText).not.toHaveBeenCalled()
+        await waitFor(() => expect(screen.getByText(/expired.*Extend the package deadline/i)).toBeTruthy())
+        expect(screen.queryByLabelText('Claim URL')).toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('cancels the deadline timer on deadline change and unmount without stale timer firing', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout')
+      try {
+        const baseNow = new Date('2027-06-01T12:00:00Z')
+        vi.setSystemTime(baseNow)
+
+        openWithClaimLink({
+          claim_link_active: true,
+          cutoff: false,
+          claim_deadline_at: new Date(baseNow.getTime() + 60_000).toISOString(),
+        })
+        const view = mount()
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Reveal link' })).toBeTruthy())
+
+        // Extend deadline via API refresh -> old timer must be cleared
+        const extendedDeadline = new Date(baseNow.getTime() + 300_000).toISOString()
+        apiClient.request.mockResolvedValueOnce({ data: { id: 1 } })
+        openWithClaimLink({
+          claim_link_active: true,
+          cutoff: false,
+          claim_deadline_at: extendedDeadline,
+        })
+        const callsBeforeChange = clearTimeoutSpy.mock.calls.length
+        fireEvent.submit(screen.getByRole('button', { name: 'Extend deadline' }).closest('form'))
+        await waitFor(() => expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(callsBeforeChange))
+
+        // Advancing past original 60s deadline must NOT expire the panel
+        await vi.advanceTimersByTimeAsync(65_000)
+        expect(screen.getByRole('button', { name: 'Reveal link' })).toBeTruthy()
+
+        // Unmounting must clear the active timer
+        const callsBeforeUnmount = clearTimeoutSpy.mock.calls.length
+        view.unmount()
+        expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(callsBeforeUnmount)
+      } finally {
+        clearTimeoutSpy.mockRestore()
+        vi.useRealTimers()
+      }
+    })
+
+    it('shows hint when package is not open', async () => {
+      openWithClaimLink({ state: 'draft' })
+      mount()
+      await waitFor(() => expect(screen.getByText('Public claim link')).toBeTruthy())
+      expect(screen.getByText(/Open the package/)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Create claim link' })).toBeNull()
     })
   })
 })

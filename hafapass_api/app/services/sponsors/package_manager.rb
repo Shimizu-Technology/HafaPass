@@ -91,6 +91,7 @@ module Sponsors
         raise Invalid, "Only an open package can be closed." unless @package.open?
 
         @package.update!(state: :closed, closed_at: Time.current)
+        ClaimLinkManager.sync_close!(@package)
       end
     end
 
@@ -103,6 +104,7 @@ module Sponsors
         # The new deadline gets its own 24-hour reminder (Sponsors::DeadlineReminders).
         @package.update!(claim_deadline_at: deadline, reminder_24h_sent_at: nil)
         @allocations.each_value { |hold| hold.update!(auto_release_at: deadline) }
+        ClaimLinkManager.sync_deadline!(@package, @package.sponsor_claim_links.active.first)
       end
     end
 
@@ -194,6 +196,20 @@ module Sponsors
           yield @events, @types, holds.index_by(&:id)
         end
       end
+    end
+
+    # Claim issuance (Sponsors::ClaimService). The caller already holds the
+    # claim row and organization FOR KEY SHARE. This acquires the remainder of
+    # the prefix: selling and pass events → ticket types → allocations →
+    # package. When allocation_ids is nil, returns [events, types, allocations,
+    # lines] so the caller can lock the claim link and recheck credentials
+    # before classifying missing-hold refusals.
+    def lock_context_for_claim!(allocation_ids = nil)
+      lock_context!(candidate: nil, entry: nil)
+      return [@events, @types, @allocations, @lines] if allocation_ids.nil?
+
+      holds = allocation_ids.map { |id| linked_hold!(id) }
+      [@events, @types, holds.index_by(&:id)]
     end
 
     # Same-slot correction (Sponsors::CorrectComp). Attempt first, then
