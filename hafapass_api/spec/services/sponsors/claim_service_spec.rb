@@ -117,8 +117,69 @@ RSpec.describe Sponsors::ClaimService do
       result = lookup(link.raw_token)
 
       expect(result.waiver_requirements).to eq([
-        { event_id: event.id, waiver_id: active_waiver.id, title: "Active Waiver", ticket_type_ids: [] },
-        { event_id: event.id, waiver_id: scoped_waiver.id, title: "VIP Waiver", ticket_type_ids: [vip_type.id] }
+        { event_id: event.id, waiver_id: active_waiver.id, title: "Active Waiver", ticket_type_ids: [],
+          applicable_ticket_type_ids: [type.id] },
+        { event_id: event.id, waiver_id: scoped_waiver.id, title: "VIP Waiver", ticket_type_ids: [vip_type.id],
+          applicable_ticket_type_ids: [] }
+      ])
+    end
+
+    it "resolves applicable_ticket_type_ids for pass included eligible nights even when direct allocations are sold out" do
+      event_b = create(:event, :published, organization: organization, max_capacity: 50)
+      event_c = create(:event, :published, organization: organization, max_capacity: 50)
+      cancelled_night = create(:event, :cancelled, organization: organization, max_capacity: 50)
+
+      pass_type = create(:ticket_type, event: event, name: "Series Pass", price_cents: 12_000,
+        quantity_available: 10, is_pass: true)
+      pass_type.ticket_type_included_events.create!(included_event: event_b, position: 0)
+      pass_type.ticket_type_included_events.create!(included_event: cancelled_night, position: 1)
+
+      direct_b_type = create(:ticket_type, event: event_b, name: "Night B GA", price_cents: 5000, quantity_available: 10)
+      vip_b_type = create(:ticket_type, event: event_b, name: "Night B VIP", price_cents: 9000, quantity_available: 10)
+      direct_c_type = create(:ticket_type, event: event_c, name: "Night C GA", price_cents: 5000, quantity_available: 10)
+
+      b_event_wide_waiver = create(:event_waiver, event: event_b, title: "Night B General Waiver",
+        required: true, active: true, ticket_type_ids: [])
+      b_vip_waiver = create(:event_waiver, event: event_b, title: "Night B VIP Waiver",
+        required: true, active: true, ticket_type_ids: [vip_b_type.id])
+      create(:event_waiver, event: cancelled_night, title: "Cancelled Night Waiver",
+        required: true, active: true, ticket_type_ids: [])
+
+      pass_hold = hold_for(pass_type, quantity: 4)
+      direct_b_hold = hold_for(direct_b_type, quantity: 1)
+      direct_c_hold = hold_for(direct_c_type, quantity: 4)
+      direct_b_hold.update_columns(issued_quantity: 1)
+
+      series = create(:event_series, organization: organization, events: [event, event_b, event_c])
+      series_pkg = organization.sponsor_packages.create!(
+        name: "Series Pass Pkg", sponsor: sponsor, event_series: series,
+        claim_deadline_at: 3.days.from_now.change(usec: 0)
+      )
+      series_mgr = Sponsors::PackageManager.new(series_pkg, actor: actor)
+      series_mgr.link!(pass_hold)
+      series_mgr.link!(direct_b_hold)
+      series_mgr.link!(direct_c_hold)
+      series_mgr.open!
+
+      link = Sponsors::ClaimLinkManager.create!(SponsorPackage.find(series_pkg.id), actor: actor)
+      result = lookup(link.raw_token)
+
+      expect(result.lines.map { |l| l[:ticket_type_id] }).to contain_exactly(pass_type.id, direct_c_type.id)
+      expect(result.waiver_requirements).to eq([
+        {
+          event_id: event_b.id,
+          waiver_id: b_event_wide_waiver.id,
+          title: "Night B General Waiver",
+          ticket_type_ids: [],
+          applicable_ticket_type_ids: [pass_type.id, direct_b_type.id].sort
+        },
+        {
+          event_id: event_b.id,
+          waiver_id: b_vip_waiver.id,
+          title: "Night B VIP Waiver",
+          ticket_type_ids: [vip_b_type.id],
+          applicable_ticket_type_ids: []
+        }
       ])
     end
 

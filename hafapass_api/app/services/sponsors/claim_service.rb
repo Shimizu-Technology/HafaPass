@@ -212,10 +212,32 @@ module Sponsors
       end
 
       def resolve_waiver_requirements(package)
-        event_ids = package.selling_events.pluck(:id)
+        type_ids = package.lines.pluck(:ticket_type_id).uniq
+        ticket_types = TicketType.where(id: type_ids)
+          .includes(ticket_type_included_events: :included_event)
+          .to_a
+
+        covered_event_ids_by_type_id = ticket_types.each_with_object({}) do |ticket_type, map|
+          covered = [ticket_type.event_id]
+          if ticket_type.pass?
+            eligible_nights = ticket_type.ticket_type_included_events
+              .filter_map(&:included_event)
+              .select(&:eligible_pass_night?)
+            covered.concat(eligible_nights.map(&:id))
+          end
+          map[ticket_type.id] = covered.compact.uniq
+        end
+
+        event_ids = (package.selling_events.pluck(:id) + covered_event_ids_by_type_id.values.flatten).compact.uniq
         EventWaiver.published.where(event_id: event_ids, required: true).map do |waiver|
+          applicable_ticket_type_ids = ticket_types.select do |ticket_type|
+            covered_event_ids_by_type_id.fetch(ticket_type.id).include?(waiver.event_id) &&
+              waiver.applies_to_ticket_type?(ticket_type.id)
+          end.map(&:id).uniq.sort
+
           { event_id: waiver.event_id, waiver_id: waiver.id, title: waiver.title,
-            ticket_type_ids: Array(waiver.ticket_type_ids) }
+            ticket_type_ids: Array(waiver.ticket_type_ids),
+            applicable_ticket_type_ids: applicable_ticket_type_ids }
         end
       end
     end

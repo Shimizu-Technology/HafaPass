@@ -570,8 +570,13 @@ describe('SponsorClaimPage', () => {
       expect(storedVal).not.toContain('Ana Secret')
       expect(storedVal).not.toContain('ana-secret@test.com')
       expect(storedVal).not.toContain('671-555-9999')
-      expect(JSON.parse(storedVal)).toEqual({ pending: true, key: submittedKey })
     }
+    expect(JSON.parse(window.sessionStorage.getItem(tokenStorageKey))).toEqual({ pending: true, key: submittedKey })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({
+      pending: true,
+      key: submittedKey,
+      tokenStorageKey,
+    })
 
     // Simulate reload: unmount and remount with the same token
     // Lookup sends the non-PII idempotency_key and resolves the blind receipt directly!
@@ -932,7 +937,11 @@ describe('SponsorClaimPage', () => {
       expect(window.sessionStorage.length).toBe(2)
       const submittedKey = apiClient.post.mock.calls[1][1].idempotency_key
       expect(JSON.parse(window.sessionStorage.getItem(expectedKey))).toEqual({ pending: true, key: submittedKey })
-      expect(JSON.parse(window.sessionStorage.getItem(expectedPkgKey))).toEqual({ pending: true, key: submittedKey })
+      expect(JSON.parse(window.sessionStorage.getItem(expectedPkgKey))).toEqual({
+        pending: true,
+        key: submittedKey,
+        tokenStorageKey: expectedKey,
+      })
     } finally {
       Object.defineProperty(globalThis, 'crypto', { value: originalCrypto, configurable: true })
     }
@@ -1169,6 +1178,7 @@ describe('SponsorClaimPage', () => {
     const linkAToken = 'rotated-link-a-token'
     const linkBToken = 'rotated-link-b-token'
     const linkCToken = 'different-package-c-token'
+    const linkAStorageKey = `sponsor_claim_pending_${createHash('sha256').update(`sponsor-claim-pending:${linkAToken}`).digest('hex')}`
     const pkgOneStorageKey = `sponsor_claim_pkg_${createHash('sha256').update('pkg:1').digest('hex')}`
 
     const pkgTwoLookup = {
@@ -1205,7 +1215,11 @@ describe('SponsorClaimPage', () => {
     await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
 
     const keyFromLinkA = apiClient.post.mock.calls[1][1].idempotency_key
-    expect(JSON.parse(window.sessionStorage.getItem(pkgOneStorageKey))).toEqual({ pending: true, key: keyFromLinkA })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgOneStorageKey))).toEqual({
+      pending: true,
+      key: keyFromLinkA,
+      tokenStorageKey: linkAStorageKey,
+    })
 
     // Step 2: Organizer rotates link A -> link B for the SAME package.id = 1
     mountA.unmount()
@@ -1226,7 +1240,11 @@ describe('SponsorClaimPage', () => {
     expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(true)
     expect(screen.getByRole('button', { name: 'Claim Tickets' }).disabled).toBe(true)
     expect(screen.queryByRole('button', { name: 'Check previous claim status' })).toBeNull()
-    expect(JSON.parse(window.sessionStorage.getItem(pkgOneStorageKey))).toEqual({ pending: true, key: keyFromLinkA })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgOneStorageKey))).toEqual({
+      pending: true,
+      key: keyFromLinkA,
+      tokenStorageKey: linkAStorageKey,
+    })
 
     // Programmatic submit on link B cannot fire POST /sponsor_claims
     fireEvent.submit(screen.getByRole('button', { name: 'Claim Tickets' }).closest('form'))
@@ -1248,7 +1266,11 @@ describe('SponsorClaimPage', () => {
     expect(apiClient.post.mock.calls[5][0]).toBe('/sponsor_claims')
     expect(apiClient.post.mock.calls[5][1].token).toBe(linkCToken)
     // Package 1 marker is still preserved untouched
-    expect(JSON.parse(window.sessionStorage.getItem(pkgOneStorageKey))).toEqual({ pending: true, key: keyFromLinkA })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgOneStorageKey))).toEqual({
+      pending: true,
+      key: keyFromLinkA,
+      tokenStorageKey: linkAStorageKey,
+    })
   })
 
   it('trims fragment token so trailing %20 and canonical links share the same recovery marker', async () => {
@@ -1383,7 +1405,11 @@ describe('SponsorClaimPage', () => {
     const storageKey = keysA.find(k => k.startsWith('sponsor_claim_pending_'))
     const pkgStorageKey = keysA.find(k => k.startsWith('sponsor_claim_pkg_'))
     expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: attemptAKey })
-    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({ pending: true, key: attemptAKey })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({
+      pending: true,
+      key: attemptAKey,
+      tokenStorageKey: storageKey,
+    })
 
     // Claimant navigates away and returns -> recovery sees not_issued for A, clears A, claimant submits Attempt B
     firstMount.unmount()
@@ -1397,7 +1423,11 @@ describe('SponsorClaimPage', () => {
     const attemptBKey = apiClient.post.mock.calls[3][1].idempotency_key
     expect(attemptBKey).not.toBe(attemptAKey)
     expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: attemptBKey })
-    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({ pending: true, key: attemptBKey })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({
+      pending: true,
+      key: attemptBKey,
+      tokenStorageKey: storageKey,
+    })
 
     // Now Attempt A's delayed attempt_not_issued refusal arrives -> MUST NOT clear Attempt B's markers or show A's error!
     rejectAttemptA({
@@ -1409,7 +1439,11 @@ describe('SponsorClaimPage', () => {
     await new Promise(resolve => setTimeout(resolve, 20))
 
     expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: attemptBKey })
-    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({ pending: true, key: attemptBKey })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({
+      pending: true,
+      key: attemptBKey,
+      tokenStorageKey: storageKey,
+    })
     expect(screen.queryByText('Not enough tickets for Attempt A')).toBeNull()
     expect(screen.getByText('Claiming...')).toBeTruthy()
 
@@ -1539,7 +1573,11 @@ describe('SponsorClaimPage', () => {
     const storageKey = conflictKeys.find(k => k.startsWith('sponsor_claim_pending_'))
     const pkgStorageKey = conflictKeys.find(k => k.startsWith('sponsor_claim_pkg_'))
     expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: originalKey })
-    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({ pending: true, key: originalKey })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({
+      pending: true,
+      key: originalKey,
+      tokenStorageKey: storageKey,
+    })
 
     // Same-key retry gets 409 claim_conflict -> markers MUST remain in sessionStorage and form stays locked
     await user.click(screen.getByText('Claim Tickets'))
@@ -1548,7 +1586,11 @@ describe('SponsorClaimPage', () => {
     expect(screen.getByRole('button', { name: 'Check previous claim status' })).toBeTruthy()
     expect(window.sessionStorage.length).toBe(2)
     expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: originalKey })
-    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({ pending: true, key: originalKey })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({
+      pending: true,
+      key: originalKey,
+      tokenStorageKey: storageKey,
+    })
 
     // Simulate reload (unmount & remount) -> MUST send originalKey to /sponsor_claims/lookup instead of opening an ordinary form
     firstMount.unmount()
@@ -1709,5 +1751,392 @@ describe('SponsorClaimPage', () => {
     resolveTokenBLookup({ data: pkgBLookup })
     await waitFor(() => expect(screen.getByText(/Sponsor B .* Package B/)).toBeTruthy())
     expect(screen.getByPlaceholderText('Full name').value).toBe('')
+  })
+
+  it('shows included-night waiver notice for a selected series pass when night B direct allocation is sold out, and hides it when only event C is selected', async () => {
+    window.location.hash = '#token=pass-included-night-waiver'
+    const seriesPassLookup = {
+      ...lookupResponse,
+      lines: [
+        { allocation_id: 101, ticket_type_id: 10, ticket_type_name: 'Series Pass', event_id: 1, quantity_available: 4, per_type_cap: null },
+        { allocation_id: 103, ticket_type_id: 30, ticket_type_name: 'Event C GA', event_id: 3, quantity_available: 4, per_type_cap: null },
+      ],
+      waiver_requirements: [
+        {
+          event_id: 2,
+          waiver_id: 200,
+          title: 'Night B General Waiver',
+          ticket_type_ids: [],
+          applicable_ticket_type_ids: [10, 20],
+        },
+      ],
+    }
+    apiClient.post.mockResolvedValueOnce({ data: seriesPassLookup })
+
+    mount()
+    const user = userEvent.setup()
+
+    // Both Series Pass and Event C default to qty 1 -> pass covers Night B so waiver notice is visible
+    await waitFor(() => expect(screen.getByText('Required waivers will be sent to each recipient by email.')).toBeTruthy())
+
+    // Selecting pass-only (zero out Event C) -> Night B waiver notice remains visible
+    const eventCQty = screen.getByLabelText('Event C GA quantity for Recipient 1')
+    await user.clear(eventCQty)
+    await user.type(eventCQty, '0')
+    expect(screen.getByText('Required waivers will be sent to each recipient by email.')).toBeTruthy()
+
+    // Deselect Series Pass and select only Event C -> Night B waiver notice disappears
+    const passQty = screen.getByLabelText('Series Pass quantity for Recipient 1')
+    await user.clear(passQty)
+    await user.type(passQty, '0')
+    await user.clear(eventCQty)
+    await user.type(eventCQty, '1')
+    expect(screen.queryByText('Required waivers will be sent to each recipient by email.')).toBeNull()
+
+    // Re-select Series Pass -> Night B waiver notice reappears
+    await user.clear(passQty)
+    await user.type(passQty, '1')
+    expect(screen.getByText('Required waivers will be sent to each recipient by email.')).toBeTruthy()
+  })
+
+  it('clears both package marker and originating link A token marker on rotated link B not_issued recovery without removing foreign keys', async () => {
+    const { createHash } = await import('node:crypto')
+    const linkAToken = 'rotated-clear-link-a'
+    const linkBToken = 'rotated-clear-link-b'
+    const linkAStorageKey = `sponsor_claim_pending_${createHash('sha256').update(`sponsor-claim-pending:${linkAToken}`).digest('hex')}`
+    const pkgStorageKey = `sponsor_claim_pkg_${createHash('sha256').update(`pkg:${lookupResponse.package.id}`).digest('hex')}`
+
+    apiClient.post
+      // 1. Link A lookup + lost submit
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce(new Error('Network Timeout'))
+      // 2. Link B lookup + recovery returning not_issued
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockResolvedValueOnce({
+        data: {
+          ...lookupResponse,
+          pending_attempt: { status: 'not_issued' },
+        },
+      })
+
+    window.location.hash = `#token=${linkAToken}`
+    const mountA = mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
+
+    const keyFromLinkA = apiClient.post.mock.calls[1][1].idempotency_key
+    expect(window.sessionStorage.length).toBe(2)
+    expect(JSON.parse(window.sessionStorage.getItem(linkAStorageKey))).toEqual({ pending: true, key: keyFromLinkA })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({
+      pending: true,
+      key: keyFromLinkA,
+      tokenStorageKey: linkAStorageKey,
+    })
+
+    // Rotate to link B for the same package and resolve not_issued -> BOTH markers must be removed
+    mountA.unmount()
+    window.location.hash = `#token=${linkBToken}`
+    const mountB = mount()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(false))
+    expect(window.sessionStorage.getItem(pkgStorageKey)).toBeNull()
+    expect(window.sessionStorage.getItem(linkAStorageKey)).toBeNull()
+    expect(window.sessionStorage.length).toBe(0)
+
+    // Foreign-key guard: if link A's token marker already holds a newer key, rotated not_issued for old key MUST NOT remove it
+    mountB.unmount()
+    const oldKey = 'claim-old-key-111'
+    const newerKey = 'claim-newer-key-222'
+    window.sessionStorage.setItem(linkAStorageKey, JSON.stringify({ pending: true, key: newerKey }))
+    window.sessionStorage.setItem(pkgStorageKey, JSON.stringify({
+      pending: true,
+      key: oldKey,
+      tokenStorageKey: linkAStorageKey,
+    }))
+
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockResolvedValueOnce({
+        data: {
+          ...lookupResponse,
+          pending_attempt: { status: 'not_issued' },
+        },
+      })
+
+    window.location.hash = `#token=${linkBToken}`
+    mount()
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(false))
+    expect(window.sessionStorage.getItem(pkgStorageKey)).toBeNull()
+    expect(JSON.parse(window.sessionStorage.getItem(linkAStorageKey))).toEqual({ pending: true, key: newerKey })
+  })
+
+  it('rolls back newly written token marker when package marker setItem throws before write', async () => {
+    window.location.hash = '#token=pkg-setitem-fail-token'
+    apiClient.post.mockResolvedValueOnce({ data: lookupResponse })
+
+    mount()
+    const user = userEvent.setup()
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+
+    const originalSetItem = Storage.prototype.setItem
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function mockSetItem(key, value) {
+      if (key.startsWith('sponsor_claim_pkg_')) {
+        throw new DOMException('QuotaExceededError', 'QuotaExceededError')
+      }
+      return originalSetItem.call(this, key, value)
+    })
+
+    try {
+      await user.click(screen.getByText('Claim Tickets'))
+      await waitFor(() => expect(
+        screen.getByText(/Browser session storage is required to safely claim tickets/)
+      ).toBeTruthy())
+      expect(window.sessionStorage.length).toBe(0)
+      expect(apiClient.post).toHaveBeenCalledTimes(1)
+      expect(apiClient.post.mock.calls[0][0]).toBe('/sponsor_claims/lookup')
+    } finally {
+      setItemSpy.mockRestore()
+    }
+  })
+
+  it('rolls back BOTH token and package markers when package read-back verification getItem throws', async () => {
+    window.location.hash = '#token=pkg-readback-fail-token'
+    apiClient.post.mockResolvedValueOnce({ data: lookupResponse })
+
+    mount()
+    const user = userEvent.setup()
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+
+    const originalSetItem = Storage.prototype.setItem
+    const originalGetItem = Storage.prototype.getItem
+    let pkgWritten = false
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function mockSetItem(key, value) {
+      originalSetItem.call(this, key, value)
+      if (key.startsWith('sponsor_claim_pkg_')) {
+        pkgWritten = true
+      }
+    })
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function mockGetItem(key) {
+      if (pkgWritten && key.startsWith('sponsor_claim_pkg_')) {
+        throw new DOMException('SecurityError', 'SecurityError')
+      }
+      return originalGetItem.call(this, key)
+    })
+
+    try {
+      await user.click(screen.getByText('Claim Tickets'))
+      await waitFor(() => expect(
+        screen.getByText(/Browser session storage is required to safely claim tickets/)
+      ).toBeTruthy())
+      expect(pkgWritten).toBe(true)
+      expect(window.sessionStorage.length).toBe(0)
+      expect(apiClient.post).toHaveBeenCalledTimes(1)
+      expect(apiClient.post.mock.calls[0][0]).toBe('/sponsor_claims/lookup')
+    } finally {
+      getItemSpy.mockRestore()
+      setItemSpy.mockRestore()
+    }
+  })
+
+  it('preserves pre-existing same-key markers on same-key retry when write or verification fails', async () => {
+    const { createHash } = await import('node:crypto')
+    const rawToken = 'same-key-retry-preserve-token'
+    const tokenStorageKey = `sponsor_claim_pending_${createHash('sha256').update(`sponsor-claim-pending:${rawToken}`).digest('hex')}`
+    const pkgStorageKey = `sponsor_claim_pkg_${createHash('sha256').update(`pkg:${lookupResponse.package.id}`).digest('hex')}`
+
+    window.location.hash = `#token=${rawToken}`
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce(new Error('Network Timeout'))
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
+
+    const attemptKey = apiClient.post.mock.calls[1][1].idempotency_key
+    expect(window.sessionStorage.length).toBe(2)
+
+    const originalSetItem = Storage.prototype.setItem
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function mockSetItem(key, value) {
+      if (key.startsWith('sponsor_claim_pkg_')) {
+        throw new DOMException('QuotaExceededError', 'QuotaExceededError')
+      }
+      return originalSetItem.call(this, key, value)
+    })
+
+    try {
+      await user.click(screen.getByRole('button', { name: 'Claim Tickets' }))
+      await waitFor(() => expect(
+        screen.getByText(/Browser session storage is required to safely claim tickets/)
+      ).toBeTruthy())
+      expect(JSON.parse(window.sessionStorage.getItem(tokenStorageKey))).toEqual({ pending: true, key: attemptKey })
+      expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({
+        pending: true,
+        key: attemptKey,
+        tokenStorageKey,
+      })
+      expect(apiClient.post).toHaveBeenCalledTimes(2)
+    } finally {
+      setItemSpy.mockRestore()
+    }
+  })
+
+  it('lets corrupt marker state take absolute precedence during an in-page retry and hides all recovery buttons while preserving corrupt bytes', async () => {
+    const { createHash } = await import('node:crypto')
+    const rawToken = 'corrupt-in-page-retry-token'
+    const pkgStorageKey = `sponsor_claim_pkg_${createHash('sha256').update(`pkg:${lookupResponse.package.id}`).digest('hex')}`
+
+    window.location.hash = `#token=${rawToken}`
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce(new Error('Network Timeout'))
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+
+    await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Check previous claim status' })).toBeTruthy()
+
+    // Package marker becomes corrupt before user retries submit
+    window.sessionStorage.setItem(pkgStorageKey, '{corrupt-json')
+    await user.click(screen.getByRole('button', { name: 'Claim Tickets' }))
+
+    await waitFor(() => expect(
+      screen.getByText(/cannot verify the status of a previous claim attempt in this tab/i)
+    ).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'Check previous claim status' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry refresh' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.queryByRole('note')).toBeNull()
+    expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Claim Tickets' }).disabled).toBe(true)
+    expect(window.sessionStorage.getItem(pkgStorageKey)).toBe('{corrupt-json')
+    expect(apiClient.post).toHaveBeenCalledTimes(2)
+  })
+
+  it('hides Retry refresh and preserves corrupt bytes when availability refresh detects a corrupt package marker', async () => {
+    const { createHash } = await import('node:crypto')
+    const rawToken = 'corrupt-during-refresh-token'
+    const pkgStorageKey = `sponsor_claim_pkg_${createHash('sha256').update(`pkg:${lookupResponse.package.id}`).digest('hex')}`
+
+    window.location.hash = `#token=${rawToken}`
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce({
+        response: {
+          status: 422,
+          data: {
+            error: 'There are not enough tickets available.',
+            code: 'availability_changed',
+            attempt_not_issued: true,
+          },
+        },
+      })
+      .mockImplementationOnce(async () => {
+        window.sessionStorage.setItem(pkgStorageKey, '{corrupt-refresh')
+        return { data: lookupResponse }
+      })
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+
+    await waitFor(() => expect(
+      screen.getByText(/cannot verify the status of a previous claim attempt in this tab/i)
+    ).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'Retry refresh' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Check previous claim status' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Claim Tickets' }).disabled).toBe(true)
+    expect(window.sessionStorage.getItem(pkgStorageKey)).toBe('{corrupt-refresh')
+  })
+
+  it('clears storageBlocked and re-enables form after storage recovers and user clicks Retry refresh', async () => {
+    window.location.hash = '#token=storage-recover-retry-refresh'
+    const refreshedLookup = {
+      ...lookupResponse,
+      package: { id: 1, name: 'Acme Pkg Refreshed', sponsor_name: 'Acme Corp' },
+      lines: [
+        { allocation_id: 10, ticket_type_id: 1, ticket_type_name: 'GA', event_id: 1, quantity_available: 2, per_type_cap: null },
+      ],
+    }
+
+    const originalGetItem = Storage.prototype.getItem
+    let blockPkgRead = false
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function mockGetItem(key) {
+      if (blockPkgRead && key.startsWith('sponsor_claim_pkg_')) {
+        throw new DOMException('SecurityError', 'SecurityError')
+      }
+      return originalGetItem.call(this, key)
+    })
+
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce({
+        response: {
+          status: 422,
+          data: {
+            error: 'There are not enough tickets available.',
+            code: 'availability_changed',
+            attempt_not_issued: true,
+          },
+        },
+      })
+      .mockImplementationOnce(async () => {
+        blockPkgRead = true
+        return { data: refreshedLookup }
+      })
+      .mockResolvedValueOnce({ data: refreshedLookup })
+
+    try {
+      mount()
+      const user = userEvent.setup()
+
+      await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+      await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+      await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+      await user.click(screen.getByText('Claim Tickets'))
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Retry refresh' })).toBeTruthy())
+      expect(screen.getByText(/Browser session storage is required to safely claim tickets/)).toBeTruthy()
+      expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(true)
+      expect(screen.getByRole('button', { name: 'Claim Tickets' }).disabled).toBe(true)
+
+      // Storage recovers -> clicking Retry refresh clears storageBlocked, renders refreshed package, and re-enables form
+      blockPkgRead = false
+      await user.click(screen.getByRole('button', { name: 'Retry refresh' }))
+
+      await waitFor(() => expect(screen.getByText(/Acme Corp .* Acme Pkg Refreshed/)).toBeTruthy())
+      expect(screen.queryByRole('button', { name: 'Retry refresh' })).toBeNull()
+      expect(screen.queryByText(/Browser session storage is required to safely claim tickets/)).toBeNull()
+      expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(false)
+      expect(screen.getByRole('button', { name: 'Claim Tickets' }).disabled).toBe(false)
+    } finally {
+      getItemSpy.mockRestore()
+    }
   })
 })
