@@ -259,7 +259,7 @@ export function effectiveLocalTicketState(manifestTicket, storedState, eventMeta
     ? Number(manifestTicket?.re_entry_count || 0)
     : 0
   const rawReEntryCount = useLocal
-    ? Math.max(localCount, manifestSameDayCount)
+    ? (winnerSuperseded ? Math.max(localCount, manifestSameDayCount) : localCount)
     : Number(manifestTicket?.re_entry_count || 0)
   const lastEntryAt = useLocal
     ? (localState.last_entry_at || (winnerSuperseded ? null : manifestTicket?.last_entry_at) || null)

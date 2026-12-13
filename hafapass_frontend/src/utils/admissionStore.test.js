@@ -1663,6 +1663,65 @@ describe('admissionStore', () => {
     })
   })
 
+  it('preserves a later accepted admission count of 0 after Undo instead of restoring an older manifest count', async () => {
+    const eventId = 91022
+    const device = {
+      id: 59, name: 'Gate 2', identifier: 'undo-reset-count', effective: true,
+      authorization_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    }
+    const eventMeta = { timezone: 'Pacific/Guam', re_entry_mode: 'cooldown', re_entry_cooldown_minutes: 15, re_entry_max_count: 1 }
+    const staleManifestTicket = {
+      ticket_id: 67, state: 'admitted', occupancy_state: 'inside', occupancy_day: '2026-12-14',
+      last_entry_at: '2026-12-14T08:20:00.000000Z', last_entry_gate: 'Gate 1', re_entry_count: 1,
+      attendee_name: 'Rosa Benavente', ticket_type: 'General', credential_hash: '3'.repeat(64),
+    }
+
+    await clearEventAdmissionData(eventId)
+    await saveDevice(eventId, device)
+    const staleManifest = await saveVerifiedManifest(await signedManifest(eventId, [staleManifestTicket], {
+      version: 1,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:21:00.000000Z',
+      event: { id: eventId, title: 'Undo Reset Event', ...eventMeta },
+    }))
+
+    // After Undo on another device reset re_entry_count to 0, a fresh 6:30 PM online admission is queued & confirmed with count 0.
+    const freshAction = await queueAdmission({
+      eventId, deviceId: device.id, manifestVersion: 1, ticket: { ...staleManifestTicket, state: 'valid', occupancy_state: 'outside', re_entry_count: 0 },
+      credentialHash: staleManifestTicket.credential_hash, source: 'online', reEntryMode: 'cooldown', eventMeta,
+      scannedAt: Date.parse('2026-12-14T08:30:00.000Z'),
+    })
+    await applySyncResults(eventId, { ...device, last_sequence: freshAction.sequence, last_synced_at: '2026-12-14T08:30:01.000000Z' }, [{
+      action_uuid: freshAction.action_uuid,
+      ticket_id: 67,
+      kind: 'admit',
+      source: 'online',
+      result: 'accepted',
+      reason_code: 'admitted',
+      occurred_at: '2026-12-14T08:30:00.000Z',
+      received_at: '2026-12-14T08:30:01.000Z',
+      ticket: { occupancy_state: 'inside', occupancy_day: '2026-12-14', re_entry_count: 0 },
+    }])
+
+    const acceptedState = await localScanState(eventId, 67)
+    expect(acceptedState).toMatchObject({ status: 'accepted', re_entry_count: 0, occupancy_state: 'inside' })
+
+    const manifestMeta = {
+      digest: staleManifest.digest,
+      version: staleManifest.payload.version,
+      generated_at: staleManifest.payload.generated_at,
+    }
+    // At 6:46 PM (16 min after fresh 6:30 PM admission), offline re-entry #1 is ALLOWED despite stale 6:21 PM manifest count 1.
+    expect(evaluateLocalReEntry({
+      manifestTicket: staleManifestTicket, localState: acceptedState, eventMeta, manifestMeta,
+      nowMs: Date.parse('2026-12-14T08:46:00.000Z'),
+    })).toMatchObject({
+      allowed: true,
+      isReEntry: true,
+      reEntryNumber: 1,
+    })
+  })
+
   it('captures owned organization and legacy grants only, retaining per-grant snapshot fences and journals', async () => {
     await clearAllAdmissionData()
     window.localStorage.setItem('hafapass_scanner_user_id', 'enumeration-owner')

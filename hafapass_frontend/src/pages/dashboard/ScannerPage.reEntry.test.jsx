@@ -728,6 +728,62 @@ describe('ScannerPage re-entry UX', () => {
     expect(within(waitOverlay).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Scanned 5 min ago — wait 10 min')
     expect(within(waitOverlay).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:40 PM')
   })
+
+  it('allows eligible offline re-entry after Undo and a fresh online admission confirmed re_entry_count 0 despite a stale manifest count', async () => {
+    const realNow = Date.now.bind(Date)
+    const baseReal = realNow()
+    const virtualBaseMs = Date.parse('2026-12-14T08:46:00.000Z')
+    vi.spyOn(Date, 'now').mockImplementation(() => virtualBaseMs + (realNow() - baseReal))
+
+    const device = {
+      id: 59, name: 'Gate 2', identifier: 'undo-reset-scanner-dev', effective: true,
+      authorization_expires_at: '2026-12-15T08:46:00.000Z',
+    }
+    const eventMeta = {
+      id: eventId, title: 'Copa Undo Reset', timezone: 'Pacific/Guam',
+      re_entry_mode: 'cooldown', re_entry_cooldown_minutes: 15, re_entry_max_count: 1,
+    }
+    const staleManifestTicket = {
+      ticket_id: 313, state: 'admitted', occupancy_state: 'inside', occupancy_day: '2026-12-14',
+      last_entry_at: '2026-12-14T08:20:00.000000Z', last_entry_gate: 'Gate 1', re_entry_count: 1,
+      attendee_name: 'Rosa Benavente', ticket_type: 'Spectator', credential_hash: await sha256Hex('qr-313'),
+    }
+
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, [staleManifestTicket], {
+      version: 1,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:21:00.000000Z',
+      expires_at: '2026-12-15T08:46:00.000Z',
+      event: eventMeta,
+    }))
+
+    // 1. After Undo on another device reset count to 0, a fresh 6:30 PM online admission is confirmed with re_entry_count: 0.
+    const freshAction = await queueAdmission({
+      eventId, deviceId: device.id, manifestVersion: 1, ticket: { ...staleManifestTicket, state: 'valid', occupancy_state: 'outside', re_entry_count: 0 },
+      credentialHash: staleManifestTicket.credential_hash, source: 'online', reEntryMode: 'cooldown', eventMeta,
+      scannedAt: Date.parse('2026-12-14T08:30:00.000Z'),
+    })
+    await applySyncResults(eventId, { ...device, last_sequence: freshAction.sequence, last_synced_at: '2026-12-14T08:30:01.000000Z' }, [
+      {
+        action_uuid: freshAction.action_uuid, ticket_id: staleManifestTicket.ticket_id, kind: 'admit', source: 'online',
+        result: 'accepted', reason_code: 'admitted',
+        occurred_at: '2026-12-14T08:30:00.000Z', received_at: '2026-12-14T08:30:01.000Z',
+        ticket: { occupancy_state: 'inside', occupancy_day: '2026-12-14', re_entry_count: 0 },
+      },
+    ])
+
+    // 2. At 6:46 PM (cooldown elapsed), offline re-entry #1 MUST be allowed and queued.
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    const user = userEvent.setup()
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    await enterCode(user, 'qr-313', 'Check in ticket')
+    const successOverlay = await screen.findByTestId('scan-result-overlay')
+    expect(successOverlay).toHaveAttribute('data-result', 'success')
+    expect(screen.getByText('Re-entered offline')).toBeInTheDocument()
+  })
 })
 
 describe('ReEntrySettings & AttendanceReport re-entry views', () => {
