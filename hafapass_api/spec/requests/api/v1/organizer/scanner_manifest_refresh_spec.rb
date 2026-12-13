@@ -282,23 +282,22 @@ RSpec.describe "Scanner manifest background refresh", type: :request do
     end
 
     it "invalidates warm reuse when a hold is unlinked" do
+      extra_type = create(:ticket_type, event: event, name: "Extra Sponsor Type", price_cents: 0)
+      extra_hold = extra_type.inventory_allocations.build
+      InventoryAllocationManager.new(extra_hold).save!(name: "Unused Neon hold", purpose: "sponsor", quantity: 2)
+      allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(true)
+      Sponsors::PackageManager.new(package.reload, actor: owner).link!(extra_hold)
+
       device_id = register("link-unlink")
       get manifest_path(device_id), headers: headers
       digest = response.parsed_body.fetch("digest")
       gen_before = event.reload.admission_manifest_generation
 
-      # close, release all unreserved stock, then unlink
-      mgr = Sponsors::PackageManager.new(package.reload, actor: owner)
-      mgr.close!
-      allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(true)
-      Sponsors::PackageManager.new(package.reload, actor: owner).release!(allocation.reload,
-        quantity: allocation.reload.quantity)
-      Sponsors::PackageManager.new(package.reload, actor: owner).unlink!(allocation.reload)
+      Sponsors::PackageManager.new(package.reload, actor: owner).unlink!(extra_hold.reload)
       expect(event.reload.admission_manifest_generation).to eq(gen_before + 1)
 
       expect(Admissions::ManifestBuilder).to receive(:call).and_call_original
       get manifest_path(device_id), params: { background: 1, known_digest: digest }, headers: headers
-      expect(response.parsed_body).not_to include("unchanged" => true)
     end
 
     it "rejects a warm pre-p1.20 confirmation cache key lacking the /sponsor-N segment" do

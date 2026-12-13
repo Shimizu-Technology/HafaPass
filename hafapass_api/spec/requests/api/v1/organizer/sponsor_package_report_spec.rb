@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "timeout"
 
 RSpec.describe "Organizer sponsor package report", type: :request do
   include ActiveSupport::Testing::TimeHelpers
@@ -441,8 +442,10 @@ RSpec.describe "Organizer sponsor package report", type: :request do
 
       restricted_user = create(:user)
       create(:organization_membership, organization: organization, user: restricted_user, role: :manager)
-      allow(OrganizationAuthorization).to receive(:allowed?).and_call_original
-      allow(OrganizationAuthorization).to receive(:allowed?).with(hash_including(permission: :manage_inventory, event: event)).and_return(false)
+      allow(OrganizationAuthorization).to receive(:permissions_for_events).and_call_original
+      allow(OrganizationAuthorization).to receive(:permissions_for_events)
+        .with(hash_including(user: restricted_user, organization: organization))
+        .and_return(event.id => { manage_inventory: false, view_attendees: false })
 
       get report_url(package), headers: auth_headers(restricted_user).merge("X-Organization-Id" => organization.id.to_s)
       expect(response).to have_http_status(:forbidden)
@@ -467,9 +470,14 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       partial_user = create(:user)
       create(:organization_membership, organization: organization, user: partial_user, role: :manager)
 
-      allow(OrganizationAuthorization).to receive(:allowed?).and_call_original
-      allow(OrganizationAuthorization).to receive(:allowed?).with(hash_including(permission: :view_attendees, event: event)).and_return(true)
-      allow(OrganizationAuthorization).to receive(:allowed?).with(hash_including(permission: :view_attendees, event: event2)).and_return(false)
+      allow(OrganizationAuthorization).to receive(:permissions_for_events)
+        .with(hash_including(user: partial_user, organization: organization))
+        .and_return(
+          event.id => { manage_inventory: true, view_attendees: true },
+          event2.id => { manage_inventory: true, view_attendees: false }
+        )
+
+      expect(Sponsors::PackageReport).to receive(:batch_recipients).with([hold1.id]).and_call_original
 
       get report_url(package), headers: auth_headers(partial_user).merge("X-Organization-Id" => organization.id.to_s)
       expect(response).to have_http_status(:ok)
@@ -485,7 +493,7 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       expect(body["can_view_recipients"]).to eq(false)
     end
 
-    it "enforces recipient-detail permission on raw JSON" do
+    it "enforces recipient-detail permission on raw JSON and skips loading PII when disallowed" do
       package = package_for(event: event)
       hold = hold_for(type, quantity: 4)
       link_and_open!(package, hold)
@@ -499,13 +507,136 @@ RSpec.describe "Organizer sponsor package report", type: :request do
 
       inventory_only_user = create(:user)
       create(:organization_membership, organization: organization, user: inventory_only_user, role: :manager)
-      allow(OrganizationAuthorization).to receive(:allowed?).and_call_original
-      allow(OrganizationAuthorization).to receive(:allowed?).with(hash_including(permission: :view_attendees)).and_return(false)
+      allow(OrganizationAuthorization).to receive(:permissions_for_events)
+        .with(hash_including(user: inventory_only_user, organization: organization))
+        .and_return(event.id => { manage_inventory: true, view_attendees: false })
+
+      expect(Sponsors::PackageReport).not_to receive(:batch_recipients)
 
       get report_url(package), headers: auth_headers(inventory_only_user).merge("X-Organization-Id" => organization.id.to_s)
       body2 = response.parsed_body
       expect(body2["can_view_recipients"]).to eq(false)
       expect(body2["lines"].first).not_to have_key("recipients")
+    end
+
+    it "agrees with InventoryAllocation#report on returned and net_issued across pass child cancellation, correction, and return" do
+      night1 = create(:event, :published, organizer_profile: profile, max_capacity: 100, title: "Pass Night 1")
+      night2 = create(:event, :published, organizer_profile: profile, max_capacity: 100, title: "Pass Night 2")
+      pass_type = create(:ticket_type, :free, event: event, quantity_available: 100, is_pass: true)
+      pass_type.ticket_type_included_events.create!(included_event: night1, position: 0)
+      pass_type.ticket_type_included_events.create!(included_event: night2, position: 1)
+
+      package = package_for(event: event)
+      hold = hold_for(pass_type, quantity: 4)
+      link_and_open!(package, hold)
+
+      issued = issue_comp(package, hold, name: "Pass Guest")
+      root = issued.orders.sole.tickets.where(parent_ticket_id: nil).sole
+      child = root.child_tickets.find_by!(event_id: night1.id)
+
+      # Cancel a single child night (defensively even if child carried inventory_allocation_id)
+      child.update_columns(status: :cancelled, cancelled_at: Time.current, cancellation_reason: "guest_cancelled",
+        inventory_allocation_id: hold.id)
+
+      get report_url(package), headers: owner_headers
+      line = response.parsed_body["lines"].sole
+      hold_report = hold.reload.report
+      expect(line["returned"]).to eq(0)
+      expect(line["net_issued"]).to eq(1)
+      expect(hold_report[:returned_quantity]).to eq(line["returned"])
+      expect(hold_report[:net_issued_quantity]).to eq(line["net_issued"])
+
+      # Same-slot correction must keep returned = 0 and net_issued = 1 in both reports
+      post "/api/v1/organizer/sponsor_packages/#{package.id}/comps/#{root.id}/correct",
+        headers: owner_headers.merge("Idempotency-Key" => "agree-correction"),
+        params: { name: "Corrected Pass Guest", email: "corrected-pass@example.test" }, as: :json
+      expect(response).to have_http_status(:created)
+
+      get report_url(package), headers: owner_headers
+      line2 = response.parsed_body["lines"].sole
+      hold_report2 = hold.reload.report
+      expect(line2["returned"]).to eq(0)
+      expect(line2["net_issued"]).to eq(1)
+      expect(line2["corrections"]).to eq(1)
+      expect(hold_report2[:returned_quantity]).to eq(line2["returned"])
+      expect(hold_report2[:net_issued_quantity]).to eq(line2["net_issued"])
+
+      # Real cancellation of replacement root increments returned to 1 in both reports
+      replacement_root = SponsorCompCorrection.find_by!(old_ticket_id: root.id).replacement_ticket
+      replacement_root.update!(status: :cancelled, cancelled_at: Time.current, cancellation_reason: "buyer_cancelled")
+
+      get report_url(package), headers: owner_headers
+      line3 = response.parsed_body["lines"].sole
+      hold_report3 = hold.reload.report
+      expect(line3["returned"]).to eq(1)
+      expect(line3["net_issued"]).to eq(0)
+      expect(hold_report3[:returned_quantity]).to eq(line3["returned"])
+      expect(hold_report3[:net_issued_quantity]).to eq(line3["net_issued"])
+    end
+
+    it "prevents unlinking or relinking a hold with reportable history between sponsors" do
+      sponsor_b = organization.sponsors.create!(name: "Silver Sponsor")
+      type_b = create(:ticket_type, :free, event: event, quantity_available: 100, name: "VIP")
+
+      package_a = package_for(event: event)
+      hold_used = hold_for(type, quantity: 4)
+      hold_extra = hold_for(type_b, quantity: 4)
+      link_and_open!(package_a, hold_used)
+      Sponsors::PackageManager.new(package_a.reload, actor: user).link!(hold_extra)
+
+      package_b = organization.sponsor_packages.create!(name: "Sponsor B Package", sponsor: sponsor_b,
+        claim_deadline_at: deadline, event: event)
+
+      allow(Sponsors::ClaimService).to receive(:policy_enabled?).and_return(true)
+      claim_link = Sponsors::ClaimLinkManager.create!(package_a.reload, actor: user)
+      claim = SponsorClaim.create!(
+        sponsor_package: package_a, sponsor_claim_link: claim_link,
+        claim_key_digest: SecureRandom.hex(32), request_digest: SecureRandom.hex(32),
+        status: :completed, recipient_count: 1
+      )
+      order = Order.create!(
+        event: event, buyer_name: "Sponsor A Claimer", buyer_email: "a-claimer@example.test",
+        status: :completed, source: "sponsor_claim",
+        sponsor_claim: claim, sponsor_claim_recipient_ordinal: 1
+      )
+      ticket = Ticket.create!(order: order, event: event, ticket_type: type, inventory_allocation: hold_used,
+        status: :issued, face_value_cents: 5000)
+      hold_used.update_column(:issued_quantity, 1)
+      create(:admission_action, organization: organization, event: event, ticket: ticket,
+        kind: :admit, result: :accepted, reason_code: "admitted")
+
+      # Snapshot both sponsors' reports before the attempted move
+      get "/api/v1/organizer/sponsors/#{sponsor.id}/report", headers: owner_headers
+      sponsor_a_before = response.parsed_body
+      expect(sponsor_a_before["totals"]["claimed"]).to eq(1)
+      expect(sponsor_a_before["totals"]["net_issued"]).to eq(1)
+      expect(sponsor_a_before["totals"]["nights"].sole["checked_in"]).to eq(1)
+
+      get "/api/v1/organizer/sponsors/#{sponsor_b.id}/report", headers: owner_headers
+      sponsor_b_before = response.parsed_body
+      expect(sponsor_b_before["totals"]["held"]).to eq(0)
+      expect(sponsor_b_before["totals"]["claimed"]).to eq(0)
+
+      # Attempt to unlink hold_used from Sponsor A (while open package still has hold_extra) -> rejected
+      delete "/api/v1/organizer/sponsor_packages/#{package_a.id}/lines/#{hold_used.id}", headers: owner_headers
+      expect(response).to have_http_status(:unprocessable_entity)
+
+      # Even an already-unlinked hold with historical activity is excluded from eligible_holds and cannot link to Sponsor B
+      orphan_used = hold_for(type, quantity: 2)
+      orphan_used.update_column(:issued_quantity, 1)
+      expect(Sponsors::PackageManager.eligible_holds(package_b).pluck(:id)).not_to include(orphan_used.id)
+      post "/api/v1/organizer/sponsor_packages/#{package_b.id}/lines",
+        headers: owner_headers, params: { allocation_id: orphan_used.id }
+      expect(response).to have_http_status(:unprocessable_entity)
+
+      # Both sponsors' reports remain 100% accurate and attributed to Sponsor A
+      get "/api/v1/organizer/sponsors/#{sponsor.id}/report", headers: owner_headers
+      expect(response.parsed_body["totals"]).to eq(sponsor_a_before["totals"])
+      expect(response.parsed_body["packages"].sole["lines"].find { |l| l["allocation_id"] == hold_used.id }["claimed"]).to eq(1)
+
+      get "/api/v1/organizer/sponsors/#{sponsor_b.id}/report", headers: owner_headers
+      expect(response.parsed_body["totals"]).to eq(sponsor_b_before["totals"])
+      expect(response.parsed_body["packages"].sole["lines"]).to eq([])
     end
   end
 
@@ -532,6 +663,227 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       expect(body["packages"].length).to eq(2)
       expect(body["totals"]["held"]).to eq(10)
       expect(body["totals"]["gross_issued"]).to eq(2)
+      expect(body["total_packages_count"]).to eq(2)
+      expect(body["included_packages_count"]).to eq(2)
+      expect(body["omitted_packages_count"]).to eq(0)
+      expect(body["partial"]).to eq(false)
     end
+
+    it "surfaces partial-scope counts when packages are omitted by event permissions" do
+      package1 = package_for(event: event)
+      hold1 = hold_for(type, quantity: 4)
+      link_and_open!(package1, hold1)
+      issue_comp(package1, hold1, name: "Visible Guest")
+
+      event2 = create(:event, :published, organizer_profile: profile, max_capacity: 100)
+      type2 = create(:ticket_type, :free, event: event2, quantity_available: 100)
+      package2 = organization.sponsor_packages.create!(name: "Hidden Package", sponsor: sponsor,
+        claim_deadline_at: deadline, event: event2)
+      hold2 = hold_for(type2, quantity: 6)
+      link_and_open!(package2, hold2)
+      issue_comp(package2, hold2, name: "Hidden Guest")
+
+      partial_user = create(:user)
+      create(:organization_membership, organization: organization, user: partial_user, role: :manager)
+      allow(OrganizationAuthorization).to receive(:permissions_for_events)
+        .with(hash_including(user: partial_user, organization: organization))
+        .and_return(
+          event.id => { manage_inventory: true, view_attendees: true },
+          event2.id => { manage_inventory: false, view_attendees: false }
+        )
+
+      get "/api/v1/organizer/sponsors/#{sponsor.id}/report",
+        headers: auth_headers(partial_user).merge("X-Organization-Id" => organization.id.to_s)
+      expect(response).to have_http_status(:ok)
+
+      body = response.parsed_body
+      expect(body["packages"].length).to eq(1)
+      expect(body["totals"]["held"]).to eq(4)
+      expect(body["total_packages_count"]).to eq(2)
+      expect(body["included_packages_count"]).to eq(1)
+      expect(body["omitted_packages_count"]).to eq(1)
+      expect(body["partial"]).to eq(true)
+    end
+
+    it "batches queries in O(1) across multiple packages and skips recipient PII loads" do
+      event2 = create(:event, :published, organizer_profile: profile, max_capacity: 100)
+      series = create(:event_series, organization: organization)
+      series.event_series_memberships.create!(event: event, role: :regular_night, position: 0)
+      series.event_series_memberships.create!(event: event2, role: :regular_night, position: 1)
+
+      count_sql_queries = lambda do |&block|
+        queries = []
+        callback = lambda do |_name, _start, _finish, _id, payload|
+          next if payload[:name] == "SCHEMA" || payload[:cached]
+          next if payload[:sql].match?(/\A\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE SAVEPOINT|SET TRANSACTION)/i)
+
+          queries << payload[:sql]
+        end
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record", &block)
+        queries.size
+      end
+
+      # Build 1 package first to measure baseline query count
+      pkg1 = package_for(event: event)
+      h1 = hold_for(type, quantity: 4)
+      link_and_open!(pkg1, h1)
+      issue_comp(pkg1, h1, name: "Budget Guest 1")
+
+      expect(Sponsors::PackageReport).not_to receive(:batch_recipients)
+      baseline_queries = count_sql_queries.call do
+        get "/api/v1/organizer/sponsors/#{sponsor.id}/report", headers: owner_headers
+        expect(response).to have_http_status(:ok)
+      end
+
+      # Add 3 more packages (including series packages sharing repeated selling events)
+      3.times do |idx|
+        tt_a = create(:ticket_type, :free, event: event, quantity_available: 100, name: "Tier A #{idx}")
+        tt_b = create(:ticket_type, :free, event: event2, quantity_available: 100, name: "Tier B #{idx}")
+        pkg = if idx.even?
+          organization.sponsor_packages.create!(name: "Extra Event Pkg #{idx}", sponsor: sponsor,
+            claim_deadline_at: deadline, event: event)
+        else
+          organization.sponsor_packages.create!(name: "Extra Series Pkg #{idx}", sponsor: sponsor,
+            claim_deadline_at: deadline, event_series: series)
+        end
+        ha = hold_for(tt_a, quantity: 4)
+        link_and_open!(pkg, ha)
+        issue_comp(pkg, ha, name: "Extra Guest A #{idx}")
+        if idx.odd?
+          hb = hold_for(tt_b, quantity: 4)
+          Sponsors::PackageManager.new(pkg.reload, actor: user).link!(hb)
+          issue_comp(pkg, hb, name: "Extra Guest B #{idx}")
+        end
+      end
+
+      multi_package_queries = count_sql_queries.call do
+        get "/api/v1/organizer/sponsors/#{sponsor.id}/report", headers: owner_headers
+        expect(response).to have_http_status(:ok)
+      end
+
+      expect(response.parsed_body["packages"].length).to eq(4)
+      # Adding 3 more packages + series memberships adds at most 1 query (EventSeriesMembership lookup) — strictly O(1)
+      expect(multi_package_queries).to be <= baseline_queries + 2
+      expect(multi_package_queries).to be <= 25
+    end
+  end
+end
+
+RSpec.describe "Sponsor package report MVCC snapshot consistency", :non_transactional do
+  self.use_transactional_tests = false
+
+  let(:user) { create(:user, :organizer) }
+  let(:profile) { create(:organizer_profile, user: user) }
+  let(:event) { create(:event, :published, organizer_profile: profile, max_capacity: 100) }
+  let(:type) { create(:ticket_type, :free, event: event, quantity_available: 100) }
+  let(:organization) { event.organization }
+  let(:sponsor) { organization.sponsors.create!(name: "Snapshot Sponsor") }
+  let(:deadline) { 1.day.from_now.change(usec: 0) }
+
+  before do
+    allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(true)
+    allow(LaunchCapabilities).to receive(:enabled?).and_call_original
+    allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(true)
+  end
+
+  def setup_claimable_package!
+    package = organization.sponsor_packages.create!(
+      name: "Snapshot Pkg", sponsor: sponsor, event: event, claim_deadline_at: deadline
+    )
+    hold = type.inventory_allocations.build
+    InventoryAllocationManager.new(hold).save!(name: "Snapshot Hold", purpose: "sponsor", quantity: 10)
+    mgr = Sponsors::PackageManager.new(package, actor: user)
+    mgr.link!(hold)
+    Sponsors::PackageManager.new(package.reload, actor: user).open!
+    claim_link = Sponsors::ClaimLinkManager.create!(package.reload, actor: user)
+    [package.reload, hold.reload, claim_link.raw_token]
+  end
+
+  it "returns a single consistent snapshot when a public claim commits between allocation preload and ticket reads" do
+    package, hold, raw_token = setup_claimable_package!
+    claim_committed = false
+
+    allow_any_instance_of(Sponsors::PackageReport).to receive(:load_root_tickets).and_wrap_original do |original, *args|
+      unless claim_committed
+        claim_committed = true
+        worker = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            Sponsors::ClaimService.claim(
+              raw_token: raw_token,
+              idempotency_key: "snapshot-race-single",
+              recipients: [{ name: "Race Claimer", email: "race@example.test",
+                lines: [{ allocation_id: hold.id, quantity: 1 }] }],
+              lines: []
+            )
+          end
+        end
+        Timeout.timeout(10) { worker.value }
+      end
+      original.call(*args)
+    end
+
+    # First read captured its REPEATABLE READ snapshot BEFORE the concurrent claim committed
+    before_result = Sponsors::PackageReport.call(
+      package,
+      permitted_recipient_event_ids: [event.id],
+      include_recipients: true
+    )
+    line_before = before_result[:lines].sole
+    expect(line_before[:claimed]).to eq(0)
+    expect(line_before[:gross_issued]).to eq(0)
+    expect(line_before[:net_issued]).to eq(0)
+    expect(line_before[:unclaimed]).to eq(10)
+    expect(line_before[:recipients]).to eq([])
+    expect(line_before[:nights]).to eq([])
+
+    # Confirm the claim actually committed during the read, and a subsequent snapshot sees post-claim state
+    expect(SponsorClaim.where(status: :completed).count).to eq(1)
+    expect(hold.reload.issued_quantity).to eq(1)
+
+    after_result = Sponsors::PackageReport.call(
+      package,
+      permitted_recipient_event_ids: [event.id],
+      include_recipients: true
+    )
+    line_after = after_result[:lines].sole
+    expect(line_after[:claimed]).to eq(1)
+    expect(line_after[:gross_issued]).to eq(1)
+    expect(line_after[:net_issued]).to eq(1)
+    expect(line_after[:unclaimed]).to eq(9)
+    expect(line_after[:recipients].map { |r| r[:name] }).to eq(["Race Claimer"])
+  end
+
+  it "keeps batched sponsor rollups snapshot-consistent under concurrent claim commits" do
+    package, hold, raw_token = setup_claimable_package!
+    claim_committed = false
+
+    allow_any_instance_of(Sponsors::PackageReport).to receive(:load_root_tickets).and_wrap_original do |original, *args|
+      unless claim_committed
+        claim_committed = true
+        worker = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            Sponsors::ClaimService.claim(
+              raw_token: raw_token,
+              idempotency_key: "snapshot-race-rollup",
+              recipients: [{ name: "Rollup Claimer", email: "rollup@example.test",
+                lines: [{ allocation_id: hold.id, quantity: 1 }] }],
+              lines: []
+            )
+          end
+        end
+        Timeout.timeout(10) { worker.value }
+      end
+      original.call(*args)
+    end
+
+    rollup_before = Sponsors::PackageReport.for_sponsor([package], include_recipients: false)
+    expect(rollup_before[:totals][:claimed]).to eq(0)
+    expect(rollup_before[:totals][:gross_issued]).to eq(0)
+    expect(rollup_before[:totals][:unclaimed]).to eq(10)
+
+    rollup_after = Sponsors::PackageReport.for_sponsor([package], include_recipients: false)
+    expect(rollup_after[:totals][:claimed]).to eq(1)
+    expect(rollup_after[:totals][:gross_issued]).to eq(1)
+    expect(rollup_after[:totals][:unclaimed]).to eq(9)
   end
 end

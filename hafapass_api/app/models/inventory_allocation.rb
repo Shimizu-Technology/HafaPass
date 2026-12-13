@@ -103,7 +103,7 @@ class InventoryAllocation < ApplicationRecord
     returned = if issued_quantity.zero?
       0
     else
-      tickets.cancelled
+      tickets.where(parent_ticket_id: nil).cancelled
         .where.not(id: SponsorCompCorrection.where(inventory_allocation_id: id).select(:old_ticket_id))
         .count
     end

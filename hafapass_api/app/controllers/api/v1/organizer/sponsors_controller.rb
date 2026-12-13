@@ -47,38 +47,23 @@ module Api
 
         def report
           sponsor = current_organization.sponsors.find(params[:id])
-          packages = current_organization.sponsor_packages.where(sponsor: sponsor)
-            .includes(lines: [:event, :ticket_type]).order(:name, :id)
+          packages = current_organization.sponsor_packages.where(sponsor: sponsor).order(:name, :id).to_a
 
-          all_lines = []
-          package_reports = packages.filter_map do |pkg|
-            selling = pkg.selling_events.to_a
-            next unless selling.all? { |e| allowed?(:manage_inventory, e) }
+          authorized_packages = filter_authorized_packages(packages)
+          total_packages_count = packages.size
+          included_packages_count = authorized_packages.size
+          omitted_packages_count = total_packages_count - included_packages_count
 
-            report_lines = Sponsors::PackageReport.new(pkg).call
-            alloc_ids = report_lines.map { |l| l[:allocation_id] }
-            recipients_by_alloc = Sponsors::PackageReport.batch_recipients(alloc_ids)
-            events_by_id = selling.index_by(&:id)
-
-            report_lines = report_lines.map do |line|
-              evt = events_by_id[line[:event_id]]
-              can_view = evt ? allowed?(:view_attendees, evt) : false
-              enriched = line.merge(can_view_recipients: can_view)
-              enriched[:recipients] = recipients_by_alloc.fetch(line[:allocation_id], []) if can_view
-              enriched
-            end
-            all_lines.concat(report_lines)
-
-            { package: pkg.as_json(only: %i[id name state claim_deadline_at event_id event_series_id]),
-              lines: report_lines }
-          end
-
-          totals = Sponsors::PackageReport.build_totals(all_lines)
+          result = Sponsors::PackageReport.for_sponsor(authorized_packages, include_recipients: false)
           response.headers["Cache-Control"] = "private, no-store"
           render json: {
             sponsor: sponsor.as_json(only: %i[id name]),
-            packages: package_reports,
-            totals: totals
+            packages: result[:packages],
+            totals: result[:totals],
+            total_packages_count: total_packages_count,
+            included_packages_count: included_packages_count,
+            omitted_packages_count: omitted_packages_count,
+            partial: omitted_packages_count.positive?
           }
         end
 
@@ -105,8 +90,31 @@ module Api
           sponsor.as_json(only: %i[id name contact_name contact_email contact_phone tier agreement_reference archived_at])
         end
 
-        def allowed?(permission, event)
-          OrganizationAuthorization.allowed?(user: current_user, organization: current_organization, permission: permission, event: event)
+        def filter_authorized_packages(packages)
+          return [] if packages.empty?
+
+          direct_event_ids = packages.filter_map(&:event_id).uniq
+          series_ids = packages.filter_map(&:event_series_id).uniq
+          series_event_ids_by_series = if series_ids.empty?
+            {}
+          else
+            EventSeriesMembership.where(event_series_id: series_ids)
+              .pluck(:event_series_id, :event_id)
+              .group_by(&:first)
+              .transform_values { |rows| rows.map(&:last) }
+          end
+
+          all_event_ids = (direct_event_ids + series_event_ids_by_series.values.flatten).uniq
+          events_by_id = all_event_ids.empty? ? {} : current_organization.events.where(id: all_event_ids).index_by(&:id)
+          perms_by_event_id = events_by_id.empty? ? {} : OrganizationAuthorization.permissions_for_events(
+            user: current_user, organization: current_organization, events: events_by_id.values
+          )
+
+          packages.select do |pkg|
+            selling_ids = pkg.event_id ? [pkg.event_id] : series_event_ids_by_series.fetch(pkg.event_series_id, [])
+            selling = selling_ids.filter_map { |eid| events_by_id[eid] }
+            selling.all? { |evt| perms_by_event_id.dig(evt.id, :manage_inventory) }
+          end
         end
       end
     end

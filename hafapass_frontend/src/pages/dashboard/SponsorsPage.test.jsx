@@ -875,5 +875,228 @@ describe('Sponsors workspace', () => {
       await waitFor(() => expect(screen.queryByRole('heading', { name: 'Reconciliation report' })).not.toBeInTheDocument())
       expect(screen.queryByText('$200.00')).not.toBeInTheDocument()
     })
+
+    it('renders full sponsor-wide reconciliation totals, package/type breakdowns, and nightly admissions', async () => {
+      const user = userEvent.setup()
+      const sponsorReportData = {
+        sponsor: { id: 3, name: 'Demo Sponsor' },
+        total_packages_count: 2,
+        included_packages_count: 2,
+        omitted_packages_count: 0,
+        partial: false,
+        packages: [
+          {
+            package: { id: 5, name: 'VIP Opening Package', state: 'open' },
+            lines: [
+              {
+                allocation_id: 7, event_id: 12, event_name: 'Night 1', ticket_type_name: 'VIP Pass',
+                held: 10, assigned: 3, claimed: 2, gross_issued: 6, corrections: 1, returned: 1,
+                net_issued: 4, unclaimed: 2, released: 1, face_value_cents: 40000,
+                nights: [
+                  { event_id: 12, event_name: 'Night 1', scannable_count: 4, checked_in: 3, no_show: 1 },
+                  { event_id: 13, event_name: 'Night 2', scannable_count: 4, checked_in: 2, no_show: 2 },
+                ],
+              },
+            ],
+          },
+          {
+            package: { id: 9, name: 'Finals Package', state: 'open' },
+            lines: [
+              {
+                allocation_id: 8, event_id: 13, event_name: 'Night 2', ticket_type_name: 'General Admission',
+                held: 6, assigned: 1, claimed: 3, gross_issued: 3, corrections: 0, returned: 0,
+                net_issued: 3, unclaimed: 2, released: 0, face_value_cents: 15000,
+                nights: [
+                  { event_id: 13, event_name: 'Night 2', scannable_count: 3, checked_in: 2, no_show: 1 },
+                ],
+              },
+            ],
+          },
+        ],
+        totals: {
+          held: 16, assigned: 4, claimed: 5, gross_issued: 9, corrections: 1, returned: 1,
+          net_issued: 7, unclaimed: 4, released: 1, face_value_cents: 55000,
+          nights: [
+            { event_id: 12, event_name: 'Night 1', scannable_count: 4, checked_in: 3, no_show: 1 },
+            { event_id: 13, event_name: 'Night 2', scannable_count: 7, checked_in: 4, no_show: 3 },
+          ],
+        },
+      }
+
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsors/3/report') return { data: sponsorReportData }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+
+      mount('/dashboard/sponsors')
+      await user.click(await screen.findByText('Sponsor directory'))
+      await user.click(screen.getByRole('button', { name: 'Sponsor summary' }))
+
+      const summary = await screen.findByRole('region', { name: 'Sponsor summary' })
+      expect(within(summary).getByText('$550.00')).toBeVisible()
+      expect(within(summary).getByText(/Face value is the ticket price/)).toBeVisible()
+      expect(within(summary).getByText('Breakdown by package and ticket type')).toBeVisible()
+      expect(within(summary).getByText('VIP Opening Package')).toBeVisible()
+      expect(within(summary).getByText('Finals Package')).toBeVisible()
+      expect(within(summary).getByText('Night 1 · VIP Pass')).toBeVisible()
+      expect(within(summary).getByText('Night 2 · General Admission')).toBeVisible()
+      expect(within(summary).getAllByText('Night 1').length).toBeGreaterThanOrEqual(1)
+      expect(within(summary).getAllByText('Night 2').length).toBeGreaterThanOrEqual(1)
+      expect(within(summary).getAllByText('Held').length).toBeGreaterThanOrEqual(1)
+      expect(within(summary).getAllByText('Assigned').length).toBeGreaterThanOrEqual(1)
+      expect(within(summary).getAllByText('Claimed').length).toBeGreaterThanOrEqual(1)
+      expect(within(summary).getAllByText('Gross issued').length).toBeGreaterThanOrEqual(1)
+      expect(within(summary).getAllByText('Corrections').length).toBeGreaterThanOrEqual(1)
+      expect(within(summary).getAllByText('Returned').length).toBeGreaterThanOrEqual(1)
+      expect(within(summary).getAllByText('Net issued').length).toBeGreaterThanOrEqual(1)
+      expect(within(summary).getAllByText('Unclaimed').length).toBeGreaterThanOrEqual(1)
+      expect(within(summary).getAllByText('Released').length).toBeGreaterThanOrEqual(1)
+      expect(within(summary).getAllByText('Checked in').length).toBeGreaterThanOrEqual(1)
+      expect(within(summary).getAllByText('No-show').length).toBeGreaterThanOrEqual(1)
+    })
+
+    it('shows a partial-scope notice when sponsor summary omits packages outside event permissions', async () => {
+      const user = userEvent.setup()
+      const partialReport = {
+        sponsor: { id: 3, name: 'Demo Sponsor' },
+        total_packages_count: 2,
+        included_packages_count: 1,
+        omitted_packages_count: 1,
+        partial: true,
+        packages: [],
+        totals: {
+          held: 4, assigned: 0, claimed: 0, gross_issued: 1, corrections: 0, returned: 0,
+          net_issued: 1, unclaimed: 3, released: 0, face_value_cents: 5000, nights: [],
+        },
+      }
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsors/3/report') return { data: partialReport }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+
+      mount('/dashboard/sponsors')
+      await user.click(await screen.findByText('Sponsor directory'))
+      await user.click(screen.getByRole('button', { name: 'Sponsor summary' }))
+
+      const summary = await screen.findByRole('region', { name: 'Sponsor summary' })
+      expect(within(summary).getByRole('note')).toHaveTextContent(
+        'Partial view: 1 package(s) excluded based on your event permissions.',
+      )
+    })
+
+    it('recovers from sponsor summary error via Retry and refreshes without blanking existing data', async () => {
+      const user = userEvent.setup()
+      let attempts = 0
+      let resolveRefresh
+      const firstPayload = {
+        sponsor: { id: 3, name: 'Demo Sponsor' },
+        total_packages_count: 1, included_packages_count: 1, omitted_packages_count: 0, partial: false,
+        packages: [],
+        totals: {
+          held: 10, assigned: 0, claimed: 0, gross_issued: 2, corrections: 0, returned: 0,
+          net_issued: 2, unclaimed: 8, released: 0, face_value_cents: 10000, nights: [],
+        },
+      }
+      const secondPayload = {
+        ...firstPayload,
+        totals: { ...firstPayload.totals, gross_issued: 3, net_issued: 3, unclaimed: 7, face_value_cents: 15000 },
+      }
+
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsors/3/report') {
+          attempts += 1
+          if (attempts === 1) throw { response: { data: { error: 'Temporary outage' } } }
+          if (attempts === 2) return { data: firstPayload }
+          return await new Promise(resolve => { resolveRefresh = () => resolve({ data: secondPayload }) })
+        }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+
+      mount('/dashboard/sponsors')
+      await user.click(await screen.findByText('Sponsor directory'))
+      await user.click(screen.getByRole('button', { name: 'Sponsor summary' }))
+
+      expect(await screen.findByText('Temporary outage')).toBeVisible()
+      await user.click(screen.getByRole('button', { name: 'Retry' }))
+
+      const summary = await screen.findByRole('region', { name: 'Sponsor summary' })
+      expect(within(summary).getByText('$100.00')).toBeVisible()
+
+      // Click Refresh -> existing $100.00 stays visible alongside inline Refreshing indicator
+      await user.click(within(summary).getByRole('button', { name: 'Refresh report' }))
+      expect(within(summary).getByText('Refreshing report…')).toBeVisible()
+      expect(within(summary).getByText('$100.00')).toBeVisible()
+
+      resolveRefresh()
+      await waitFor(() => expect(within(summary).getByText('$150.00')).toBeVisible())
+      expect(within(summary).queryByText('Refreshing report…')).not.toBeInTheDocument()
+    })
+
+    it('auto-refreshes open package report and sponsor summary after a comp correction mutation', async () => {
+      const user = userEvent.setup()
+      const correctableLine = {
+        ...line,
+        issued_quantity: 1, net_issued_quantity: 1, corrected_quantity: 0,
+        issued_comp_tickets: [{ id: 55, attendee_name: 'Original Guest', order_reference: 'ORD-55', correctable: true }],
+      }
+      detail = {
+        ...detail, state: 'open', accepts_assignments: true, comp_correction_enabled: true,
+        eligible_holds: [], lines: [correctableLine],
+      }
+
+      let corrected = false
+      const pkgReportBefore = {
+        ...reportData,
+        totals: { ...reportData.totals, gross_issued: 1, corrections: 0, net_issued: 1, face_value_cents: 5000 },
+        lines: [{ ...reportData.lines[0], gross_issued: 1, corrections: 0, net_issued: 1, face_value_cents: 5000 }],
+      }
+      const pkgReportAfter = {
+        ...reportData,
+        totals: { ...reportData.totals, gross_issued: 2, corrections: 1, net_issued: 1, face_value_cents: 5000 },
+        lines: [{
+          ...reportData.lines[0], gross_issued: 2, corrections: 1, net_issued: 1, face_value_cents: 5000,
+          recipients: [{ name: 'Replaced Guest', email: 'rep@test.com', ticket_id: 56, source: 'named_comp' }],
+        }],
+      }
+      const sponsorBefore = {
+        sponsor: { id: 3, name: 'Demo Sponsor' },
+        total_packages_count: 1, included_packages_count: 1, omitted_packages_count: 0, partial: false,
+        packages: [],
+        totals: { ...pkgReportBefore.totals, face_value_cents: 5000 },
+      }
+      const sponsorAfter = {
+        ...sponsorBefore,
+        totals: { ...pkgReportAfter.totals, face_value_cents: 7500 },
+      }
+
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsor_packages/5/report') return { data: corrected ? pkgReportAfter : pkgReportBefore }
+        if (url === '/organizer/sponsors/3/report') return { data: corrected ? sponsorAfter : sponsorBefore }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+      apiClient.request.mockImplementation(async () => {
+        corrected = true
+        return { data: { replayed: false, correction_id: 1, old_ticket_id: 55, replacement_order: { id: 99 } } }
+      })
+
+      mount()
+      // Open BOTH Sponsor summary AND Package reconciliation report
+      await user.click(await screen.findByText('Sponsor directory'))
+      await user.click(screen.getByRole('button', { name: 'Sponsor summary' }))
+      const summary = await screen.findByRole('region', { name: 'Sponsor summary' })
+      expect(within(summary).getByText('$50.00')).toBeVisible()
+
+      await user.click(screen.getByRole('button', { name: 'Reconciliation report' }))
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Reconciliation report' })).toBeVisible())
+
+      // Perform same-package comp correction -> bumps revision -> auto-refreshes BOTH open reports
+      await user.click(screen.getByRole('button', { name: 'Correct' }))
+      await user.type(screen.getByLabelText('Replacement name'), 'Replaced Guest')
+      await user.type(screen.getByLabelText('Replacement email'), 'rep@test.com')
+      await user.click(screen.getByRole('button', { name: 'Correct comp' }))
+
+      await waitFor(() => expect(within(summary).getByText('$75.00')).toBeVisible())
+      await waitFor(() => expect(screen.getByText('Replaced Guest')).toBeInTheDocument())
+    })
   })
 })

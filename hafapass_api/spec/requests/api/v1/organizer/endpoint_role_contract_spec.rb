@@ -112,18 +112,23 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
       Sponsors::PackageManager.new(SponsorPackage.find(pkg.id), actor: owner_user).open!
       post "/api/v1/organizer/sponsor_packages/#{pkg.id}/claim_link", headers: headers
     when :sponsor_package_report
-      sponsor = organization.sponsors.find_or_create_by!(name: "Contract Sponsor")
-      pkg = organization.sponsor_packages.find_or_create_by!(name: "Contract Pkg", sponsor: sponsor, event: selected_event,
+      target_org = selected_event.organization
+      target_type = selected_event == event ? type : create(:ticket_type, event: selected_event)
+      owner_user = target_org.organization_memberships.find_by(role: :owner)&.user || selected_event.organizer_profile.user
+      sponsor = target_org.sponsors.find_or_create_by!(name: "Contract Sponsor")
+      pkg = target_org.sponsor_packages.find_or_create_by!(name: "Contract Pkg", sponsor: sponsor, event: selected_event,
         claim_deadline_at: 3.days.from_now, state: :draft)
       allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(true)
-      hold = type.inventory_allocations.build
-      InventoryAllocationManager.new(hold).save!(name: "Report contract hold", quantity: 10, purpose: "sponsor")
-      owner_user = organization.organization_memberships.find_by(role: :owner)&.user || profile.user
-      Sponsors::PackageManager.new(pkg, actor: owner_user).link!(hold)
-      Sponsors::PackageManager.new(SponsorPackage.find(pkg.id), actor: owner_user).open!
+      if pkg.lines.empty?
+        hold = target_type.inventory_allocations.build
+        InventoryAllocationManager.new(hold).save!(name: "Report contract hold", quantity: 10, purpose: "sponsor")
+        Sponsors::PackageManager.new(pkg, actor: owner_user).link!(hold)
+        Sponsors::PackageManager.new(SponsorPackage.find(pkg.id), actor: owner_user).open!
+      end
       get "/api/v1/organizer/sponsor_packages/#{pkg.id}/report", headers: headers
     when :sponsor_report
-      sponsor = organization.sponsors.find_or_create_by!(name: "Contract Sponsor")
+      target_org = selected_event.organization
+      sponsor = target_org.sponsors.find_or_create_by!(name: "Contract Sponsor")
       get "/api/v1/organizer/sponsors/#{sponsor.id}/report", headers: headers
     else raise "Unknown contract capability #{capability}"
     end
@@ -194,6 +199,16 @@ RSpec.describe "Organizer endpoint-by-role contract", type: :request do
           create(:organization_membership, organization: foreign_event.organization, user: actor, role: :owner)
           probe(capability, foreign_event)
           expect(response).to have_http_status(:not_found), response.body
+        end
+      end
+
+      %i[sponsor_package_report sponsor_report].each do |capability|
+        it "rejects #{capability} IDs from another organization even when also a member there" do
+          foreign_event = create(:event, :published)
+          create(:organization_membership, organization: foreign_event.organization, user: actor, role: :owner)
+          probe(capability, foreign_event)
+          expected_status = allowed.include?(capability) ? :not_found : :forbidden
+          expect(response).to have_http_status(expected_status), response.body
         end
       end
 

@@ -52,20 +52,27 @@ module Api
 
         def report
           selling = @package.selling_events.to_a
-          selling.each { |e| return unless authorize_organization!(:manage_inventory, event: e) }
+          perms_by_event_id = selling.empty? ? {} : OrganizationAuthorization.permissions_for_events(
+            user: current_user, organization: current_organization, events: selling
+          )
+          unless selling.all? { |evt| perms_by_event_id.dig(evt.id, :manage_inventory) }
+            return render json: { error: "You do not have permission to perform this action" }, status: :forbidden
+          end
 
-          report_lines = Sponsors::PackageReport.new(@package).call
-          report_lines = enrich_report_lines(report_lines, selling.index_by(&:id))
-          totals = Sponsors::PackageReport.build_totals(report_lines)
-          all_can_view = report_lines.any? && report_lines.all? { |l| l[:can_view_recipients] }
+          permitted_recipient_event_ids = selling.select { |evt| perms_by_event_id.dig(evt.id, :view_attendees) }.map(&:id)
+          result = Sponsors::PackageReport.call(
+            @package,
+            permitted_recipient_event_ids: permitted_recipient_event_ids,
+            include_recipients: true
+          )
 
           response.headers["Cache-Control"] = "private, no-store"
           render json: {
             package: @package.as_json(only: %i[id sponsor_id name state claim_deadline_at event_id event_series_id closed_at]),
             sponsor: @package.sponsor.as_json(only: %i[id name]),
-            lines: report_lines,
-            totals: totals,
-            can_view_recipients: all_can_view
+            lines: result[:lines],
+            totals: result[:totals],
+            can_view_recipients: result[:can_view_recipients]
           }
         end
 
@@ -309,19 +316,6 @@ module Api
         def ticket_admitted?(ticket, admitted_ticket_ids)
           ticket.checked_in? || ticket.first_admitted_at.present? || ticket.inventory_retained? ||
             admitted_ticket_ids.include?(ticket.id)
-        end
-
-        def enrich_report_lines(report_lines, events_by_id)
-          all_alloc_ids = report_lines.map { |l| l[:allocation_id] }
-          recipients_by_alloc = Sponsors::PackageReport.batch_recipients(all_alloc_ids)
-
-          report_lines.map do |line|
-            evt = events_by_id[line[:event_id]]
-            can_view = evt ? allowed?(:view_attendees, evt) : false
-            enriched = line.merge(can_view_recipients: can_view)
-            enriched[:recipients] = recipients_by_alloc.fetch(line[:allocation_id], []) if can_view
-            enriched
-          end
         end
 
         def allowed?(permission, event)

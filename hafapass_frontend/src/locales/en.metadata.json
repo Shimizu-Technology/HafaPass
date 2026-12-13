@@ -1544,6 +1544,9 @@
     "loading": {
       "context": "Status text shown while the sponsor reconciliation report is loading."
     },
+    "refreshing": {
+      "context": "Inline status text shown while refreshing an already-loaded sponsor reconciliation report without hiding existing data."
+    },
     "loadError": {
       "context": "Fallback error message when the sponsor reconciliation report request fails."
     },
@@ -1585,6 +1588,12 @@
     },
     "admissionsByNight": {
       "context": "Subheading for the per-night admission reconciliation table across the package."
+    },
+    "packagesBreakdown": {
+      "context": "Subheading in the sponsor-wide reconciliation summary listing each package and its ticket-type breakdown."
+    },
+    "partialScopeNotice": {
+      "context": "Warning banner shown in the sponsor-wide reconciliation summary when some packages are omitted because the organizer lacks manage_inventory permission on their selling events. {{count}} is the number of omitted packages."
     },
     "night": {
       "context": "Column header for the event night name in the admissions table."

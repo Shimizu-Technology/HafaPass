@@ -115,7 +115,7 @@ RSpec.describe "Organizer sponsor packages", type: :request do
     expect(response).to have_http_status(:unprocessable_entity)
     expect(hold.reload.released_quantity).to eq(4)
     delete "#{path}/lines/#{hold.id}", headers: headers
-    expect(response).to have_http_status(:no_content)
+    expect(response).to have_http_status(:unprocessable_entity)
     post "#{path}/open", headers: headers
     expect(response).to have_http_status(:unprocessable_entity)
   end
