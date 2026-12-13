@@ -100,3 +100,36 @@ describe('DoorScanCard waiver missing flag', () => {
     expect(screen.getByText('Waiver missing: verify')).toBeInTheDocument()
   })
 })
+
+describe('DoorScanCard door fields emphasis', () => {
+  it('renders graduation year and door fields large and bold below a small uppercase label with safe wrapping', () => {
+    const { container } = render(
+      <DoorScanCard
+        ticket={{
+          ticket_id: 14,
+          attendee_name: 'Maria Cruz',
+          ticket_type_name: 'Free Alumni',
+          door_alert_label: 'FREE ALUMNI — CHECK ID',
+          door_fields: [
+            { label: 'Graduation Year', value: '1998' },
+            { label: 'Notes', value: 'SuperLongUnbrokenAlumniVerificationNoteForMobileWrappingCheck' },
+          ],
+        }}
+        verifying
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    )
+
+    const yearValue = screen.getByText('1998')
+    expect(yearValue.tagName).toBe('DD')
+    expect(yearValue).toHaveClass('text-3xl', 'sm:text-4xl', 'font-black', 'break-words')
+
+    const labelTerm = container.querySelector('dt')
+    expect(labelTerm).toHaveClass('text-xs', 'uppercase')
+    expect(labelTerm.parentElement).toHaveTextContent('Graduation Year: 1998')
+
+    const longValue = screen.getByText('SuperLongUnbrokenAlumniVerificationNoteForMobileWrappingCheck')
+    expect(longValue).toHaveClass('break-words')
+  })
+})

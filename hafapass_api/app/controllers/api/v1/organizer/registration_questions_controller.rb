@@ -118,7 +118,7 @@ class Api::V1::Organizer::RegistrationQuestionsController < Api::V1::Organizer::
       updated_questions: updated.map { |item| serialize(item) },
       skipped_prompts: skipped,
       ticket_type: ticket_type && { id: ticket_type.id, attendee_info_mode: ticket_type.attendee_info_mode,
-        door_check_mode: ticket_type.door_check_mode }
+        door_check_mode: ticket_type.door_check_mode, door_alert_label: ticket_type.door_alert_label }
     }, status: :created
   rescue TemplateConflict => e
     render json: { error: e.message }, status: :conflict
@@ -132,9 +132,9 @@ class Api::V1::Organizer::RegistrationQuestionsController < Api::V1::Organizer::
 
   def apply_alumni_ticket_settings!(ticket_type)
     ticket_type.attendee_info_mode = "name_only" unless ticket_type.collects_attendee_name?
-    if ticket_type.door_check_mode == "instant" && ticket_type.door_alert_label.blank?
+    if ticket_type.door_check_mode == "instant"
       ticket_type.door_check_mode = "verify"
-      ticket_type.door_alert_label = "FREE ALUMNI — CHECK ID"
+      ticket_type.door_alert_label = ticket_type.door_alert_label.presence || "FREE ALUMNI — CHECK ID"
       ticket_type.door_instructions = ticket_type.door_instructions.presence ||
         "Check alumni ID or confirm graduation year before admitting."
     end

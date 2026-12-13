@@ -100,7 +100,10 @@ RSpec.describe "Organizer scoped registration questions and attendee info", type
     expect(response).to have_http_status(:created)
     door = event.registration_questions.find_by(prompt: "Graduation Year", scope: :ticket)
     expect(door).to have_attributes(show_on_scanner: true, ticket_type_ids: [alumni.id], required: true)
-    expect(response.parsed_body["ticket_type"]).to eq("id" => alumni.id, "attendee_info_mode" => "name_only", "door_check_mode" => "verify")
+    expect(response.parsed_body["ticket_type"]).to eq(
+      "id" => alumni.id, "attendee_info_mode" => "name_only", "door_check_mode" => "verify",
+      "door_alert_label" => "FREE ALUMNI — CHECK ID"
+    )
     expect(alumni.reload).to have_attributes(attendee_info_mode: "name_only", door_check_mode: "verify",
       door_alert_label: "FREE ALUMNI — CHECK ID", door_instructions: "Check alumni ID or confirm graduation year before admitting.")
     expect(event.registration_questions.order(:position).pluck(:position)).to eq([0, 1, 2, 3, 4])
@@ -112,18 +115,27 @@ RSpec.describe "Organizer scoped registration questions and attendee info", type
     expect(response).to have_http_status(:unprocessable_entity)
   end
 
-  it "preserves custom door copy, and preserves instant mode when it has a custom banner" do
+  it "enables verify mode for both blank and custom door banners while preserving custom door copy" do
     alumni.update!(door_instructions: "Check the list at the second table", scanner_show_buyer: true)
     student = create(:ticket_type, event: event, name: "Student")
     student.update!(door_alert_label: "WRISTBAND REQUIRED", door_instructions: "Use a blue wristband")
 
     apply_template("alumni_door_verification", ticket_type: alumni)
     expect(response).to have_http_status(:created)
+    expect(response.parsed_body["ticket_type"]).to eq(
+      "id" => alumni.id, "attendee_info_mode" => "name_only", "door_check_mode" => "verify",
+      "door_alert_label" => "FREE ALUMNI — CHECK ID"
+    )
     expect(alumni.reload).to have_attributes(door_check_mode: "verify", scanner_show_buyer: true,
-      door_instructions: "Check the list at the second table")
+      door_alert_label: "FREE ALUMNI — CHECK ID", door_instructions: "Check the list at the second table")
+
     apply_template("alumni_door_verification", ticket_type: student)
     expect(response).to have_http_status(:created)
-    expect(student.reload).to have_attributes(door_check_mode: "instant", door_alert_label: "WRISTBAND REQUIRED",
+    expect(response.parsed_body["ticket_type"]).to eq(
+      "id" => student.id, "attendee_info_mode" => "name_only", "door_check_mode" => "verify",
+      "door_alert_label" => "WRISTBAND REQUIRED"
+    )
+    expect(student.reload).to have_attributes(door_check_mode: "verify", door_alert_label: "WRISTBAND REQUIRED",
       door_instructions: "Use a blue wristband")
   end
 

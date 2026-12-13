@@ -147,9 +147,9 @@ it('keeps the DOM in phone reading order instead of reordering focusable content
     screen.getByLabelText('Event to scan'),
     screen.getByRole('button', { name: 'Sync now' }),
     screen.getByRole('button', { name: 'Start camera' }),
-    screen.getByRole('button', { name: 'Download emergency door list' }),
-    screen.getByRole('link', { name: 'Use camera' }),
     screen.getByLabelText('Ticket QR code'),
+    screen.getByRole('link', { name: 'Use camera' }),
+    screen.getByRole('button', { name: 'Download emergency door list' }),
     screen.getByLabelText('Find an event'),
     screen.getByText('Device details'),
   ]

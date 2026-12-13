@@ -76,11 +76,15 @@ export default function DoorScanCard({ ticket, verifying = false, preview = fals
       </p>}
       {ticket?.seat && ticket.ticket_type_name && <p className="text-base font-semibold">{ticket.seat}</p>}
       {ticket?.door_fields?.length > 0 && (
-        <dl className={`w-full space-y-2 rounded-xl px-4 py-3 ${fieldsSurface}`}>
+        <dl className={`w-full space-y-3 rounded-xl px-4 py-3 ${fieldsSurface}`}>
           {ticket.door_fields.map(({ label, value }, index) => (
-            <div key={index} className={preview ? 'text-base' : 'text-lg sm:text-xl'}>
-              <dt className="inline">{label}: </dt>
-              <dd className="inline font-bold">{value}</dd>
+            <div key={index} className="min-w-0 break-words [overflow-wrap:anywhere]">
+              <dt className="block text-xs font-semibold uppercase tracking-wider text-white/75">
+                {label}<span className="sr-only">: </span>
+              </dt>
+              <dd className={`mt-0.5 break-words font-black leading-tight ${preview ? 'text-xl' : 'text-3xl sm:text-4xl'}`}>
+                {value}
+              </dd>
             </div>
           ))}
         </dl>

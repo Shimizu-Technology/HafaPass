@@ -61,7 +61,7 @@ describe('scanner authorization through actual service and auth boundaries', () 
     expect(screen.getByLabelText('Ticket QR code')).toBeEnabled()
     await userEvent.type(screen.getByLabelText('Ticket QR code'), 'synthetic-private-qr')
     await userEvent.click(screen.getByRole('button', { name: 'Check in ticket' }))
-    expect(await screen.findByText(/Synthetic private attendee/)).toBeInTheDocument()
+    expect((await screen.findAllByText(/Synthetic private attendee/)).length).toBeGreaterThanOrEqual(1)
 
     state.owner = owner
     rerender(application())
@@ -100,7 +100,7 @@ describe('scanner authorization through actual service and auth boundaries', () 
     await screen.findByText('Ticket list ready · 1 ticket')
     await userEvent.type(screen.getByLabelText('Ticket QR code'), 'synthetic-private-qr')
     await userEvent.click(screen.getByRole('button', { name: 'Check in ticket' }))
-    await screen.findByText(/Synthetic private attendee/)
+    await screen.findAllByText(/Synthetic private attendee/)
     await userEvent.click(screen.getByRole('button', { name: 'Start camera' }))
     expect(camera.stops).toHaveLength(1)
     // A peer tab writes shared storage; it cannot call this tab's module state.

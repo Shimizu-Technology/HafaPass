@@ -142,9 +142,9 @@ describe('online unknown credential recovery', () => {
     apiClient.get.mockClear()
     apiClient.get.mockClear()
     await enterQr('unfamiliar-first')
-    await screen.findByText('Invalid ticket')
+    await screen.findAllByText('Invalid ticket')
     await enterQr('unfamiliar-second')
-    await screen.findByText('Ticket not verified yet')
+    await screen.findAllByText('Ticket not verified yet')
     expect(apiClient.get).toHaveBeenCalledTimes(1)
     expect(apiClient.get.mock.calls[0][0]).toMatch(/manifest$/)
     expect(await queuedActions(94601, device.id)).toHaveLength(0)
@@ -171,13 +171,13 @@ describe('online unknown credential recovery', () => {
       await screen.findAllByText('Don’t admit yet. Send the guest to the help table, or reconnect and scan again.')
       expect(screen.getByTestId('scan-result-overlay')).toHaveAttribute('data-result', 'warning')
       expect(screen.getByTestId('scan-result-overlay')).toHaveTextContent('Can’t verify on this phone')
-    } else await screen.findByText('Scanner unavailable')
+    } else await screen.findAllByText('Scanner unavailable')
     expect(apiClient.get).toHaveBeenCalledTimes(1)
     expect(await queuedActions(94601, device.id)).toHaveLength(0)
     expect(apiClient.post.mock.calls.filter(([url]) => url.endsWith('/sync'))).toHaveLength(0)
     if (unreachable) {
       await enterQr('another-unfamiliar-credential')
-      await screen.findByText('Ticket not verified yet')
+      await screen.findAllByText('Ticket not verified yet')
       expect(apiClient.get).toHaveBeenCalledTimes(1)
     }
   })
@@ -196,7 +196,7 @@ describe('online unknown credential recovery', () => {
     expect(before).toHaveLength(1)
     expect(before[0].sequence).toBe(1)
     await enterQr('known-qr')
-    await screen.findByText('Already scanned on this device')
+    await screen.findAllByText('Already scanned on this device')
     expect(apiClient.post.mock.calls.filter(([url]) => url.endsWith('/sync'))).toHaveLength(1)
     expect(await queuedActions(94601, device.id)).toEqual(before)
     await userEvent.click(screen.getByRole('button', { name: 'Sync now' }))
@@ -212,7 +212,7 @@ describe('online unknown credential recovery', () => {
     const { device } = await emptyScanner(94601, [known])
     apiClient.get.mockRejectedValue({ response: { status: 422, data: { error: 'private signing key configuration / raw-token-marker' } } })
     await enterQr('unfamiliar')
-    await screen.findByText('Scanner unavailable')
+    await screen.findAllByText('Scanner unavailable')
     expect(screen.queryByText(/raw-token-marker/)).not.toBeInTheDocument()
     expect(await queuedActions(94601, device.id)).toHaveLength(0)
     expect(await loadAuthorizedScanner(94601)).not.toBeNull()
@@ -279,7 +279,7 @@ describe('online unknown credential recovery', () => {
     }
     fireEvent.change(field, { target: { value: 'policy-qr' } })
     fireEvent.submit(field.closest('form'))
-    await screen.findByText('Scanner access needs verification')
+    await screen.findAllByText('Scanner access needs verification')
     const messages = { authorizationExpired: 'This scanner authorization expired. Reconnect before scanning.',
       manifestExpired: 'The saved ticket list is missing or expired. Reconnect before scanning.',
       refused: 'Reconnect and verify scanner access before scanning.' }

@@ -212,7 +212,7 @@ describe('offline scan results', () => {
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
     expect(overlay()).toHaveClass('bg-red-700')
     expect(overlay()).toHaveTextContent('Do not admit')
-    expect(screen.getByText(message)).toBeInTheDocument()
+    expect(within(overlay()).getByText(message)).toBeInTheDocument()
     expect(screen.queryByText('Can’t verify on this phone')).not.toBeInTheDocument()
     expect(await queuedActions(eventId, device.id)).toHaveLength(0)
   })
@@ -222,7 +222,7 @@ describe('offline scan results', () => {
     await enterCode('old-screenshot-qr')
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
     expect(overlay()).toHaveClass('bg-red-700')
-    expect(screen.getByText('Old ticket code')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Old ticket code')).toBeInTheDocument()
     expect(screen.getByText(/This QR code was replaced. Ask the guest to open their current ticket/)).toBeInTheDocument()
     expect(screen.queryByText(/New Holder/)).not.toBeInTheDocument()
     expect(screen.queryByText('Can’t verify on this phone')).not.toBeInTheDocument()
@@ -237,7 +237,7 @@ describe('offline scan results', () => {
     await prepareOffline([await ticket(506, 'cancelled-now-qr', { state: 'cancelled', prior_credential_hashes: [await sha256Hex('before-cancel-qr')] })])
     await enterCode('before-cancel-qr')
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
-    expect(screen.getByText('Cancelled ticket')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Cancelled ticket')).toBeInTheDocument()
     expect(screen.getByText('This QR code is no longer valid. Ask a door manager before admitting.')).toBeInTheDocument()
     expect(await queuedActions(eventId, device.id)).toHaveLength(0)
   })
@@ -247,7 +247,7 @@ describe('offline scan results', () => {
     await enterCode('used-qr')
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
     expect(overlay()).toHaveTextContent('Check ticket')
-    expect(screen.getByText('Already admitted')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Already admitted')).toBeInTheDocument()
   })
 
   it('shows the list age in the header and flags an old list', async () => {
@@ -308,7 +308,8 @@ describe('offline attendee search', () => {
     // The same rules as a scan: a second Admit is a duplicate on this device.
     await dismiss()
     await user.click(within(screen.getAllByText(/^Ana Cruz · HP-T/)[0].closest('.rounded-xl')).getByRole('button', { name: 'Admit' }))
-    expect(await screen.findByText('Already scanned on this device')).toBeInTheDocument()
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByText('Already scanned on this device')).toBeInTheDocument()
     expect(await queuedActions(eventId, device.id)).toHaveLength(1)
   })
 
@@ -355,7 +356,7 @@ describe('connected scanner', () => {
     await prepareOnline([])
     await enterCode('not-on-any-list')
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
-    expect(screen.getByText('Invalid ticket')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Invalid ticket')).toBeInTheDocument()
   })
 
   it('falls back to the saved list when the search request is lost to weak signal', async () => {
@@ -560,7 +561,7 @@ describe('connected scanner', () => {
     })
     await enterCode('synthetic-peer-denial')
     fireEvent.click(within(await screen.findByRole('dialog', { name: 'CHECK ID · 18+' })).getByRole('button', { name: 'Deny ID' }))
-    expect(await screen.findByText(verdict === 'accepted' ? 'Denial recorded. Occupancy is unchanged.' : 'ID denial could not be recorded')).toBeInTheDocument()
+    expect((await screen.findAllByText(verdict === 'accepted' ? 'Denial recorded. Occupancy is unchanged.' : 'ID denial could not be recorded')).length).toBeGreaterThanOrEqual(1)
     expect(screen.queryByText('Sending the denial to the server.')).not.toBeInTheDocument()
     expect((await localScanState(eventId, entry.ticket_id)).occupancy_state).toBeUndefined()
     expect(await queuedActions(eventId, device.id)).toHaveLength(0)
@@ -584,7 +585,8 @@ describe('connected scanner', () => {
     await waitFor(() => expect(apiClient.post.mock.calls.some(([url]) => url.endsWith('/sync'))).toBe(true))
     await dismiss()
     await enterCode('unknown-after-denial')
-    expect(await screen.findByText('Invalid ticket')).toBeInTheDocument()
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
+    expect(within(overlay()).getByText('Invalid ticket')).toBeInTheDocument()
     const [denial] = await queuedActions(eventId, device.id)
     await act(async () => {
       await admissionStore.applySyncResults(eventId, device, [{
@@ -594,7 +596,7 @@ describe('connected scanner', () => {
       await pendingSync.catch(() => {})
     })
     await waitFor(() => expect(screen.getByRole('button', { name: 'Sync now' })).toBeEnabled())
-    expect(screen.getByText('Invalid ticket')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Invalid ticket')).toBeInTheDocument()
     expect(screen.queryByText('Denial recorded. Occupancy is unchanged.')).not.toBeInTheDocument()
   })
 
@@ -658,7 +660,7 @@ describe('connected scanner', () => {
     // ...and the online check gets no answer, so the phone decides from its list.
     await act(async () => { save.release() })
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
-    expect(screen.getByText(message)).toBeInTheDocument()
+    expect(within(overlay()).getByText(message)).toBeInTheDocument()
     expect(screen.queryByText('Admitted offline')).not.toBeInTheDocument()
     expect(await queuedActions(eventId, device.id)).toHaveLength(0)
   })
@@ -718,7 +720,7 @@ describe('connected scanner', () => {
     serverManifest = await signedManifest(eventId, [await ticket(631, 'reissued-qr', { prior_credential_hashes: [await sha256Hex('first-issue-qr')] })], { version: 2 })
     await enterCode('first-issue-qr')
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
-    expect(screen.getByText('Old ticket code')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Old ticket code')).toBeInTheDocument()
     expect(screen.queryByText('Invalid ticket')).not.toBeInTheDocument()
   })
 

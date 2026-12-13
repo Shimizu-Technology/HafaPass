@@ -7,6 +7,7 @@ import apiClient from '../../api/client'
 import { clearAllAdmissionData, clearEventAdmissionData, loadUsableManifest, queuedActions, saveDevice, saveVerifiedManifest, sha256Hex } from '../../utils/admissionStore'
 import { signedManifest } from '../../test/manifestFixture'
 import { SCANNER_SOUND_KEY } from '../../hooks/useScanSound'
+import { serviceDayString } from '../../utils/reEntryRules'
 import ScannerPage, { ADMITTED_OVERLAY_MS, OVERLAY_TAP_GUARD_MS, SAME_CREDENTIAL_QUIET_MS } from './ScannerPage'
 
 const render = element => testingRender(<MemoryRouter>{element}</MemoryRouter>)
@@ -189,7 +190,10 @@ describe('door scan feedback', () => {
     }
     expect(await screen.findByTestId('scan-result-overlay')).toHaveAttribute('data-result', 'success')
     await enterCode(user, 'alumni-qr')
-    expect(await screen.findByText('Already scanned on this device')).toBeInTheDocument()
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByText('Already scanned on this device')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Maria Cruz')).toBeInTheDocument()
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent(/^Prior scan · /)
   })
 
   for (const mode of ['instant', 'verify']) {
@@ -232,7 +236,7 @@ describe('door scan feedback', () => {
   ])('does not fall back to a valid signed entry after %s', async (_label, previewScan, message) => {
     await prepareOnline([await alumniTicket('instant')], 2, previewScan)
     await enterCode(userEvent.setup(), 'alumni-qr')
-    expect(await screen.findByText(message, { exact: true })).toBeInTheDocument()
+    expect((await screen.findAllByText(message, { exact: true })).length).toBeGreaterThanOrEqual(1)
     expect(await queuedActions(eventId, device.id)).toEqual([])
     expect(apiClient.post.mock.calls.some(([url]) => url.endsWith('/sync'))).toBe(false)
     expect(screen.queryByText('Admitted offline')).not.toBeInTheDocument()
@@ -242,7 +246,9 @@ describe('door scan feedback', () => {
     const ticket = { ...await alumniTicket(), state: 'cancelled' }
     await prepareOnline([ticket], 2, () => Promise.reject({ code: 'ERR_NETWORK' }))
     await enterCode(userEvent.setup(), 'alumni-qr')
-    expect(await screen.findByText('Cancelled ticket')).toBeInTheDocument()
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
+    expect(within(overlay()).getByText('Cancelled ticket')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Maria Cruz')).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(await queuedActions(eventId, device.id)).toEqual([])
   })
@@ -255,7 +261,8 @@ describe('door scan feedback', () => {
     online.offerManifest(await signedManifest(eventId, [ticket], { schema_version: 2, version: 2 }))
     await enterCode(user, 'alumni-qr')
     await online.acknowledge({ result: 'rejected', reason_code: 'verification_required' })
-    expect(await screen.findByText('This ticket needs door verification')).toBeInTheDocument()
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByText('This ticket needs door verification')).toBeInTheDocument()
     await waitFor(async () => expect((await loadUsableManifest(eventId))?.payload.schema_version).toBe(2))
     await armed()
     await user.click(dismissButton())
@@ -297,7 +304,8 @@ describe('door scan feedback', () => {
     expect(dialog).toHaveAccessibleDescription('Cancelled ticket')
     expect(screen.getByRole('button', { name: 'Do not admit. Dismiss scan result' })).toHaveFocus()
     expect(vibrate).toHaveBeenCalledWith([100, 60, 100])
-    expect(screen.getByText('Cancelled ticket')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Cancelled ticket')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Cancelled guest')).toBeInTheDocument()
     // Focus stays inside the dialog while it is open.
     await user.tab()
     expect(dismissButton()).toHaveFocus()
@@ -321,7 +329,8 @@ describe('door scan feedback', () => {
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
     expect(overlay()).toHaveClass('bg-amber-500', 'text-neutral-950')
     expect(overlay()).toHaveTextContent('Check ticket')
-    expect(screen.getByText('Already admitted')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Already admitted')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Guest')).toBeInTheDocument()
     expect(screen.getByRole('alertdialog', { name: 'Check ticket' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Check ticket. Dismiss scan result' })).toHaveFocus()
     await armed()
@@ -395,8 +404,10 @@ describe('door scan feedback', () => {
       // Out of view long enough, the same code is checked again.
       vi.setSystemTime(Date.now() + SAME_CREDENTIAL_QUIET_MS + 1)
       await cameraRead('held-qr')
-      expect(await screen.findByText('Already scanned on this device')).toBeInTheDocument()
-      expect(overlay()).toHaveAttribute('data-result', 'warning')
+      await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+      expect(within(overlay()).getByText('Already scanned on this device')).toBeInTheDocument()
+      expect(within(overlay()).getByText('Guest')).toBeInTheDocument()
+      expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent(/^Prior scan · /)
       await armed()
       await user.click(dismissButton())
       expect(overlay()).not.toBeInTheDocument()
@@ -439,8 +450,8 @@ describe('door scan feedback', () => {
     expect(await screen.findByText('Waiting for server confirmation')).toBeInTheDocument()
     expect(overlay()).not.toBeInTheDocument()
     await enterCode(user, 'confirm-qr')
-    expect(await screen.findByText('Already scanned on this device')).toBeInTheDocument()
-    expect(overlay()).toHaveAttribute('data-result', 'warning')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByText('Already scanned on this device')).toBeInTheDocument()
     expect(vibrate).toHaveBeenCalledTimes(1)
     await acknowledge()
     expect(await screen.findByText('Admission confirmed')).toBeInTheDocument()
@@ -484,6 +495,89 @@ describe('door scan feedback', () => {
     expect(await screen.findByText('Admission confirmed')).toBeInTheDocument()
     expect(overlay()).toHaveAttribute('data-result', 'success')
     expect(vibrate).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows reason, attendee name, and prior check-in time on the first online already_admitted flash', async () => {
+    const ticket = await alumniTicket('instant')
+    await prepareOnline([ticket], 2, () => Promise.resolve({
+      data: {
+        status: 'rejected',
+        reason_code: 'already_admitted',
+        details: { prior_entry_at: '2026-12-14T08:15:00Z' },
+        ticket: { ...ticket, attendee_name: 'Maria Cruz' },
+      },
+    }))
+    await enterCode(userEvent.setup(), 'alumni-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Already admitted')
+    expect(within(overlay()).getByTestId('scan-result-overlay-attendee')).toHaveTextContent('Maria Cruz')
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+  })
+
+  it('uses distinct vibration patterns for admit, verify, refuse, already_inside, and exit', async () => {
+    const today = serviceDayString(Date.now(), { timezone: 'Pacific/Guam' })
+    const verifyTicket = await alumniTicket('verify')
+    const instantTicket = {
+      ticket_id: 509, state: 'valid', occupancy_state: 'outside', occupancy_day: null, re_entry_count: 0,
+      attendee_name: 'Instant Guest', ticket_type: 'General',
+      door_check_mode: 'instant', credential_hash: await sha256Hex('instant-vibe-qr'),
+    }
+    const insideTicket = {
+      ticket_id: 510, state: 'admitted', occupancy_state: 'inside', occupancy_day: today,
+      last_entry_at: new Date(Date.now() - 5 * 60_000).toISOString(), last_entry_gate: 'Gate 1', re_entry_count: 0,
+      attendee_name: 'Inside Guest', ticket_type: 'General',
+      door_check_mode: 'instant', credential_hash: await sha256Hex('inside-vibe-qr'),
+    }
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, [verifyTicket, instantTicket, insideTicket, ...await refusedTickets()], {
+      schema_version: 2,
+      event: { id: eventId, title: 'Vibration Event', timezone: 'Pacific/Guam', re_entry_mode: 'exit_scan', re_entry_max_count: 2 },
+    }))
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+    const user = userEvent.setup()
+
+    // 1. Verify hold
+    await enterCode(user, 'alumni-qr')
+    await screen.findByRole('dialog', { name: 'FREE ALUMNI — CHECK ID' })
+    const verifyPattern = vibrate.mock.calls.at(-1)?.[0]
+    expect(verifyPattern).toEqual([60, 50, 140])
+    await user.click(screen.getByRole('button', { name: 'Do Not Admit / Cancel' }))
+
+    // 2. Admit
+    await enterCode(user, 'instant-vibe-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'success'))
+    const admitPattern = vibrate.mock.calls.at(-1)?.[0]
+    expect(admitPattern).toEqual(80)
+
+    // 3. Refuse
+    await enterCode(user, 'unknown-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
+    const refusePattern = vibrate.mock.calls.at(-1)?.[0]
+    expect(refusePattern).toEqual([100, 60, 100])
+    await armed()
+    await user.click(dismissButton())
+
+    // 4. Already inside
+    await enterCode(user, 'inside-vibe-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    const alreadyInsidePattern = vibrate.mock.calls.at(-1)?.[0]
+    expect(alreadyInsidePattern).toEqual([120, 50, 120, 50, 180])
+    await armed()
+    await user.click(dismissButton())
+
+    // 5. Exit
+    await user.click(within(screen.getByTestId('re-entry-mode-toggle')).getByRole('button', { name: 'EXIT' }))
+    await user.type(screen.getByLabelText('Ticket QR code'), 'inside-vibe-qr')
+    await user.click(screen.getByRole('button', { name: 'Scan exit' }))
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'exit_success'))
+    const exitPattern = vibrate.mock.calls.at(-1)?.[0]
+    expect(exitPattern).toEqual([50, 40, 50])
+
+    // All 5 patterns are pairwise distinct
+    const serialized = [admitPattern, verifyPattern, refusePattern, alreadyInsidePattern, exitPattern].map(p => JSON.stringify(p))
+    expect(new Set(serialized).size).toBe(5)
   })
 })
 

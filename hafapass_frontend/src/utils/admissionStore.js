@@ -894,12 +894,12 @@ export async function applySyncResults(eventId, device, results, owner = current
         status: result.result,
         reason_code: result.reason_code,
         action_uuid: result.action_uuid,
-        occurred_at: result.occurred_at,
+        occurred_at: result.occurred_at || state?.occurred_at,
         details: result.details,
         id_check_coverage: result.id_check_coverage ? { ...result.id_check_coverage, action_uuid: result.action_uuid }
           : state?.id_check_coverage?.action_uuid === result.action_uuid ? null : state?.id_check_coverage,
         ...(result.result === 'accepted'
-          ? { occupancy_state: 'inside', last_entry_at: result.occurred_at }
+          ? { occupancy_state: 'inside', last_entry_at: result.occurred_at || state?.last_entry_at || state?.occurred_at }
           : {}),
         ...(result.ticket?.occupancy_state ? { occupancy_state: result.ticket.occupancy_state } : {}),
         ...(result.ticket?.occupancy_day ? { occupancy_day: result.ticket.occupancy_day } : {}),

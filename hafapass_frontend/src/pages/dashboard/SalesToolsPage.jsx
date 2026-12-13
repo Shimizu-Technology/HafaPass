@@ -20,7 +20,7 @@ const OPTION_KINDS = ['selection', 'multi_select']
 // Server-defined starter sets (RegistrationQuestionsController::TEMPLATES).
 const QUESTION_TEMPLATES = [
   { key: 'fd_team_registration', title: 'FD Team Registration', description: 'Class Name, Graduation Year (1950–2035), Division and Team Captain Phone.' },
-  { key: 'alumni_door_verification', title: 'Alumni Door Verification', description: "Asks each alumni ticket for the attendee's name and Graduation Year, marked for door staff.", needsTicketType: true },
+  { key: 'alumni_door_verification', title: 'Alumni Door Verification', description: "Asks each alumni ticket for the attendee's name and Graduation Year, shows it on the door scanner, and turns on Hold & Verify for that ticket type.", needsTicketType: true },
   { key: 'merch_shirt_size', title: 'Merch / T-Shirt Size', description: 'Shirt Size: S, M, L, XL or 2XL.' },
 ]
 
@@ -314,8 +314,8 @@ function SalesToolsSession({ eventId, identity }) {
       const response = await send(request.config)
       if (!request.current()) return
       if (!clearPending()) return
-      complete(response)
-      setNotice(`${label} confirmed. Refreshing saved data.`)
+      const customNotice = complete(response)
+      setNotice(typeof customNotice === 'string' && customNotice ? customNotice : `${label} confirmed. Refreshing saved data.`)
       await load()
     } catch (requestError) {
       if (!request.current()) return
@@ -353,8 +353,18 @@ function SalesToolsSession({ eventId, identity }) {
       setError('Choose the alumni ticket type in "Ask these questions for" first, so other tickets are not asked.')
       return
     }
+    const selectedTicketType = (event?.ticket_types || []).find(type => String(type.id) === String(templateTicketTypeId))
     return mutate(`${template.title} template`, permission('manage_events'), config => apiClient.post(`/organizer/events/${eventId}/registration_questions/apply_template`,
-      { template: template.key, ticket_type_id: templateTicketTypeId ? Number(templateTicketTypeId) : null }, config), undefined, { definiteConflicts: true })
+      { template: template.key, ticket_type_id: templateTicketTypeId ? Number(templateTicketTypeId) : null }, config), response => {
+      if (template.key === 'alumni_door_verification') {
+        const ticketName = selectedTicketType?.name ? `"${selectedTicketType.name}"` : 'the selected ticket type'
+        const verifyEnabled = response?.data?.ticket_type?.door_check_mode !== 'instant'
+        return verifyEnabled
+          ? `${template.title} template confirmed. Hold & Verify is now on for ${ticketName}. Refreshing saved data.`
+          : `${template.title} template confirmed for ${ticketName}. Refreshing saved data.`
+      }
+      return undefined
+    }, { definiteConflicts: true })
   }
   const toggleQuestionActive = item => {
     const nextActive = item.active === false

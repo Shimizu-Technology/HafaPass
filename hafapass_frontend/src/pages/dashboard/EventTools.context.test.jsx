@@ -531,14 +531,22 @@ it('adds one-click starter templates, scoping alumni door verification to the ch
   await screen.findByText(/FD Team Registration template confirmed/)
 
   apiClient.post.mockClear()
+  expect(screen.getByText(/turns on Hold & Verify for that ticket type/i)).toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Add Alumni Door Verification template' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('Choose the alumni ticket type')
   expect(apiClient.post).not.toHaveBeenCalled()
   await user.selectOptions(screen.getByLabelText('Ask these questions for'), 'Free Alumni')
+  apiClient.post.mockResolvedValueOnce({
+    data: {
+      registration_questions: [],
+      skipped_prompts: [],
+      ticket_type: { id: 18, attendee_info_mode: 'name_only', door_check_mode: 'verify', door_alert_label: 'FREE ALUMNI — CHECK ID' },
+    },
+  })
   await user.click(screen.getByRole('button', { name: 'Add Alumni Door Verification template' }))
   await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/organizer/events/11/registration_questions/apply_template',
     { template: 'alumni_door_verification', ticket_type_id: 18 }, expect.anything()))
-  await screen.findByText(/Alumni Door Verification template confirmed/)
+  await screen.findByText(/Alumni Door Verification template confirmed\. Hold & Verify is now on for "Free Alumni"\./)
 
   await user.click(screen.getByRole('button', { name: 'Add Merch / T-Shirt Size template' }))
   await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/organizer/events/11/registration_questions/apply_template',
