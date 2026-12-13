@@ -23,7 +23,7 @@ module Api
           render json: { error: error.message, recovery_required: recovery_required }, status: :conflict
         end
 
-        rescue_from Sponsors::PackageManager::Forbidden do |error|
+        rescue_from Sponsors::PackageManager::Forbidden, Sponsors::PackageReport::Forbidden do |error|
           render json: { error: error.message }, status: :forbidden
         end
 
@@ -51,18 +51,10 @@ module Api
         end
 
         def report
-          selling = @package.selling_events.to_a
-          perms_by_event_id = selling.empty? ? {} : OrganizationAuthorization.permissions_for_events(
-            user: current_user, organization: current_organization, events: selling
-          )
-          unless selling.all? { |evt| perms_by_event_id.dig(evt.id, :manage_inventory) }
-            return render json: { error: "You do not have permission to perform this action" }, status: :forbidden
-          end
-
-          permitted_recipient_event_ids = selling.select { |evt| perms_by_event_id.dig(evt.id, :view_attendees) }.map(&:id)
           result = Sponsors::PackageReport.call(
             @package,
-            permitted_recipient_event_ids: permitted_recipient_event_ids,
+            organization: current_organization,
+            user: current_user,
             include_recipients: true
           )
 

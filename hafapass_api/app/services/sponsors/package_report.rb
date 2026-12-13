@@ -2,6 +2,8 @@
 
 module Sponsors
   class PackageReport
+    class Forbidden < StandardError; end
+
     ACTIVE_STATUSES = %w[issued checked_in].freeze
     SINGLE_PACKAGE_JSON_FIELDS = %i[
       id sponsor_id name state claim_deadline_at event_id event_series_id closed_at
@@ -14,12 +16,21 @@ module Sponsors
     ].freeze
 
     class << self
-      def call(package, permitted_recipient_event_ids: nil, include_recipients: true)
-        permitted_ids = normalize_event_ids(permitted_recipient_event_ids)
+      def call(package, organization: nil, user: nil, permitted_recipient_event_ids: nil, include_recipients: true)
+        package_id = package.is_a?(SponsorPackage) ? package.id : package
+        explicit_permitted_ids = normalize_event_ids(permitted_recipient_event_ids)
 
         with_consistent_snapshot do
-          snapshot_package = SponsorPackage.includes(:sponsor).find_by(id: package.id)
-          raise ActiveRecord::RecordNotFound, "SponsorPackage #{package.id} not found" unless snapshot_package
+          scope = organization ? organization.sponsor_packages : SponsorPackage
+          snapshot_package = scope.includes(:sponsor).find_by(id: package_id)
+          raise ActiveRecord::RecordNotFound, "SponsorPackage #{package_id} not found" unless snapshot_package
+
+          org = organization || (snapshot_package.organization if user)
+          permitted_ids = if user && org
+            authorize_single_package!(snapshot_package, organization: org, user: user)
+          else
+            explicit_permitted_ids
+          end
 
           built = new(
             packages: [snapshot_package],
@@ -71,6 +82,14 @@ module Sponsors
           .joins("LEFT OUTER JOIN sponsor_claims ON sponsor_claims.id = orders.sponsor_claim_id")
           .where(inventory_allocation_id: allocation_ids, parent_ticket_id: nil, status: ACTIVE_STATUSES)
           .where("tickets.created_at >= sponsor_package_lines.created_at")
+          .where(
+            "NOT EXISTS (" \
+            "SELECT 1 FROM guest_list_entries gle " \
+            "WHERE gle.order_id = tickets.order_id " \
+            "AND gle.inventory_allocation_id = tickets.inventory_allocation_id " \
+            "AND gle.created_at < sponsor_package_lines.created_at" \
+            ")"
+          )
           .where(orders: { source: Order::COMP_SOURCES })
           .where("orders.sponsor_claim_id IS NULL OR sponsor_claims.status = :completed",
             completed: SponsorClaim.statuses[:completed])
@@ -126,7 +145,7 @@ module Sponsors
 
         with_consistent_snapshot do
           snapshot_sponsor = org.sponsors.find(sponsor_id)
-          all_packages = org.sponsor_packages.where(sponsor_id: snapshot_sponsor.id).order(:name, :id).to_a
+          all_packages = load_sponsor_packages(org, snapshot_sponsor)
           authorized_packages = user ? filter_authorized_packages(all_packages, organization: org, user: user) : all_packages
 
           built = if authorized_packages.empty?
@@ -174,6 +193,37 @@ module Sponsors
             include_recipients: include_recipients,
             package_json_fields: ROLLUP_PACKAGE_JSON_FIELDS
           ).build
+        end
+      end
+
+      def load_sponsor_packages(organization, sponsor)
+        organization.sponsor_packages.where(sponsor_id: sponsor.id).order(:name, :id).to_a
+      end
+
+      def authorize_single_package!(package, organization:, user:)
+        unless OrganizationAuthorization.allowed?(user: user, organization: organization, permission: :manage_inventory)
+          raise Forbidden, "You do not have permission to perform this action"
+        end
+
+        selling = snapshot_selling_events(package, organization: organization)
+        perms_by_event_id = selling.empty? ? {} : OrganizationAuthorization.permissions_for_events(
+          user: user, organization: organization, events: selling
+        )
+        unless selling.all? { |evt| perms_by_event_id.dig(evt.id, :manage_inventory) }
+          raise Forbidden, "You do not have permission to perform this action"
+        end
+
+        selling.select { |evt| perms_by_event_id.dig(evt.id, :view_attendees) }.map(&:id).to_set
+      end
+
+      def snapshot_selling_events(package, organization:)
+        if package.event_id
+          organization.events.where(id: package.event_id).to_a
+        elsif package.event_series_id
+          event_ids = EventSeriesMembership.where(event_series_id: package.event_series_id).pluck(:event_id)
+          event_ids.empty? ? [] : organization.events.where(id: event_ids).to_a
+        else
+          []
         end
       end
 
@@ -252,7 +302,7 @@ module Sponsors
       pre_link_ticket_alloc_ids = load_pre_link_ticket_alloc_ids(allocation_ids)
       night_admissions = load_night_admissions(root_tickets)
 
-      night_event_ids = night_admissions.values.flat_map(&:keys).uniq
+      night_event_ids = night_admissions.values.flat_map(&:keys).uniq.sort
       @night_events = night_event_ids.empty? ? {} : Event.where(id: night_event_ids).index_by(&:id)
 
       permitted_alloc_ids = if @include_recipients
@@ -346,6 +396,7 @@ module Sponsors
           completed: SponsorClaim.statuses[:completed])
         .select(:id, :inventory_allocation_id, :event_id, :ticket_type_id, :parent_ticket_id, :status, :face_value_cents)
         .includes(:ticket_type)
+        .order(:id)
         .group_by(&:inventory_allocation_id)
     end
 

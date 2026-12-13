@@ -793,7 +793,9 @@ describe('Sponsors workspace', () => {
     function expectCounter(container, label, value) {
       const dt = within(container).getAllByText(label).find(el => el.tagName === 'DT')
       expect(dt).toBeTruthy()
-      expect(dt.parentElement.querySelector('dd')).toHaveTextContent(String(value))
+      const dd = dt.parentElement.querySelector('dd')
+      expect(dd).toBeTruthy()
+      expect(dd.textContent.trim()).toBe(String(value))
     }
 
     function expectNightRow(table, nightName, { scannable, checkedIn, noShow }) {

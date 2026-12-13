@@ -485,6 +485,55 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       expect(response.parsed_body["has_unreconciled_lines"]).to eq(false)
     end
 
+    it "omits recipients from pre-link guest assignments redeemed after linking while keeping post-link guest assignments and totals intact" do
+      legacy_hold = hold_for(type, quantity: 6)
+      pre_link_time = 2.hours.ago
+      pre_link_entry = legacy_hold.guest_list_entries.create!(
+        event: event, ticket_type: type,
+        guest_name: "Legacy Pre-Link Assignee", guest_email: "legacy-assignee@example.test",
+        quantity: 1, created_at: pre_link_time, updated_at: pre_link_time
+      )
+
+      legacy_package = package_for(event: event, name: "Legacy Guest Assignment Package")
+      SponsorPackageLine.create!(
+        sponsor_package: legacy_package, event: event, ticket_type: type, inventory_allocation: legacy_hold
+      )
+      legacy_hold.update_column(:sponsor_package_id, legacy_package.id)
+      legacy_package.update_column(:state, SponsorPackage.states[:open])
+
+      # Redeem the pre-link guest assignment AFTER linking (post-link ticket tied to pre-link guest_list_entry)
+      post "/api/v1/organizer/events/#{event.id}/guest_list/#{pre_link_entry.id}/redeem",
+        headers: owner_headers, as: :json
+      expect(response).to have_http_status(:ok)
+
+      # Assign and redeem a post-link guest assignment on the same linked hold
+      post_link_entry = Sponsors::PackageManager.new(legacy_package.reload, actor: user).assign!(
+        legacy_hold.reload,
+        guest_name: "Post-Link Sponsor Assignee", guest_email: "post-link-assignee@example.test", quantity: 1
+      )
+      post "/api/v1/organizer/events/#{event.id}/guest_list/#{post_link_entry.id}/redeem",
+        headers: owner_headers, as: :json
+      expect(response).to have_http_status(:ok)
+
+      get report_url(legacy_package), headers: owner_headers
+      expect(response).to have_http_status(:ok)
+
+      body = response.parsed_body
+      expect(body["has_unreconciled_lines"]).to eq(true)
+      line = body["lines"].sole
+      expect(line["unreconciled_pre_link_activity"]).to eq(true)
+      expect(line["can_view_recipients"]).to eq(true)
+      expect(line["held"]).to eq(6)
+      expect(line["assigned"]).to eq(2)
+      expect(line["gross_issued"]).to eq(2)
+      expect(line["net_issued"]).to eq(2)
+      expect(line["unclaimed"]).to eq(4)
+      expect(line["recipients"].map { |r| [r["name"], r["email"], r["source"]] }).to eq([
+        ["Post-Link Sponsor Assignee", "post-link-assignee@example.test", "named_comp"]
+      ])
+      expect(response.body).not_to include("Legacy Pre-Link Assignee", "legacy-assignee@example.test")
+    end
+
     it "counts lead-override admissions as checked in" do
       package = package_for(event: event)
       hold = hold_for(type, quantity: 4)
@@ -1213,6 +1262,10 @@ RSpec.describe "Sponsor package report MVCC snapshot consistency", :non_transact
     rollup_before_body = response.parsed_body
     expect(rollup_before_body["packages"].sole["package"]["state"]).to eq("draft")
     expect(rollup_before_body["packages"].sole["lines"].sole["gross_issued"]).to eq(0)
+    expect(rollup_before_body["total_packages_count"]).to eq(1)
+    expect(rollup_before_body["included_packages_count"]).to eq(1)
+    expect(rollup_before_body["omitted_packages_count"]).to eq(0)
+    expect(rollup_before_body["partial"]).to eq(false)
 
     # Subsequent rollup request sees BOTH open AND gross_issued: 1
     get "/api/v1/organizer/sponsors/#{rollup_sponsor.id}/report", headers: owner_headers
@@ -1220,10 +1273,158 @@ RSpec.describe "Sponsor package report MVCC snapshot consistency", :non_transact
     rollup_after_body = response.parsed_body
     expect(rollup_after_body["packages"].sole["package"]["state"]).to eq("open")
     expect(rollup_after_body["packages"].sole["lines"].sole["gross_issued"]).to eq(1)
+    expect(rollup_after_body["total_packages_count"]).to eq(1)
+    expect(rollup_after_body["included_packages_count"]).to eq(1)
+    expect(rollup_after_body["omitted_packages_count"]).to eq(0)
+    expect(rollup_after_body["partial"]).to eq(false)
 
     # Passing a stale in-memory draft record to for_sponsor also reloads inside the snapshot
     reloaded_rollup = Sponsors::PackageReport.for_sponsor([stale_draft_pkg], include_recipients: false)
     expect(reloaded_rollup[:packages].sole[:package]["state"]).to eq("open")
     expect(reloaded_rollup[:packages].sole[:lines].sole[:gross_issued]).to eq(1)
+  end
+
+  it "authorizes single-package report inside the snapshot when permissions are revoked before the snapshot starts" do
+    package, hold, _raw_token = setup_claimable_package!(
+      name: "Auth Race Package", ticket_type: type, hold_name: "Auth Race Hold", quantity: 4
+    )
+    Sponsors::CompIssuer.call(
+      package: package, actor: user,
+      idempotency_key: "auth-race-comp-1",
+      recipients: [{
+        "name" => "Confidential Sponsor Guest", "email" => "confidential@example.test",
+        "lines" => [{ "allocation_id" => hold.id, "quantity" => 1 }]
+      }]
+    )
+
+    # 1. Revoking view_attendees right before the report snapshot starts omits recipient PII without calling batch_recipients
+    attendee_revoked_user = create(:user)
+    create(:organization_membership, organization: organization, user: attendee_revoked_user, role: :manager)
+    assignment = organization.event_staff_assignments.create!(
+      event: event, user: attendee_revoked_user, role: :box_office, status: :active
+    )
+
+    allow(OrganizationAuthorization).to receive(:permissions_for_events).and_call_original
+    allow(OrganizationAuthorization).to receive(:permissions_for_events)
+      .with(hash_including(user: attendee_revoked_user, organization: organization)) do |events:, **|
+        expect(ActiveRecord::Base.connection.open_transactions).to be > 0
+        can_view = organization.event_staff_assignments.where(user: attendee_revoked_user, event_id: event.id).effective.exists?
+        events.index_by(&:id).transform_values { { manage_inventory: true, view_attendees: can_view } }
+      end
+
+    view_revoked = false
+    allow(Sponsors::PackageReport).to receive(:call).and_wrap_original do |original, *args, **kwargs|
+      unless view_revoked
+        view_revoked = true
+        worker = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            EventStaffAssignment.find(assignment.id).update!(status: :revoked)
+          end
+        end
+        Timeout.timeout(10) { worker.value }
+      end
+      original.call(*args, **kwargs)
+    end
+
+    expect(Sponsors::PackageReport).not_to receive(:batch_recipients)
+    get "/api/v1/organizer/sponsor_packages/#{package.id}/report",
+      headers: auth_headers(attendee_revoked_user).merge("X-Organization-Id" => organization.id.to_s)
+    expect(response).to have_http_status(:ok)
+    body = response.parsed_body
+    expect(body["can_view_recipients"]).to eq(false)
+    expect(body["lines"].sole["can_view_recipients"]).to eq(false)
+    expect(body["lines"].sole).not_to have_key("recipients")
+    expect(response.body).not_to include("Confidential Sponsor Guest", "confidential@example.test")
+
+    # 2. Revoking manage_inventory (membership revoked) right before the report snapshot starts returns 403 Forbidden
+    revoked_manager = create(:user)
+    membership = create(:organization_membership, organization: organization, user: revoked_manager, role: :manager)
+
+    inventory_revoked = false
+    allow(Sponsors::PackageReport).to receive(:call).and_wrap_original do |original, *args, **kwargs|
+      unless inventory_revoked
+        inventory_revoked = true
+        worker = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            OrganizationMembership.find(membership.id).update!(status: :revoked)
+          end
+        end
+        Timeout.timeout(10) { worker.value }
+      end
+      original.call(*args, **kwargs)
+    end
+
+    get "/api/v1/organizer/sponsor_packages/#{package.id}/report",
+      headers: auth_headers(revoked_manager).merge("X-Organization-Id" => organization.id.to_s)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["error"]).to eq("You do not have permission to perform this action")
+    expect(response.body).not_to include("Confidential Sponsor Guest", "confidential@example.test")
+  end
+
+  it "keeps rollup package list and scope counts snapshot-consistent when a new package and scope change commit mid-snapshot" do
+    rollup_sponsor = organization.sponsors.create!(name: "Scope Race Sponsor")
+    event2 = create(:event, :published, organizer_profile: profile, max_capacity: 100)
+    series = create(:event_series, organization: organization)
+    series.event_series_memberships.create!(event: event, role: :regular_night, position: 0)
+
+    pkg_visible = organization.sponsor_packages.create!(
+      name: "Visible Package", sponsor: rollup_sponsor, event: event, claim_deadline_at: deadline
+    )
+    pkg_series = organization.sponsor_packages.create!(
+      name: "Series Package", sponsor: rollup_sponsor, event_series: series, claim_deadline_at: deadline
+    )
+
+    partial_user = create(:user)
+    create(:organization_membership, organization: organization, user: partial_user, role: :manager)
+    partial_headers = auth_headers(partial_user).merge("X-Organization-Id" => organization.id.to_s)
+
+    allow(OrganizationAuthorization).to receive(:permissions_for_events).and_call_original
+    allow(OrganizationAuthorization).to receive(:permissions_for_events)
+      .with(hash_including(user: partial_user, organization: organization))
+      .and_return(
+        event.id => { manage_inventory: true, view_attendees: true },
+        event2.id => { manage_inventory: false, view_attendees: false }
+      )
+
+    new_pkg = nil
+    mutated = false
+    allow(Sponsors::PackageReport).to receive(:load_sponsor_packages).and_wrap_original do |original, *args|
+      unless mutated
+        mutated = true
+        expect(ActiveRecord::Base.connection.open_transactions).to be > 0
+        worker = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            new_pkg = organization.sponsor_packages.create!(
+              name: "Concurrent New Package", sponsor: rollup_sponsor, event: event, claim_deadline_at: deadline
+            )
+            series.event_series_memberships.create!(event: event2, role: :regular_night, position: 1)
+          end
+        end
+        Timeout.timeout(10) { worker.value }
+      end
+      original.call(*args)
+    end
+
+    # In-flight request pinned its snapshot at sponsor lookup BEFORE the concurrent package & series scope commits
+    get "/api/v1/organizer/sponsors/#{rollup_sponsor.id}/report", headers: partial_headers
+    expect(response).to have_http_status(:ok)
+    before_body = response.parsed_body
+    expect(before_body["packages"].map { |p| p["package"]["id"] }).to eq([pkg_series.id, pkg_visible.id])
+    expect(before_body["total_packages_count"]).to eq(2)
+    expect(before_body["included_packages_count"]).to eq(2)
+    expect(before_body["omitted_packages_count"]).to eq(0)
+    expect(before_body["partial"]).to eq(false)
+
+    expect(new_pkg).to be_present
+
+    # Fresh subsequent request sees both the new package AND the series scope change omitting pkg_series
+    get "/api/v1/organizer/sponsors/#{rollup_sponsor.id}/report", headers: partial_headers
+    expect(response).to have_http_status(:ok)
+    after_body = response.parsed_body
+    expect(after_body["packages"].map { |p| p["package"]["id"] }).to eq([new_pkg.id, pkg_visible.id])
+    expect(after_body["total_packages_count"]).to eq(3)
+    expect(after_body["included_packages_count"]).to eq(2)
+    expect(after_body["omitted_packages_count"]).to eq(1)
+    expect(after_body["partial"]).to eq(true)
   end
 end
