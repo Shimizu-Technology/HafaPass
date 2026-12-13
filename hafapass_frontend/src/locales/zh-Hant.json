@@ -308,6 +308,7 @@
     "admissionsByNight": "各場次入場統計（總計）",
     "packagesBreakdown": "依方案與票種明細",
     "partialScopeNotice": "部分檢視：依據您的活動權限，已排除 {{count}} 個方案。",
+    "unreconciledPreLinkNotice": "存在未核對紀錄：一個或多個預留名額在關聯至此方案之前已有票券或賓客紀錄。關聯前的領票人已從領票人清單中排除，庫存總計可能包含關聯前的預留紀錄。",
     "night": "場次",
     "scannable": "可掃描",
     "checkedIn": "已入場",

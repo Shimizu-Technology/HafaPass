@@ -790,6 +790,21 @@ describe('Sponsors workspace', () => {
       can_view_recipients: true,
     }
 
+    function expectCounter(container, label, value) {
+      const dt = within(container).getAllByText(label).find(el => el.tagName === 'DT')
+      expect(dt).toBeTruthy()
+      expect(dt.parentElement.querySelector('dd')).toHaveTextContent(String(value))
+    }
+
+    function expectNightRow(table, nightName, { scannable, checkedIn, noShow }) {
+      const row = within(table).getAllByRole('row').find(r => within(r).queryByText(nightName))
+      expect(row).toBeTruthy()
+      const cells = within(row).getAllByRole('cell')
+      expect(cells.map(c => c.textContent)).toEqual([
+        nightName, String(scannable), String(checkedIn), String(noShow),
+      ])
+    }
+
     it('loads and displays reconciliation counters, per-night admissions, and face value', async () => {
       const user = userEvent.setup()
       detail = { ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [line] }
@@ -799,11 +814,25 @@ describe('Sponsors workspace', () => {
       })
       mount()
       await user.click(await screen.findByRole('button', { name: 'Reconciliation report' }))
-      await waitFor(() => expect(screen.getByRole('heading', { name: 'Reconciliation report' })).toBeVisible())
+      const heading = await screen.findByRole('heading', { name: 'Reconciliation report' })
+      const reportSection = heading.closest('section')
+      const totalsList = reportSection.querySelector('dl')
+      const totalsTable = reportSection.querySelector('table')
 
-      expect(screen.getAllByText('$200.00').length).toBeGreaterThanOrEqual(1)
-      expect(screen.getByText(/Face value is the ticket price/)).toBeVisible()
-      expect(screen.getAllByText('Opening night').length).toBeGreaterThanOrEqual(1)
+      expectCounter(totalsList, 'Held', 10)
+      expectCounter(totalsList, 'Assigned', 4)
+      expectCounter(totalsList, 'Claimed', 2)
+      expectCounter(totalsList, 'Gross issued', 5)
+      expectCounter(totalsList, 'Corrections', 1)
+      expectCounter(totalsList, 'Returned', 0)
+      expectCounter(totalsList, 'Net issued', 4)
+      expectCounter(totalsList, 'Unclaimed', 3)
+      expectCounter(totalsList, 'Released', 0)
+      expectCounter(totalsList, 'Checked in', 3)
+      expectCounter(totalsList, 'No-show', 1)
+      expectCounter(totalsList, 'Face value', '$200.00')
+      expect(within(reportSection).getByText(/Face value is the ticket price/)).toBeVisible()
+      expectNightRow(totalsTable, 'Opening night', { scannable: 4, checkedIn: 3, noShow: 1 })
     })
 
     it('shows report even when claims are off', async () => {
@@ -933,26 +962,74 @@ describe('Sponsors workspace', () => {
       await user.click(screen.getByRole('button', { name: 'Sponsor summary' }))
 
       const summary = await screen.findByRole('region', { name: 'Sponsor summary' })
-      expect(within(summary).getByText('$550.00')).toBeVisible()
+      const totalsList = summary.querySelector('dl')
+      const totalsTable = summary.querySelector('table')
+
+      expectCounter(totalsList, 'Held', 16)
+      expectCounter(totalsList, 'Assigned', 4)
+      expectCounter(totalsList, 'Claimed', 5)
+      expectCounter(totalsList, 'Gross issued', 9)
+      expectCounter(totalsList, 'Corrections', 1)
+      expectCounter(totalsList, 'Returned', 1)
+      expectCounter(totalsList, 'Net issued', 7)
+      expectCounter(totalsList, 'Unclaimed', 4)
+      expectCounter(totalsList, 'Released', 1)
+      expectCounter(totalsList, 'Checked in', 7)
+      expectCounter(totalsList, 'No-show', 4)
+      expectCounter(totalsList, 'Face value', '$550.00')
       expect(within(summary).getByText(/Face value is the ticket price/)).toBeVisible()
+      expectNightRow(totalsTable, 'Night 1', { scannable: 4, checkedIn: 3, noShow: 1 })
+      expectNightRow(totalsTable, 'Night 2', { scannable: 7, checkedIn: 4, noShow: 3 })
+
       expect(within(summary).getByText('Breakdown by package and ticket type')).toBeVisible()
       expect(within(summary).getByText('VIP Opening Package')).toBeVisible()
       expect(within(summary).getByText('Finals Package')).toBeVisible()
       expect(within(summary).getByText('Night 1 · VIP Pass')).toBeVisible()
       expect(within(summary).getByText('Night 2 · General Admission')).toBeVisible()
-      expect(within(summary).getAllByText('Night 1').length).toBeGreaterThanOrEqual(1)
-      expect(within(summary).getAllByText('Night 2').length).toBeGreaterThanOrEqual(1)
-      expect(within(summary).getAllByText('Held').length).toBeGreaterThanOrEqual(1)
-      expect(within(summary).getAllByText('Assigned').length).toBeGreaterThanOrEqual(1)
-      expect(within(summary).getAllByText('Claimed').length).toBeGreaterThanOrEqual(1)
-      expect(within(summary).getAllByText('Gross issued').length).toBeGreaterThanOrEqual(1)
-      expect(within(summary).getAllByText('Corrections').length).toBeGreaterThanOrEqual(1)
-      expect(within(summary).getAllByText('Returned').length).toBeGreaterThanOrEqual(1)
-      expect(within(summary).getAllByText('Net issued').length).toBeGreaterThanOrEqual(1)
-      expect(within(summary).getAllByText('Unclaimed').length).toBeGreaterThanOrEqual(1)
-      expect(within(summary).getAllByText('Released').length).toBeGreaterThanOrEqual(1)
-      expect(within(summary).getAllByText('Checked in').length).toBeGreaterThanOrEqual(1)
-      expect(within(summary).getAllByText('No-show').length).toBeGreaterThanOrEqual(1)
+    })
+
+    it('renders unreconciled pre-link activity warning in package report and sponsor summary', async () => {
+      const user = userEvent.setup()
+      detail = { ...detail, state: 'open', accepts_assignments: true, eligible_holds: [], lines: [line] }
+      const unreconciledPkgReport = {
+        ...reportData,
+        has_unreconciled_lines: true,
+        lines: [{ ...reportData.lines[0], unreconciled_pre_link_activity: true }],
+      }
+      const unreconciledSponsorReport = {
+        sponsor: { id: 3, name: 'Demo Sponsor' },
+        total_packages_count: 1,
+        included_packages_count: 1,
+        omitted_packages_count: 0,
+        partial: false,
+        has_unreconciled_lines: true,
+        packages: [{
+          package: { id: 5, name: 'Two-night package', state: 'open' },
+          lines: [{ ...reportData.lines[0], unreconciled_pre_link_activity: true }],
+        }],
+        totals: reportData.totals,
+      }
+
+      apiClient.get.mockImplementation(async url => {
+        if (url === '/organizer/sponsor_packages/5/report') return { data: unreconciledPkgReport }
+        if (url === '/organizer/sponsors/3/report') return { data: unreconciledSponsorReport }
+        return { data: url.startsWith('/organizer/sponsor_packages') ? detail : directory }
+      })
+
+      mount()
+      await user.click(await screen.findByRole('button', { name: 'Reconciliation report' }))
+      const heading = await screen.findByRole('heading', { name: 'Reconciliation report' })
+      const reportSection = heading.closest('section')
+      expect(within(reportSection).getByRole('note')).toHaveTextContent(
+        /Unreconciled activity: one or more holds had tickets or guest entries created before linking/,
+      )
+
+      await user.click(screen.getByText('Sponsor directory'))
+      await user.click(screen.getByRole('button', { name: 'Sponsor summary' }))
+      const summary = await screen.findByRole('region', { name: 'Sponsor summary' })
+      expect(within(summary).getByRole('note')).toHaveTextContent(
+        /Unreconciled activity: one or more holds had tickets or guest entries created before linking/,
+      )
     })
 
     it('shows a partial-scope notice when sponsor summary omits packages outside event permissions', async () => {

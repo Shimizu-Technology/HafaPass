@@ -46,24 +46,22 @@ module Api
         end
 
         def report
-          sponsor = current_organization.sponsors.find(params[:id])
-          packages = current_organization.sponsor_packages.where(sponsor: sponsor).order(:name, :id).to_a
-
-          authorized_packages = filter_authorized_packages(packages)
-          total_packages_count = packages.size
-          included_packages_count = authorized_packages.size
-          omitted_packages_count = total_packages_count - included_packages_count
-
-          result = Sponsors::PackageReport.for_sponsor(authorized_packages, include_recipients: false)
+          result = Sponsors::PackageReport.for_sponsor(
+            params[:id],
+            organization: current_organization,
+            user: current_user,
+            include_recipients: false
+          )
           response.headers["Cache-Control"] = "private, no-store"
           render json: {
-            sponsor: sponsor.as_json(only: %i[id name]),
+            sponsor: result[:sponsor],
             packages: result[:packages],
             totals: result[:totals],
-            total_packages_count: total_packages_count,
-            included_packages_count: included_packages_count,
-            omitted_packages_count: omitted_packages_count,
-            partial: omitted_packages_count.positive?
+            has_unreconciled_lines: result[:has_unreconciled_lines],
+            total_packages_count: result[:total_packages_count],
+            included_packages_count: result[:included_packages_count],
+            omitted_packages_count: result[:omitted_packages_count],
+            partial: result[:partial]
           }
         end
 
@@ -88,33 +86,6 @@ module Api
 
         def sponsor_json(sponsor)
           sponsor.as_json(only: %i[id name contact_name contact_email contact_phone tier agreement_reference archived_at])
-        end
-
-        def filter_authorized_packages(packages)
-          return [] if packages.empty?
-
-          direct_event_ids = packages.filter_map(&:event_id).uniq
-          series_ids = packages.filter_map(&:event_series_id).uniq
-          series_event_ids_by_series = if series_ids.empty?
-            {}
-          else
-            EventSeriesMembership.where(event_series_id: series_ids)
-              .pluck(:event_series_id, :event_id)
-              .group_by(&:first)
-              .transform_values { |rows| rows.map(&:last) }
-          end
-
-          all_event_ids = (direct_event_ids + series_event_ids_by_series.values.flatten).uniq
-          events_by_id = all_event_ids.empty? ? {} : current_organization.events.where(id: all_event_ids).index_by(&:id)
-          perms_by_event_id = events_by_id.empty? ? {} : OrganizationAuthorization.permissions_for_events(
-            user: current_user, organization: current_organization, events: events_by_id.values
-          )
-
-          packages.select do |pkg|
-            selling_ids = pkg.event_id ? [pkg.event_id] : series_event_ids_by_series.fetch(pkg.event_series_id, [])
-            selling = selling_ids.filter_map { |eid| events_by_id[eid] }
-            selling.all? { |evt| perms_by_event_id.dig(evt.id, :manage_inventory) }
-          end
         end
       end
     end

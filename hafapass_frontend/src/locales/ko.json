@@ -389,6 +389,7 @@
     "admissionsByNight": "회차별 입장 현황(합계)",
     "packagesBreakdown": "패키지 및 티켓 유형별 내역",
     "partialScopeNotice": "부분 보기: 이벤트 권한에 따라 {{count}}개 패키지가 제외되었습니다.",
+    "unreconciledPreLinkNotice": "미대조 내역 있음: 하나 이상의 보유 수량에 이 패키지와 연결되기 전에 생성된 티켓 또는 게스트 등록이 포함되어 있습니다. 연결 이전 수령인은 수령인 목록에서 제외되며, 재고 합계에는 이전 보유 내역이 포함될 수 있습니다.",
     "night": "회차",
     "scannable": "스캔 가능",
     "checkedIn": "입장 완료",

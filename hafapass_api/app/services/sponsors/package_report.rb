@@ -3,42 +3,63 @@
 module Sponsors
   class PackageReport
     ACTIVE_STATUSES = %w[issued checked_in].freeze
+    SINGLE_PACKAGE_JSON_FIELDS = %i[
+      id sponsor_id name state claim_deadline_at event_id event_series_id closed_at
+    ].freeze
+    ROLLUP_PACKAGE_JSON_FIELDS = %i[
+      id name state claim_deadline_at event_id event_series_id
+    ].freeze
     REPORT_SUM_FIELDS = %i[
       held assigned claimed gross_issued corrections returned net_issued unclaimed released face_value_cents
     ].freeze
 
     class << self
       def call(package, permitted_recipient_event_ids: nil, include_recipients: true)
-        result = for_sponsor(
-          [package],
-          permitted_recipient_event_ids: permitted_recipient_event_ids,
-          include_recipients: include_recipients
-        )
-        lines = result.fetch(:packages).first&.fetch(:lines) || []
-        {
-          lines: lines,
-          totals: result.fetch(:totals),
-          # Compatibility aggregate: true only when lines exist and every line permits
-          # recipient viewing; the Organizer UI gates each line via line[:can_view_recipients].
-          can_view_recipients: lines.any? && lines.all? { |line| line[:can_view_recipients] }
-        }
-      end
-
-      def for_sponsor(packages, permitted_recipient_event_ids: nil, include_recipients: false)
-        package_list = Array(packages)
-        if package_list.empty?
-          return { packages: [], totals: build_totals([]) }
-        end
-
         permitted_ids = normalize_event_ids(permitted_recipient_event_ids)
 
         with_consistent_snapshot do
-          builder = new(
-            packages: package_list,
+          snapshot_package = SponsorPackage.includes(:sponsor).find_by(id: package.id)
+          raise ActiveRecord::RecordNotFound, "SponsorPackage #{package.id} not found" unless snapshot_package
+
+          built = new(
+            packages: [snapshot_package],
             permitted_recipient_event_ids: permitted_ids,
+            include_recipients: include_recipients,
+            package_json_fields: SINGLE_PACKAGE_JSON_FIELDS
+          ).build
+
+          package_entry = built.fetch(:packages).first
+          lines = package_entry&.fetch(:lines) || []
+          {
+            package: package_entry.fetch(:package),
+            sponsor: snapshot_package.sponsor.as_json(only: %i[id name]),
+            lines: lines,
+            totals: built.fetch(:totals),
+            has_unreconciled_lines: built.fetch(:has_unreconciled_lines),
+            # Compatibility aggregate: true only when lines exist and every line permits
+            # recipient viewing; the Organizer UI gates each line via line[:can_view_recipients].
+            can_view_recipients: lines.any? && lines.all? { |line| line[:can_view_recipients] }
+          }
+        end
+      end
+
+      def for_sponsor(target, organization: nil, user: nil, permitted_recipient_event_ids: nil, include_recipients: false)
+        permitted_ids = normalize_event_ids(permitted_recipient_event_ids)
+
+        if sponsor_lookup_target?(target, organization)
+          build_for_sponsor_lookup(
+            target,
+            organization: organization,
+            user: user,
+            permitted_ids: permitted_ids,
             include_recipients: include_recipients
           )
-          builder.build
+        else
+          build_for_package_list(
+            target,
+            permitted_ids: permitted_ids,
+            include_recipients: include_recipients
+          )
         end
       end
 
@@ -46,8 +67,10 @@ module Sponsors
         return {} if allocation_ids.empty?
 
         Ticket.joins(:order)
+          .joins("INNER JOIN sponsor_package_lines ON sponsor_package_lines.inventory_allocation_id = tickets.inventory_allocation_id")
           .joins("LEFT OUTER JOIN sponsor_claims ON sponsor_claims.id = orders.sponsor_claim_id")
           .where(inventory_allocation_id: allocation_ids, parent_ticket_id: nil, status: ACTIVE_STATUSES)
+          .where("tickets.created_at >= sponsor_package_lines.created_at")
           .where(orders: { source: Order::COMP_SOURCES })
           .where("orders.sponsor_claim_id IS NULL OR sponsor_claims.status = :completed",
             completed: SponsorClaim.statuses[:completed])
@@ -93,6 +116,94 @@ module Sponsors
 
       private
 
+      def sponsor_lookup_target?(target, organization)
+        target.is_a?(Sponsor) || (organization.present? && (target.is_a?(Integer) || target.is_a?(String)))
+      end
+
+      def build_for_sponsor_lookup(target, organization:, user:, permitted_ids:, include_recipients:)
+        org = organization || target.organization
+        sponsor_id = target.is_a?(Sponsor) ? target.id : target
+
+        with_consistent_snapshot do
+          snapshot_sponsor = org.sponsors.find(sponsor_id)
+          all_packages = org.sponsor_packages.where(sponsor_id: snapshot_sponsor.id).order(:name, :id).to_a
+          authorized_packages = user ? filter_authorized_packages(all_packages, organization: org, user: user) : all_packages
+
+          built = if authorized_packages.empty?
+            { packages: [], totals: build_totals([]), has_unreconciled_lines: false }
+          else
+            new(
+              packages: authorized_packages,
+              permitted_recipient_event_ids: permitted_ids,
+              include_recipients: include_recipients,
+              package_json_fields: ROLLUP_PACKAGE_JSON_FIELDS
+            ).build
+          end
+
+          total_count = all_packages.size
+          included_count = authorized_packages.size
+          omitted_count = total_count - included_count
+
+          built.merge(
+            sponsor: snapshot_sponsor.as_json(only: %i[id name]),
+            total_packages_count: total_count,
+            included_packages_count: included_count,
+            omitted_packages_count: omitted_count,
+            partial: omitted_count.positive?
+          )
+        end
+      end
+
+      def build_for_package_list(target, permitted_ids:, include_recipients:)
+        package_list = Array(target)
+        if package_list.empty?
+          return { packages: [], totals: build_totals([]), has_unreconciled_lines: false }
+        end
+
+        package_ids = package_list.map(&:id)
+        with_consistent_snapshot do
+          by_id = SponsorPackage.where(id: package_ids).index_by(&:id)
+          snapshot_packages = package_ids.filter_map { |id| by_id[id] }
+          if snapshot_packages.empty?
+            next { packages: [], totals: build_totals([]), has_unreconciled_lines: false }
+          end
+
+          new(
+            packages: snapshot_packages,
+            permitted_recipient_event_ids: permitted_ids,
+            include_recipients: include_recipients,
+            package_json_fields: ROLLUP_PACKAGE_JSON_FIELDS
+          ).build
+        end
+      end
+
+      def filter_authorized_packages(packages, organization:, user:)
+        return [] if packages.empty?
+
+        direct_event_ids = packages.filter_map(&:event_id).uniq
+        series_ids = packages.filter_map(&:event_series_id).uniq
+        series_event_ids_by_series = if series_ids.empty?
+          {}
+        else
+          EventSeriesMembership.where(event_series_id: series_ids)
+            .pluck(:event_series_id, :event_id)
+            .group_by(&:first)
+            .transform_values { |rows| rows.map(&:last) }
+        end
+
+        all_event_ids = (direct_event_ids + series_event_ids_by_series.values.flatten).uniq
+        events_by_id = all_event_ids.empty? ? {} : organization.events.where(id: all_event_ids).index_by(&:id)
+        perms_by_event_id = events_by_id.empty? ? {} : OrganizationAuthorization.permissions_for_events(
+          user: user, organization: organization, events: events_by_id.values
+        )
+
+        packages.select do |pkg|
+          selling_ids = pkg.event_id ? [pkg.event_id] : series_event_ids_by_series.fetch(pkg.event_series_id, [])
+          selling = selling_ids.filter_map { |eid| events_by_id[eid] }
+          selling.all? { |evt| perms_by_event_id.dig(evt.id, :manage_inventory) }
+        end
+      end
+
       def with_consistent_snapshot
         conn = ActiveRecord::Base.connection
         if conn.open_transactions.zero?
@@ -112,10 +223,12 @@ module Sponsors
       end
     end
 
-    def initialize(package = nil, packages: nil, permitted_recipient_event_ids: nil, include_recipients: false)
+    def initialize(package = nil, packages: nil, permitted_recipient_event_ids: nil, include_recipients: false,
+      package_json_fields: ROLLUP_PACKAGE_JSON_FIELDS)
       @packages = packages || Array(package)
       @permitted_recipient_event_ids = permitted_recipient_event_ids
       @include_recipients = include_recipients
+      @package_json_fields = package_json_fields
     end
 
     def call
@@ -135,7 +248,8 @@ module Sponsors
       root_tickets = load_root_tickets(allocation_ids)
       claim_counts = load_claim_counts(allocation_ids)
       pending_draws = load_pending_draws(allocation_ids)
-      corrected_old_ticket_ids = load_corrected_old_ticket_ids(allocation_ids)
+      corrected_old_ticket_ids, pre_link_correction_alloc_ids = load_comp_corrections(allocation_ids)
+      pre_link_ticket_alloc_ids = load_pre_link_ticket_alloc_ids(allocation_ids)
       night_admissions = load_night_admissions(root_tickets)
 
       night_event_ids = night_admissions.values.flat_map(&:keys).uniq
@@ -154,7 +268,10 @@ module Sponsors
       lines.each do |line|
         alloc = line.inventory_allocation
         roots = root_tickets.fetch(alloc.id, [])
-        guests = guest_totals.fetch(alloc.id, { assigned: 0, unredeemed: 0 })
+        guests = guest_totals.fetch(alloc.id, { assigned: 0, unredeemed: 0, has_pre_link: false })
+        unreconciled = pre_link_ticket_alloc_ids.include?(alloc.id) ||
+          guests[:has_pre_link] ||
+          pre_link_correction_alloc_ids.include?(alloc.id)
         can_view = @include_recipients && recipient_view_permitted?(line.event_id)
         built = build_line(
           line, alloc, roots, guests,
@@ -162,6 +279,7 @@ module Sponsors
           pending_draws.fetch(alloc.id, 0),
           corrected_old_ticket_ids,
           night_admissions.fetch(alloc.id, {}),
+          unreconciled_pre_link_activity: unreconciled,
           can_view_recipients: can_view,
           recipients: can_view ? recipients_by_alloc.fetch(alloc.id, []) : nil
         )
@@ -171,14 +289,15 @@ module Sponsors
 
       package_reports = @packages.map do |pkg|
         {
-          package: pkg.as_json(only: %i[id name state claim_deadline_at event_id event_series_id]),
+          package: pkg.as_json(only: @package_json_fields),
           lines: built_by_package[pkg.id]
         }
       end
 
       {
         packages: package_reports,
-        totals: self.class.build_totals(all_built_lines, night_events: @night_events)
+        totals: self.class.build_totals(all_built_lines, night_events: @night_events),
+        has_unreconciled_lines: all_built_lines.any? { |line| line[:unreconciled_pre_link_activity] }
       }
     end
 
@@ -202,14 +321,19 @@ module Sponsors
     def load_guest_entry_totals(allocation_ids)
       return {} if allocation_ids.empty?
 
-      GuestListEntry.where(inventory_allocation_id: allocation_ids)
+      GuestListEntry
+        .joins("INNER JOIN sponsor_package_lines ON sponsor_package_lines.inventory_allocation_id = guest_list_entries.inventory_allocation_id")
+        .where(inventory_allocation_id: allocation_ids)
         .group(:inventory_allocation_id)
         .pluck(
           :inventory_allocation_id,
           Arel.sql("COALESCE(SUM(quantity), 0)"),
-          Arel.sql("COALESCE(SUM(CASE WHEN NOT redeemed THEN quantity ELSE 0 END), 0)")
+          Arel.sql("COALESCE(SUM(CASE WHEN NOT redeemed THEN quantity ELSE 0 END), 0)"),
+          Arel.sql("BOOL_OR(guest_list_entries.created_at < sponsor_package_lines.created_at)")
         )
-        .to_h { |alloc_id, assigned, unredeemed| [alloc_id, { assigned: assigned.to_i, unredeemed: unredeemed.to_i }] }
+        .to_h do |alloc_id, assigned, unredeemed, has_pre_link|
+          [alloc_id, { assigned: assigned.to_i, unredeemed: unredeemed.to_i, has_pre_link: has_pre_link == true }]
+        end
     end
 
     def load_root_tickets(allocation_ids)
@@ -223,6 +347,18 @@ module Sponsors
         .select(:id, :inventory_allocation_id, :event_id, :ticket_type_id, :parent_ticket_id, :status, :face_value_cents)
         .includes(:ticket_type)
         .group_by(&:inventory_allocation_id)
+    end
+
+    def load_pre_link_ticket_alloc_ids(allocation_ids)
+      return Set.new if allocation_ids.empty?
+
+      Ticket
+        .joins("INNER JOIN sponsor_package_lines ON sponsor_package_lines.inventory_allocation_id = tickets.inventory_allocation_id")
+        .where(inventory_allocation_id: allocation_ids, parent_ticket_id: nil)
+        .where("tickets.created_at < sponsor_package_lines.created_at")
+        .distinct
+        .pluck(:inventory_allocation_id)
+        .to_set
     end
 
     def load_claim_counts(allocation_ids)
@@ -243,10 +379,25 @@ module Sponsors
         .group(:inventory_allocation_id).sum(:quantity)
     end
 
-    def load_corrected_old_ticket_ids(allocation_ids)
-      return Set.new if allocation_ids.empty?
+    def load_comp_corrections(allocation_ids)
+      return [Set.new, Set.new] if allocation_ids.empty?
 
-      SponsorCompCorrection.where(inventory_allocation_id: allocation_ids).distinct.pluck(:old_ticket_id).to_set
+      old_ticket_ids = Set.new
+      pre_link_alloc_ids = Set.new
+      SponsorCompCorrection
+        .joins("INNER JOIN sponsor_package_lines ON sponsor_package_lines.inventory_allocation_id = sponsor_comp_corrections.inventory_allocation_id")
+        .where(inventory_allocation_id: allocation_ids)
+        .pluck(
+          :inventory_allocation_id,
+          :old_ticket_id,
+          Arel.sql("sponsor_comp_corrections.created_at < sponsor_package_lines.created_at")
+        )
+        .each do |alloc_id, old_ticket_id, pre_link|
+          old_ticket_ids.add(old_ticket_id)
+          pre_link_alloc_ids.add(alloc_id) if pre_link
+        end
+
+      [old_ticket_ids, pre_link_alloc_ids]
     end
 
     def load_pass_children(pass_parent_ids)
@@ -305,7 +456,7 @@ module Sponsors
       rows = AdmissionAction
         .where(ticket_id: ticket_ids, result: :accepted)
         .where(
-          "(kind = :admit OR (kind = :override AND reason_code = 'lead_override_admitted'))",
+          "((kind = :admit AND reason_code <> 're_entered') OR (kind = :override AND reason_code = 'lead_override_admitted'))",
           admit: AdmissionAction.kinds[:admit], override: AdmissionAction.kinds[:override]
         )
         .where(
@@ -320,7 +471,7 @@ module Sponsors
     end
 
     def build_line(line, alloc, roots, guests, claimed, pending, corrected_old_ticket_ids, nights,
-      can_view_recipients:, recipients:)
+      unreconciled_pre_link_activity:, can_view_recipients:, recipients:)
       active_roots = roots.select { |r| active_ticket?(r) }
       returned = if alloc.issued_quantity.zero?
         0
@@ -364,6 +515,7 @@ module Sponsors
         released: alloc.released_quantity,
         face_value_cents: active_roots.sum { |t| t.face_value_cents.to_i },
         nights: sorted_nights,
+        unreconciled_pre_link_activity: unreconciled_pre_link_activity,
         can_view_recipients: can_view_recipients
       }
       data[:recipients] = recipients if can_view_recipients

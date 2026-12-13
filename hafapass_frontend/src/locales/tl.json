@@ -308,6 +308,7 @@
     "admissionsByNight": "Mga nakapasok bawat gabi (kabuuan)",
     "packagesBreakdown": "Detalye ayon sa pakete at uri ng tiket",
     "partialScopeNotice": "Bahagyang view: {{count}} (na) pakete ang hindi kasama batay sa iyong mga pahintulot sa event.",
+    "unreconciledPreLinkNotice": "May hindi pa naitugmang aktibidad: isa o higit pang reserbasyon ay may mga tiket o tala ng bisita na ginawa bago ito iugnay sa paketeng ito. Hindi kasama sa listahan ng mga tatanggap ang mga naunang tatanggap, at maaaring kasama sa kabuuang bilang ng stock ang naunang aktibidad ng reserbasyon.",
     "night": "Gabi",
     "scannable": "Maaaring i-scan",
     "checkedIn": "Nakapasok na",

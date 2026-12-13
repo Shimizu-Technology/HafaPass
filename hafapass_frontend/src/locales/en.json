@@ -3062,6 +3062,7 @@
     "admissionsByNight": "Admissions by night (totals)",
     "packagesBreakdown": "Breakdown by package and ticket type",
     "partialScopeNotice": "Partial view: {{count}} package(s) excluded based on your event permissions.",
+    "unreconciledPreLinkNotice": "Unreconciled activity: one or more holds had tickets or guest entries created before linking to this package. Pre-link recipients are excluded from recipient lists, and stock totals may include earlier hold activity.",
     "night": "Night",
     "scannable": "Scannable",
     "checkedIn": "Checked in",

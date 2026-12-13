@@ -230,6 +230,7 @@
     "admissionsByNight": "Entradas por noite (totais)",
     "packagesBreakdown": "Detalhamento por pacote e tipo de ingresso",
     "partialScopeNotice": "Visualização parcial: {{count}} pacote(s) excluído(s) conforme suas permissões de evento.",
+    "unreconciledPreLinkNotice": "Atividade não conciliada: uma ou mais reservas tinham ingressos ou registros de convidados criados antes da vinculação a este pacote. Destinatários anteriores à vinculação são excluídos das listas de destinatários, e os totais de estoque podem incluir atividades anteriores da reserva.",
     "night": "Noite",
     "scannable": "Elegíveis",
     "checkedIn": "Check-in realizado",

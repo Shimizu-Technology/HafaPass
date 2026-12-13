@@ -579,6 +579,7 @@ function ReconciliationReport({ packageId, revision, beginRequest }) {
   </section>
 
   const { lines, totals } = report
+  const hasUnreconciled = Boolean(report.has_unreconciled_lines || lines.some(line => line.unreconciled_pre_link_activity))
 
   return <section className="card space-y-4 p-4 sm:p-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -592,6 +593,9 @@ function ReconciliationReport({ packageId, revision, beginRequest }) {
       <span>{error}</span>
       <button className="btn-secondary text-xs" type="button" disabled={loading} onClick={loadReport}>{t('sponsorReport.retry')}</button>
     </div>}
+    {hasUnreconciled && <p role="note" className="rounded bg-amber-50 p-2 text-xs text-amber-900">
+      {t('sponsorReport.unreconciledPreLinkNotice')}
+    </p>}
     <ReportCountersGrid data={totals} />
     <p className="text-xs text-neutral-500">{t('sponsorReport.faceValueNote')}</p>
 
@@ -604,6 +608,9 @@ function ReconciliationReport({ packageId, revision, beginRequest }) {
       <summary className="cursor-pointer text-sm font-semibold">
         {line.event_name} · {line.ticket_type_name}
       </summary>
+      {line.unreconciled_pre_link_activity && <p className="mt-2 rounded bg-amber-50 p-2 text-xs text-amber-900">
+        {t('sponsorReport.unreconciledPreLinkNotice')}
+      </p>}
       <ReportCountersGrid data={line} compact />
       <NightsTable nights={line.nights} compact />
       {line.can_view_recipients && line.recipients?.length > 0 && <div className="mt-2">
@@ -674,6 +681,10 @@ function SponsorReportSummary({ sponsorId, revision, beginRequest }) {
 
   const { totals, packages = [] } = report
   const omittedCount = report.omitted_packages_count ?? 0
+  const hasUnreconciled = Boolean(
+    report.has_unreconciled_lines ||
+    packages.some(entry => (entry.lines ?? []).some(line => line.unreconciled_pre_link_activity)),
+  )
 
   return <section className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50 p-3" aria-label={t('sponsorReport.sponsorSummary')}>
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -690,6 +701,9 @@ function SponsorReportSummary({ sponsorId, revision, beginRequest }) {
     {(report.partial || omittedCount > 0) && <p role="note" className="rounded bg-amber-50 p-2 text-xs text-amber-900">
       {t('sponsorReport.partialScopeNotice', { count: omittedCount })}
     </p>}
+    {hasUnreconciled && <p role="note" className="rounded bg-amber-50 p-2 text-xs text-amber-900">
+      {t('sponsorReport.unreconciledPreLinkNotice')}
+    </p>}
     <ReportCountersGrid data={totals} />
     <p className="text-xs text-neutral-500">{t('sponsorReport.faceValueNote')}</p>
     {totals.nights?.length > 0 && <div className="space-y-1">
@@ -702,6 +716,9 @@ function SponsorReportSummary({ sponsorId, revision, beginRequest }) {
         <p className="text-sm font-semibold">{entry.package.name}</p>
         {(entry.lines ?? []).map(line => <div key={line.allocation_id} className="border-t border-neutral-100 pt-2 first:border-t-0 first:pt-0">
           <p className="text-xs font-medium text-neutral-700">{line.event_name} · {line.ticket_type_name}</p>
+          {line.unreconciled_pre_link_activity && <p className="mt-1 rounded bg-amber-50 p-1.5 text-xs text-amber-900">
+            {t('sponsorReport.unreconciledPreLinkNotice')}
+          </p>}
           <ReportCountersGrid data={line} compact />
           <NightsTable nights={line.nights} compact />
         </div>)}

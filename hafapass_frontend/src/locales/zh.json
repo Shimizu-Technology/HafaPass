@@ -308,6 +308,7 @@
     "admissionsByNight": "按场次统计入场情况（总计）",
     "packagesBreakdown": "按套餐与票种明细",
     "partialScopeNotice": "部分视图：根据您的活动权限，已排除 {{count}} 个套餐。",
+    "unreconciledPreLinkNotice": "存在未核对记录：一个或多个预留名额在关联到此套餐之前已有门票或嘉宾记录。关联前的领票人已从领票人列表中排除，库存汇总可能包含关联前的预留记录。",
     "night": "场次",
     "scannable": "可核销",
     "checkedIn": "已入场",

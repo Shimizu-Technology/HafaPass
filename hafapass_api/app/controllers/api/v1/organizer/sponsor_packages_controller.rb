@@ -68,10 +68,11 @@ module Api
 
           response.headers["Cache-Control"] = "private, no-store"
           render json: {
-            package: @package.as_json(only: %i[id sponsor_id name state claim_deadline_at event_id event_series_id closed_at]),
-            sponsor: @package.sponsor.as_json(only: %i[id name]),
+            package: result[:package],
+            sponsor: result[:sponsor],
             lines: result[:lines],
             totals: result[:totals],
+            has_unreconciled_lines: result[:has_unreconciled_lines],
             can_view_recipients: result[:can_view_recipients]
           }
         end

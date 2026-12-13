@@ -1595,6 +1595,9 @@
     "partialScopeNotice": {
       "context": "Warning banner shown in the sponsor-wide reconciliation summary when some packages are omitted because the organizer lacks manage_inventory permission on their selling events. {{count}} is the number of omitted packages."
     },
+    "unreconciledPreLinkNotice": {
+      "context": "Warning banner shown in the sponsor package reconciliation report and sponsor summary when a linked hold has legacy tickets, guest entries, or corrections recorded before the hold was linked to the package."
+    },
     "night": {
       "context": "Column header for the event night name in the admissions table."
     },

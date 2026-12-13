@@ -277,6 +277,7 @@
     "admissionsByNight": "Entrada kada puengi (todot)",
     "packagesBreakdown": "Dibision sigun gi pakete yan klåsen tikét",
     "partialScopeNotice": "Pattidat na bista: {{count}} na pakete ma'ekskludu sigun gi petmisu-mu gi ibento.",
+    "unreconciledPreLinkNotice": "Aktibidåt ni ti ma'rikonsilia: unu pat mås na rikuetdon tikét guaha tikét pat listan bisita ni mafatinas åntes di ma'inkonektå gi este na pakete. I resibiente siha ginen åntes di ma'inkonektå ma'ekskludu gi listan resibiente, yan i todot kantidåt siña ha inkonektå aktibidåt ginen åntes.",
     "night": "Puengi",
     "scannable": "Siña ma'eskan",
     "checkedIn": "Humålom",

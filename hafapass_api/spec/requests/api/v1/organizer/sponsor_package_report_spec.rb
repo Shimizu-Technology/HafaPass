@@ -377,6 +377,114 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       expect(night_data["no_show"]).to eq(1)
     end
 
+    it "does not let cooldown re_entered keep an undone admission checked in, while counting a subsequent fresh admit" do
+      package = package_for(event: event)
+      hold = hold_for(type, quantity: 4)
+      link_and_open!(package, hold)
+
+      result = issue_comp(package, hold, name: "Re-entry Guest")
+      ticket = result.orders.first.tickets.where(parent_ticket_id: nil).sole
+
+      # 1. Primary admit + cooldown re-entry -> checked_in: 1, no_show: 0
+      admit = create(:admission_action, organization: organization, event: event, ticket: ticket,
+        kind: :admit, result: :accepted, reason_code: "admitted", action_uuid: "admit-1-#{SecureRandom.hex(4)}")
+      create(:admission_action, organization: organization, event: event, ticket: ticket,
+        kind: :admit, result: :accepted, reason_code: "re_entered", action_uuid: "reenter-#{SecureRandom.hex(4)}")
+      ticket.update_column(:status, Ticket.statuses[:checked_in])
+
+      get report_url(package), headers: owner_headers
+      night_after_reentry = response.parsed_body["lines"].sole["nights"].find { |n| n["event_id"] == event.id }
+      expect(night_after_reentry["checked_in"]).to eq(1)
+      expect(night_after_reentry["no_show"]).to eq(0)
+
+      # 2. Authorized undo / reversal of original admit -> checked_in: 0, no_show: 1 (re_entered does not keep it checked in)
+      create(:admission_action, organization: organization, event: event, ticket: ticket,
+        kind: :reverse, result: :accepted, reason_code: "admission_reversed",
+        reverses_action: admit, action_uuid: "undo-#{SecureRandom.hex(4)}")
+      ticket.update_column(:status, Ticket.statuses[:issued])
+
+      get report_url(package), headers: owner_headers
+      night_after_undo = response.parsed_body["lines"].sole["nights"].find { |n| n["event_id"] == event.id }
+      expect(night_after_undo["checked_in"]).to eq(0)
+      expect(night_after_undo["no_show"]).to eq(1)
+
+      # 3. Subsequent fresh primary admit -> checked_in: 1, no_show: 0
+      create(:admission_action, organization: organization, event: event, ticket: ticket,
+        kind: :admit, result: :accepted, reason_code: "admitted", action_uuid: "admit-2-#{SecureRandom.hex(4)}")
+      ticket.update_column(:status, Ticket.statuses[:checked_in])
+
+      get report_url(package), headers: owner_headers
+      night_after_fresh_admit = response.parsed_body["lines"].sole["nights"].find { |n| n["event_id"] == event.id }
+      expect(night_after_fresh_admit["checked_in"]).to eq(1)
+      expect(night_after_fresh_admit["no_show"]).to eq(0)
+    end
+
+    it "flags legacy pre-link hold activity as unreconciled and excludes pre-link recipients while preserving normal holds" do
+      # Legacy hold with a pre-link generic comp created BEFORE linking to the sponsor package
+      legacy_hold = hold_for(type, quantity: 6)
+      pre_link_time = 2.hours.ago
+      pre_link_order = Order.create!(
+        event: event, buyer_name: "Unrelated Pre-Link Guest", buyer_email: "prelink@example.test",
+        status: :completed, source: "guest_list", created_at: pre_link_time, updated_at: pre_link_time
+      )
+      Ticket.create!(
+        order: pre_link_order, event: event, ticket_type: type, inventory_allocation: legacy_hold,
+        attendee_name: "Unrelated Pre-Link Guest", attendee_email: "prelink@example.test",
+        status: :issued, face_value_cents: 5000, created_at: pre_link_time, updated_at: pre_link_time
+      )
+      legacy_hold.update_column(:issued_quantity, 1)
+
+      legacy_package = package_for(event: event, name: "Legacy Linked Package")
+      # Simulate pre-p1.21 link by inserting SponsorPackageLine directly (bypassing new eligible_holds guard)
+      SponsorPackageLine.create!(
+        sponsor_package: legacy_package, event: event, ticket_type: type, inventory_allocation: legacy_hold
+      )
+      legacy_hold.update_column(:sponsor_package_id, legacy_package.id)
+      legacy_package.update_column(:state, SponsorPackage.states[:open])
+
+      # Post-link sponsor comp issued after linking SHOULD appear in recipients
+      issue_comp(legacy_package, legacy_hold, name: "Legitimate Sponsor Guest", email: "sponsor-guest@example.test")
+
+      get report_url(legacy_package), headers: owner_headers
+      expect(response).to have_http_status(:ok)
+      legacy_body = response.parsed_body
+      expect(legacy_body["has_unreconciled_lines"]).to eq(true)
+      legacy_line = legacy_body["lines"].sole
+      expect(legacy_line["unreconciled_pre_link_activity"]).to eq(true)
+      expect(legacy_line["can_view_recipients"]).to eq(true)
+      expect(legacy_line["recipients"].map { |r| r["name"] }).to eq(["Legitimate Sponsor Guest"])
+      expect(response.body).not_to include("Unrelated Pre-Link Guest", "prelink@example.test")
+
+      # Sponsor rollup also flags has_unreconciled_lines: true and never leaks pre-link recipient PII
+      get "/api/v1/organizer/sponsors/#{sponsor.id}/report", headers: owner_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["has_unreconciled_lines"]).to eq(true)
+      expect(response.body).not_to include("Unrelated Pre-Link Guest", "prelink@example.test")
+
+      # Normal hold linked before first issuance has unreconciled_pre_link_activity: false & normal reporting
+      clean_sponsor = organization.sponsors.create!(name: "Clean Sponsor")
+      clean_type = create(:ticket_type, :free, event: event, quantity_available: 100, name: "Clean Type")
+      clean_package = organization.sponsor_packages.create!(
+        name: "Clean Package", sponsor: clean_sponsor, event: event, claim_deadline_at: deadline
+      )
+      clean_hold = hold_for(clean_type, quantity: 4)
+      link_and_open!(clean_package, clean_hold)
+      issue_comp(clean_package, clean_hold, name: "Clean Guest", email: "clean@example.test")
+
+      get report_url(clean_package), headers: owner_headers
+      expect(response).to have_http_status(:ok)
+      clean_body = response.parsed_body
+      expect(clean_body["has_unreconciled_lines"]).to eq(false)
+      clean_line = clean_body["lines"].sole
+      expect(clean_line["unreconciled_pre_link_activity"]).to eq(false)
+      expect(clean_line["gross_issued"]).to eq(1)
+      expect(clean_line["recipients"].map { |r| r["name"] }).to eq(["Clean Guest"])
+
+      get "/api/v1/organizer/sponsors/#{clean_sponsor.id}/report", headers: owner_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["has_unreconciled_lines"]).to eq(false)
+    end
+
     it "counts lead-override admissions as checked in" do
       package = package_for(event: event)
       hold = hold_for(type, quantity: 4)
@@ -860,7 +968,7 @@ RSpec.describe "Organizer sponsor package report", type: :request do
   end
 end
 
-RSpec.describe "Sponsor package report MVCC snapshot consistency", :non_transactional do
+RSpec.describe "Sponsor package report MVCC snapshot consistency", :non_transactional, type: :request do
   self.use_transactional_tests = false
 
   let(:user) { create(:user, :organizer) }
@@ -870,6 +978,10 @@ RSpec.describe "Sponsor package report MVCC snapshot consistency", :non_transact
   let(:organization) { event.organization }
   let(:sponsor) { organization.sponsors.create!(name: "Snapshot Sponsor") }
   let(:deadline) { 1.day.from_now.change(usec: 0) }
+
+  def owner_headers
+    auth_headers(user).merge("X-Organization-Id" => organization.id.to_s)
+  end
 
   before do
     allow(Sponsors::PackageManager).to receive(:linking_enabled?).and_return(true)
@@ -1019,5 +1131,99 @@ RSpec.describe "Sponsor package report MVCC snapshot consistency", :non_transact
     expect(rollup_after[:totals][:gross_issued]).to eq(2)
     expect(rollup_after[:totals][:net_issued]).to eq(2)
     expect(rollup_after[:totals][:unclaimed]).to eq(14)
+  end
+
+  it "never returns state: draft alongside gross_issued: 1 when a draft package opens and issues a comp after controller lookup" do
+    # 1. Single-package report: draft package opened + comp issued AFTER set_package lookup, BEFORE PackageReport snapshot
+    package = organization.sponsor_packages.create!(
+      name: "Draft Race Package", sponsor: sponsor, event: event, claim_deadline_at: deadline
+    )
+    hold = type.inventory_allocations.build
+    InventoryAllocationManager.new(hold).save!(name: "Draft Race Hold", purpose: "sponsor", quantity: 4)
+    Sponsors::PackageManager.new(package, actor: user).link!(hold)
+    expect(package.reload.state).to eq("draft")
+
+    opened_and_issued = false
+    allow(Sponsors::PackageReport).to receive(:call).and_wrap_original do |original, *args, **kwargs|
+      unless opened_and_issued
+        opened_and_issued = true
+        worker = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            pkg = SponsorPackage.find(package.id)
+            Sponsors::PackageManager.new(pkg, actor: user).open!
+            Sponsors::CompIssuer.call(
+              package: pkg.reload, actor: user,
+              idempotency_key: "draft-race-single-comp",
+              recipients: [{
+                "name" => "Post Open Comp", "email" => "post-open@example.test",
+                "lines" => [{ "allocation_id" => hold.id, "quantity" => 1 }]
+              }]
+            )
+          end
+        end
+        Timeout.timeout(10) { worker.value }
+      end
+      original.call(*args, **kwargs)
+    end
+
+    get "/api/v1/organizer/sponsor_packages/#{package.id}/report", headers: owner_headers
+    expect(response).to have_http_status(:ok)
+    single_body = response.parsed_body
+    expect(single_body["package"]["state"]).to eq("open")
+    expect(single_body["lines"].sole["gross_issued"]).to eq(1)
+
+    # 2. Sponsor rollup: draft package opened + comp issued DURING the REPEATABLE READ snapshot
+    type2 = create(:ticket_type, :free, event: event, quantity_available: 100, name: "Draft Race Type 2")
+    rollup_sponsor = organization.sponsors.create!(name: "Draft Rollup Sponsor")
+    draft_pkg = organization.sponsor_packages.create!(
+      name: "Draft Rollup Package", sponsor: rollup_sponsor, event: event, claim_deadline_at: deadline
+    )
+    hold2 = type2.inventory_allocations.build
+    InventoryAllocationManager.new(hold2).save!(name: "Draft Rollup Hold", purpose: "sponsor", quantity: 4)
+    Sponsors::PackageManager.new(draft_pkg, actor: user).link!(hold2)
+    stale_draft_pkg = draft_pkg.reload
+    expect(stale_draft_pkg.state).to eq("draft")
+
+    rollup_mutated = false
+    allow_any_instance_of(Sponsors::PackageReport).to receive(:load_root_tickets).and_wrap_original do |original, *args|
+      unless rollup_mutated
+        rollup_mutated = true
+        worker = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            pkg = SponsorPackage.find(draft_pkg.id)
+            Sponsors::PackageManager.new(pkg, actor: user).open!
+            Sponsors::CompIssuer.call(
+              package: pkg.reload, actor: user,
+              idempotency_key: "draft-race-rollup-comp",
+              recipients: [{
+                "name" => "Rollup Post Open Comp", "email" => "rollup-post-open@example.test",
+                "lines" => [{ "allocation_id" => hold2.id, "quantity" => 1 }]
+              }]
+            )
+          end
+        end
+        Timeout.timeout(10) { worker.value }
+      end
+      original.call(*args)
+    end
+
+    # Snapshot started BEFORE the concurrent open+comp -> must see BOTH draft AND gross_issued: 0
+    get "/api/v1/organizer/sponsors/#{rollup_sponsor.id}/report", headers: owner_headers
+    expect(response).to have_http_status(:ok)
+    rollup_before_body = response.parsed_body
+    expect(rollup_before_body["packages"].sole["package"]["state"]).to eq("draft")
+    expect(rollup_before_body["packages"].sole["lines"].sole["gross_issued"]).to eq(0)
+
+    # Subsequent rollup request sees BOTH open AND gross_issued: 1
+    get "/api/v1/organizer/sponsors/#{rollup_sponsor.id}/report", headers: owner_headers
+    expect(response).to have_http_status(:ok)
+    rollup_after_body = response.parsed_body
+    expect(rollup_after_body["packages"].sole["package"]["state"]).to eq("open")
+    expect(rollup_after_body["packages"].sole["lines"].sole["gross_issued"]).to eq(1)
+
+    # Passing a stale in-memory draft record to for_sponsor also reloads inside the snapshot
+    reloaded_rollup = Sponsors::PackageReport.for_sponsor([stale_draft_pkg], include_recipients: false)
+    expect(reloaded_rollup[:packages].sole[:package]["state"]).to eq("open")
+    expect(reloaded_rollup[:packages].sole[:lines].sole[:gross_issued]).to eq(1)
   end
 end
