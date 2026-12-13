@@ -232,13 +232,17 @@ module Commerce
             if hold.allocation_drawn? && !completed_late
               allocation_ids_by_item[hold.order_item_id] = hold.inventory_allocation_draws.order(:id).flat_map do |draw|
                 allocation = draw.inventory_allocation
-                allocation.update!(issued_quantity: allocation.issued_quantity + draw.quantity)
+                unless order.skip_allocation_stock_increment
+                  allocation.update!(issued_quantity: allocation.issued_quantity + draw.quantity)
+                end
                 Array.new(draw.quantity, allocation.id)
               end
             end
-            hold.ticket_type.increment!(:quantity_sold, hold.quantity)
-            if hold.pricing_tier
-              hold.pricing_tier.increment!(:quantity_sold, hold.quantity)
+            unless order.skip_allocation_stock_increment
+              hold.ticket_type.increment!(:quantity_sold, hold.quantity)
+              if hold.pricing_tier
+                hold.pricing_tier.increment!(:quantity_sold, hold.quantity)
+              end
             end
             if reopen_expired
               hold.update!(status: :consumed, consumed_at: Time.current, released_at: nil, release_reason: nil)
@@ -769,10 +773,26 @@ module Commerce
           if item.ticket_type.pass?
             # Loaded once per line, shared by every pass on it.
             nights = item.ticket_type.ticket_type_included_events.includes(:included_event).map(&:included_event)
-            pass_basis, pass_missed = Passes::Issuance.basis(order, nights)
+            issuance_nights = if !order.correction_pass_child_slots.nil?
+              slot_event_ids = order.correction_pass_child_slots.map { |slot| slot[:event_id] }.uniq.sort
+              slot_event_ids.empty? ? [] : Event.where(id: slot_event_ids).order(:id).to_a
+            else
+              nights
+            end
+            pass_basis, pass_missed = if order.correction_pass_basis.present?
+              [order.correction_pass_basis, []]
+            else
+              Passes::Issuance.basis(order, nights)
+            end
+            active_correction_slots = order.correction_pass_child_slots&.reject { |slot| slot[:cancelled] }
+            waiver_night_ids = if !active_correction_slots.nil?
+              active_correction_slots.map { |slot| slot[:event_id] }.uniq
+            else
+              issuance_nights.select(&:eligible_pass_night?).map(&:id)
+            end
             # One query per line: with no published waiver on the pass event or
-            # any night, no admission can need a signing link.
-            pass_waivers_possible = EventWaiver.published.where(event_id: [order.event_id, *nights.map(&:id)]).exists?
+            # any active issued night, no admission can need a signing link.
+            pass_waivers_possible = EventWaiver.published.where(event_id: [order.event_id, *waiver_night_ids]).exists?
           end
           (item.quantity - existing.length).times do
             # Assigned at insert, so issue_qr_code! below needs no second write.
@@ -794,9 +814,19 @@ module Commerce
             record_ticket_responses!(order, item, ticket, attendees[index * admissions])
             if ticket.pass_parent?
               pass_attendees = attendees.slice(index * admissions, admissions) || []
-              Passes::Issuance.call(order: order, parent_ticket: ticket, included_events: nights,
-                attendees: pass_attendees)
-              1.upto(admissions) do |admission_number|
+              Passes::Issuance.call(
+                order: order,
+                parent_ticket: ticket,
+                included_events: issuance_nights,
+                attendees: pass_attendees,
+                child_slots: order.correction_pass_child_slots
+              )
+              admission_numbers = if !active_correction_slots.nil?
+                active_correction_slots.map { |slot| slot[:pass_admission_number] }.uniq.sort
+              else
+                (1..admissions).to_a
+              end
+              admission_numbers.each do |admission_number|
                 record_ticket_waivers!(
                   order,
                   ticket,

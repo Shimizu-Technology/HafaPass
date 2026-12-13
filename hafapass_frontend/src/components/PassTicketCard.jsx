@@ -155,7 +155,8 @@ export default function PassTicketCard({
               {spotlightAdmissions.length > 1 ? spotlightAdmissions.map(child => {
                 const href = childTicketHref(child, orderId)
                 const label = t('familyPass.admission', { number: child.pass_admission_number, total: admissions })
-                return href
+                const canOpen = Boolean(href) && child.status !== 'cancelled' && child.admission_allowed !== false
+                return canOpen
                   ? <Link key={child.id} to={href} className="btn-primary min-h-11 w-full justify-center gap-2 text-sm sm:w-auto">{label}</Link>
                   : <p key={child.id} className="text-xs text-neutral-600">{label} · {getChildNightStatus(child, currentTime).label}</p>
               }) : spotlightHref ? (

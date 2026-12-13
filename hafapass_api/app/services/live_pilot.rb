@@ -95,7 +95,7 @@ class LivePilot
     }
   end
 
-  def self.enforce_inventory_cap!(event:, requested_quantity:)
+  def self.enforce_inventory_cap!(event:, requested_quantity:, same_slot_credit: 0)
     return unless Rails.env.production?
     return if event.live_money_proof_candidate?
 
@@ -105,14 +105,40 @@ class LivePilot
     return unless run
 
     committed = committed_ticket_quantity(event)
-    if committed + requested_quantity > run.inventory_cap
+    effective_requested = [requested_quantity - same_slot_credit.to_i, 0].max
+    if committed + effective_requested > run.inventory_cap
       raise InventoryLimitError, "The bounded live-pilot inventory cap has been reached"
     end
   end
 
   def self.committed_ticket_quantity(event)
-    event.orders.where.not(status: [:cancelled, :expired]).joins(:order_items)
-      .where(order_items: { item_kind: OrderItem.item_kinds[:ticket] }).sum("order_items.quantity")
+    excluded_statuses = Order.statuses.values_at(:cancelled, :expired)
+    ticket_kind = OrderItem.item_kinds[:ticket]
+    sql = ActiveRecord::Base.sanitize_sql_array([
+      <<~SQL.squish,
+        SELECT GREATEST(
+          COALESCE((
+            SELECT SUM(order_items.quantity)
+            FROM order_items
+            INNER JOIN orders ON orders.id = order_items.order_id
+            WHERE orders.event_id = :event_id
+              AND orders.status NOT IN (:excluded_statuses)
+              AND order_items.item_kind = :ticket_kind
+          ), 0) -
+          COALESCE((
+            SELECT COUNT(DISTINCT sponsor_comp_corrections.old_ticket_id)
+            FROM sponsor_comp_corrections
+            INNER JOIN tickets ON tickets.id = sponsor_comp_corrections.old_ticket_id
+            INNER JOIN orders ON orders.id = tickets.order_id
+            WHERE orders.event_id = :event_id
+              AND orders.status NOT IN (:excluded_statuses)
+          ), 0),
+          0
+        )
+      SQL
+      { event_id: event.id, excluded_statuses: excluded_statuses, ticket_kind: ticket_kind }
+    ])
+    ActiveRecord::Base.connection.select_value(sql).to_i
   end
 
   def self.paid_event?(event)

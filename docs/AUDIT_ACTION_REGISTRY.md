@@ -262,6 +262,7 @@ entries are described above and defined in the registry's audience variants.
 | `live_pilot_run.paused` | yes | platform | A | yes | yes | — | — | Paused a live pilot run. |
 | `live_pilot_run.resumed` | yes | platform | A | yes | yes | — | — | Resumed a live pilot run. |
 | `live_pilot_run.started` | yes | platform | A | yes | yes | — | — | Started a live pilot run. |
+| `inventory_allocation.corrected` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity`, `corrected_quantity`, `sponsor_package_id` | `event_title` | Corrected a sponsor comp in an inventory hold. |
 | `inventory_allocation.created` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity`, `sponsor_package_id` | `event_title` | Created an inventory hold. |
 | `inventory_allocation.deleted` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity`, `sponsor_package_id` | `event_title` | Deleted an inventory hold. |
 | `inventory_allocation.issued` | yes | tickets | O/M | yes | yes | `ticket_type_id`, `quantity`, `purpose`, `auto_release_at`, `issued_quantity`, `released_quantity`, `sponsor_package_id` | `event_title` | Issued tickets from an inventory hold. |
@@ -467,6 +468,7 @@ entries are described above and defined in the registry's audience variants.
 | `sponsor.created` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | `event_title` | Created a sponsor. |
 | `sponsor.deleted` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | `event_title` | Deleted a sponsor. |
 | `sponsor.updated` | yes | tickets | O/M | yes | no | `organization_id`, `archived_at` | `event_title` | Updated a sponsor. |
+| `sponsor_package.comp_corrected` | yes | tickets | O/M | yes | no | — | `old_ticket_id`, `old_order_id`, `replacement_order_id`, `replacement_ticket_id`, `allocation_id` | Corrected a named sponsor comp. |
 | `sponsor_package.comps_issued` | yes | tickets | O/M | yes | no | — | `event_title`, `issued_order_count`, `issued_ticket_count`, `order_ids`, `allocation_ids` | Issued named sponsor comps. |
 | `sponsor_package.created` | yes | tickets | O/M | yes | no | `sponsor_id`, `organization_id`, `event_id`, `event_series_id`, `state`, `claim_deadline_at`, `per_claim_cap`, `closed_at` | `event_title` | Created a sponsor package. |
 | `sponsor_package.deadline_reminder_queued` | yes | tickets | O/M | yes | no | `claim_deadline_at` | `message_delivery_id`, `event_id`, `event_title` | Queued a sponsor deadline reminder. |

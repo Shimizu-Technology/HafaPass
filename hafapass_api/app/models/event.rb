@@ -1020,8 +1020,12 @@ class Event < ApplicationRecord
     latest_archive&.from_status == "cancelled"
   end
 
-  def cancelled_for_pass?
+  def cancelled_or_archived_from_cancelled?
     cancelled? || archived_from_cancelled?
+  end
+
+  def cancelled_for_pass?
+    cancelled_or_archived_from_cancelled?
   end
 
   # Returns { event_id => from_status } for the latest archive transition per event,

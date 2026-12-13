@@ -213,7 +213,7 @@ module Commerce
         end
         validate_launch_scope!
         at = Time.current.utc
-        unless sales_open_under_lock?(at)
+        unless (@sponsor_comp_context&.correction? && !event.cancelled_or_archived_from_cancelled?) || sales_open_under_lock?(at)
           if event.sales_blocker(at: at) == :pass_nights_cancelled
             raise CheckoutError, "All included nights for this pass have been cancelled"
           end
@@ -227,8 +227,11 @@ module Commerce
         selections, at = locked_selections!(offer: offer)
         age_evidence = resolve_age_acknowledgement!(selections, at: at)
         if selections.any?
+          requested_quantity = selections.sum { |selection| selection[:quantity] }
           LivePilot.enforce_inventory_cap!(
-            event: event, requested_quantity: selections.sum { |selection| selection[:quantity] }
+            event: event,
+            requested_quantity: requested_quantity,
+            same_slot_credit: @sponsor_comp_context&.correction? ? requested_quantity : 0
           )
         end
         validate_seating_selection!(selections) if selections.any? || seat_hold_token.present?
@@ -314,6 +317,12 @@ module Commerce
           age_acknowledgement_scope: age_evidence[:scope],
           expires_at: expires_at
         )
+
+        if @sponsor_comp_context&.correction?
+          order.skip_allocation_stock_increment = true
+          order.correction_pass_basis = @sponsor_comp_context.correction_pass_basis
+          order.correction_pass_child_slots = @sponsor_comp_context.correction_pass_child_slots
+        end
 
         if event.live_money_proof_candidate?
           LiveMoneyProofAuthorizations::Manager.claim!(
@@ -869,8 +878,10 @@ module Commerce
       # An earlier recipient's completion in this transaction advanced the
       # issued counter through another instance of this already locked row.
       allocation.reload
-      if allocation.remaining_quantity(at: at) < quantity
-        raise StockUnavailable, "There are not enough unassigned tickets in #{allocation.name}."
+      unless @sponsor_comp_context.correction?
+        if allocation.remaining_quantity(at: at) < quantity
+          raise StockUnavailable, "There are not enough unassigned tickets in #{allocation.name}."
+        end
       end
 
       { allocation => quantity }
@@ -954,7 +965,7 @@ module Commerce
       provisional_session = Seating::Credential.find_session(seat_hold_token) if seat_hold_token.present?
       provisional_holds = provisional_session&.seat_holds&.status_active&.includes(:pricing_tier)&.to_a || []
       at = Time.current.utc
-      unless sales_open_under_lock?(at)
+      unless @sponsor_comp_context&.correction? || sales_open_under_lock?(at)
         raise SalesClosed.new("This event is not currently on sale", at: at)
       end
       if offer && !offer.active?(at: at)
@@ -987,7 +998,7 @@ module Commerce
         if ticket_type.pass? && !ticket_type.included_events.where.not(status: Event::INELIGIBLE_PASS_NIGHT_STATUSES).exists?
           raise CheckoutError, "All included nights for this pass have been cancelled"
         end
-        unless sponsor_comp ? sponsor_comp_issuable?(ticket_type, at) : ticket_type.on_sale?(at: at)
+        unless (sponsor_comp && @sponsor_comp_context.correction?) || (sponsor_comp ? sponsor_comp_issuable?(ticket_type, at) : ticket_type.on_sale?(at: at))
           raise SalesClosed.new("#{ticket_type.name} is not currently on sale", at: at)
         end
         seat_holds = seat_hold_selection(ticket_type.id)
@@ -1258,6 +1269,7 @@ module Commerce
     # sums the same rows as committed_for/remaining_for, per event).
     def enforce_event_capacity!(selections, offer: nil, at:)
       return if selections.empty?
+      return if @sponsor_comp_context&.correction?
 
       requested_quantity = selections.sum { |selection| additional_capacity_demand(selection) }
 

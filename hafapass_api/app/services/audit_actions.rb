@@ -725,12 +725,13 @@ class AuditActions
 
     define registry, area: "tickets", audience: %w[org_owner org_manager],
       tenant: true, event_required: true,
-      snapshots: %w[ticket_type_id quantity purpose auto_release_at issued_quantity released_quantity sponsor_package_id], metadata: %w[], actions: {
+      snapshots: %w[ticket_type_id quantity purpose auto_release_at issued_quantity released_quantity corrected_quantity sponsor_package_id], metadata: %w[], actions: {
         "inventory_allocation.created" => "Created an inventory hold.",
         "inventory_allocation.updated" => "Updated an inventory hold.",
         "inventory_allocation.deleted" => "Deleted an inventory hold.",
         "inventory_allocation.issued" => "Issued tickets from an inventory hold.",
-        "inventory_allocation.released" => "Released tickets from an inventory hold."
+        "inventory_allocation.released" => "Released tickets from an inventory hold.",
+        "inventory_allocation.corrected" => "Recorded a comp correction on an inventory hold."
       }
 
     define registry, area: "tickets", audience: %w[org_owner org_manager],
@@ -757,6 +758,12 @@ class AuditActions
       tenant: true, event_required: false, snapshots: %w[],
       metadata: %w[issued_order_count issued_ticket_count order_ids allocation_ids], actions: {
         "sponsor_package.comps_issued" => "Issued named sponsor comps."
+      }
+
+    define registry, area: "tickets", audience: %w[org_owner org_manager],
+      tenant: true, event_required: false, snapshots: %w[],
+      metadata: %w[old_ticket_id old_order_id replacement_order_id replacement_ticket_id allocation_id], actions: {
+        "sponsor_package.comp_corrected" => "Corrected a named sponsor comp."
       }
 
     define registry, area: "tickets", audience: %w[org_owner org_manager],

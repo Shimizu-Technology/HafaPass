@@ -696,6 +696,53 @@ RSpec.describe "Api::V1::Organizer::Events", type: :request do
       expect(attendees.first).not_to have_key("qr_code")
       expect(attendees.first).to have_key("ticket_type")
     end
+
+    it "preloads child_tickets for family pass parents without per-parent N+1 queries when waivers apply" do
+      event = create(:event, :published, organizer_profile: organizer_profile)
+      night = create(:event, :published, organizer_profile: organizer_profile,
+        starts_at: 2.days.from_now, ends_at: 2.days.from_now + 3.hours)
+      waiver = create(:event_waiver, event: event, title: "Pass Waiver", version: "1.0", required: true, active: true)
+      pass_type = create(:ticket_type, event: event, name: "Family Pass", is_pass: true, admissions_per_night: 2)
+      TicketTypeIncludedEvent.create!(ticket_type: pass_type, included_event: night)
+
+      3.times do |idx|
+        order = create(:order, event: event, buyer_name: "Family #{idx}", buyer_email: "fam#{idx}@test.com")
+        parent = create(:ticket, order: order, ticket_type: pass_type, event: event)
+        child1 = create(:ticket, order: order, ticket_type: pass_type, event: night,
+          parent_ticket: parent, pass_admission_number: 1)
+        create(:ticket, order: order, ticket_type: pass_type, event: night,
+          parent_ticket: parent, pass_admission_number: 2)
+
+        next unless idx == 0
+
+        # Cancel admission #1 and sign admission #2 so this pass should resolve to "signed" from preloaded children.
+        child1.update!(status: :cancelled, cancelled_at: 1.hour.ago)
+        WaiverAcceptance.create!(
+          order: order, ticket: parent, event_waiver: waiver, version: waiver.version,
+          content_digest: waiver.content_digest, holder_generation: parent.waiver_generation,
+          pass_admission_number: 2, accepted_at: Time.current, participant_name: "Family 0",
+          signed_name: "Family 0", signing_method: "sign_later_link",
+          ip_address: "198.51.100.10", user_agent: "RSpec"
+        )
+      end
+
+      per_parent_child_queries = []
+      callback = lambda do |_name, _start, _finish, _id, payload|
+        next if payload[:cached] || payload[:name] == "SCHEMA"
+        sql = payload[:sql].to_s
+        per_parent_child_queries << sql if sql.match?(/WHERE\b.*"tickets"\."parent_ticket_id"\s*=/i)
+      end
+
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        get "/api/v1/organizer/events/#{event.id}/attendees", headers: headers
+      end
+
+      expect(response).to have_http_status(:ok)
+      attendees = JSON.parse(response.body).fetch("attendees")
+      expect(attendees.length).to eq(3)
+      expect(attendees.map { |row| row["waiver_status"] }).to contain_exactly("signed", "pending", "pending")
+      expect(per_parent_child_queries).to be_empty
+    end
   end
 
   describe "online_door_card_enabled and door_card launch capability" do
