@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import apiClient from '../../api/client'
-import { clearAllAdmissionData, clearEventAdmissionData, saveDevice, saveVerifiedManifest, sha256Hex } from '../../utils/admissionStore'
+import { applySyncResults, clearAllAdmissionData, clearEventAdmissionData, queueAdmission, saveDevice, saveVerifiedManifest, sha256Hex } from '../../utils/admissionStore'
 import { cutoffTimestampMs, evaluateLocalReEntry, formatReEntryFeedback, isCutoffPassed, serviceDayString } from '../../utils/reEntryRules'
 import { signedManifest } from '../../test/manifestFixture'
 import ScannerPage from './ScannerPage'
@@ -277,7 +277,11 @@ describe('ScannerPage re-entry UX', () => {
     // 2. Switch to EXIT mode -> EXIT MODE badge + Scan exit button
     await user.click(exitBtn)
     expect(exitBtn).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByText('EXIT MODE')).toBeInTheDocument()
+    const exitBadge = screen.getByText('EXIT MODE')
+    expect(exitBadge).toBeInTheDocument()
+    // When the camera is stopped, keep the EXIT MODE badge in flow on phones (sm:absolute only) so it never overlaps the prompt.
+    expect(exitBadge.className.split(/\s+/)).not.toContain('absolute')
+    expect(exitBadge.className.split(/\s+/)).toContain('sm:absolute')
 
     // Scan ticket 101 (not inside) at EXIT -> Not inside warning
     await enterCode(user, 'qr-101', 'Scan exit')
@@ -460,6 +464,325 @@ describe('ScannerPage re-entry UX', () => {
     expect(await screen.findByText('Lead override: admitted')).toBeInTheDocument()
     expect(overrideAttempts[1]).toMatchObject({ id_check_capable: true, id_check_outcome: 'ok', id_check: refreshed })
     expect(overrideAttempts[1].action_uuid).not.toEqual(overrideAttempts[0].action_uuid)
+  })
+
+  it('allows offline re-entry after the winning cooldown expires instead of extending cooldown from a losing offline scan', async () => {
+    const realNow = Date.now.bind(Date)
+    const baseReal = realNow()
+    const scanAt631 = Date.parse('2026-12-14T08:31:00.000Z')
+    vi.spyOn(Date, 'now').mockImplementation(() => scanAt631 + (realNow() - baseReal))
+
+    const losingDevice = {
+      id: 56, name: 'Gate 2', identifier: 'cooldown-losing-dev', effective: true,
+      authorization_expires_at: '2026-12-15T08:31:00.000Z',
+    }
+    const eventMeta = {
+      id: eventId, title: 'Copa Cooldown', timezone: 'Pacific/Guam',
+      re_entry_mode: 'cooldown', re_entry_cooldown_minutes: 15, re_entry_max_count: 3,
+    }
+    const ticket = {
+      ticket_id: 309, state: 'valid', occupancy_state: 'outside', occupancy_day: null, re_entry_count: 0,
+      attendee_name: 'Maria Cruz', ticket_type: 'Spectator', credential_hash: await sha256Hex('qr-309'),
+    }
+
+    await saveDevice(eventId, losingDevice)
+    await saveVerifiedManifest(await signedManifest(eventId, [ticket], {
+      schema_version: 2,
+      expires_at: '2026-12-15T08:31:00.000Z',
+      event: eventMeta,
+    }))
+
+    // Losing offline scan on Gate 2 at 6:20 PM ChST (08:20Z); Gate 1 won at 6:15 PM ChST (08:15Z) with retry_after_at 6:30 PM (08:30Z).
+    const losingAction = await queueAdmission({
+      eventId, deviceId: losingDevice.id, manifestVersion: 1, ticket,
+      credentialHash: ticket.credential_hash, source: 'offline', reEntryMode: 'cooldown', eventMeta,
+      scannedAt: Date.parse('2026-12-14T08:20:00.000Z'),
+    })
+    await applySyncResults(eventId, { ...losingDevice, last_sequence: losingAction.sequence }, [{
+      action_uuid: losingAction.action_uuid,
+      ticket_id: ticket.ticket_id,
+      kind: 'admit',
+      source: 'offline',
+      result: 'conflict',
+      reason_code: 'cooldown_active',
+      occurred_at: '2026-12-14T08:20:00.000Z',
+      details: {
+        prior_entry_at: '2026-12-14T08:15:00.000000Z',
+        prior_gate_name: 'Gate 1',
+        cooldown_minutes: 15,
+        elapsed_minutes: 5,
+        remaining_minutes: 10,
+        retry_after_at: '2026-12-14T08:30:00.000000Z',
+        offline_conflict: true,
+      },
+    }])
+
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    const user = userEvent.setup()
+    await enterCode(user, 'qr-309', 'Check in ticket')
+    const successOverlay = await screen.findByTestId('scan-result-overlay')
+    expect(successOverlay).toHaveAttribute('data-result', 'success')
+    expect(screen.getByText('Re-entered offline')).toBeInTheDocument()
+  })
+
+  it('honors winner_by_occurred_at over a pre-sync manifest at 6:31 PM and respects a genuinely newer post-sync manifest entry', async () => {
+    const realNow = Date.now.bind(Date)
+    const baseReal = realNow()
+    let virtualBaseMs = Date.parse('2026-12-14T08:31:00.000Z')
+    vi.spyOn(Date, 'now').mockImplementation(() => virtualBaseMs + (realNow() - baseReal))
+
+    const winningDevice = {
+      id: 57, name: 'Gate 2', identifier: 'cooldown-winning-dev', effective: true,
+      authorization_expires_at: '2026-12-15T08:31:00.000Z',
+    }
+    const eventMeta = {
+      id: eventId, title: 'Copa Cooldown Winner', timezone: 'Pacific/Guam',
+      re_entry_mode: 'cooldown', re_entry_cooldown_minutes: 15, re_entry_max_count: 3,
+    }
+    const baseTicketA = {
+      ticket_id: 310, state: 'valid', occupancy_state: 'outside', occupancy_day: null, re_entry_count: 0,
+      attendee_name: 'Elena Taitano', ticket_type: 'Spectator', credential_hash: await sha256Hex('qr-310'),
+    }
+    const baseTicketB = {
+      ticket_id: 311, state: 'valid', occupancy_state: 'outside', occupancy_day: null, re_entry_count: 0,
+      attendee_name: 'Carlos Sablan', ticket_type: 'Spectator', credential_hash: await sha256Hex('qr-311'),
+    }
+
+    await saveDevice(eventId, winningDevice)
+    await saveVerifiedManifest(await signedManifest(eventId, [baseTicketA, baseTicketB], {
+      version: 1,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:10:00.000000Z',
+      expires_at: '2026-12-15T08:31:00.000Z',
+      event: eventMeta,
+    }))
+
+    // 1. Gate 2 scans both tickets offline at 6:15 PM ChST (08:15Z).
+    const actionA = await queueAdmission({
+      eventId, deviceId: winningDevice.id, manifestVersion: 1, ticket: baseTicketA,
+      credentialHash: baseTicketA.credential_hash, source: 'offline', reEntryMode: 'cooldown', eventMeta,
+      scannedAt: Date.parse('2026-12-14T08:15:00.000Z'),
+    })
+    const actionB = await queueAdmission({
+      eventId, deviceId: winningDevice.id, manifestVersion: 1, ticket: baseTicketB,
+      credentialHash: baseTicketB.credential_hash, source: 'offline', reEntryMode: 'cooldown', eventMeta,
+      scannedAt: Date.parse('2026-12-14T08:15:00.000Z'),
+    })
+
+    // 2. Gate 1 syncs 6:20 PM (08:20Z) first; Gate 2 downloads manifest v2 BEFORE syncing its queued 6:15 PM scans.
+    const preSyncTicketA = {
+      ...baseTicketA, state: 'admitted', occupancy_state: 'inside', occupancy_day: '2026-12-14',
+      last_entry_at: '2026-12-14T08:20:00.000000Z', last_entry_gate: 'Gate 1', re_entry_count: 0,
+    }
+    const preSyncTicketB = {
+      ...baseTicketB, state: 'admitted', occupancy_state: 'inside', occupancy_day: '2026-12-14',
+      last_entry_at: '2026-12-14T08:20:00.000000Z', last_entry_gate: 'Gate 1', re_entry_count: 0,
+    }
+    await saveVerifiedManifest(await signedManifest(eventId, [preSyncTicketA, preSyncTicketB], {
+      version: 2,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:22:00.000000Z',
+      expires_at: '2026-12-15T08:31:00.000Z',
+      event: eventMeta,
+    }))
+
+    // 3. Gate 2 syncs and receives winner_by_occurred_at (6:15 PM at Gate 2 beats Gate 1's 6:20 PM).
+    await applySyncResults(eventId, { ...winningDevice, last_sequence: actionB.sequence, last_synced_at: '2026-12-14T08:23:00.000000Z' }, [
+      {
+        action_uuid: actionA.action_uuid, ticket_id: baseTicketA.ticket_id, kind: 'admit', source: 'offline',
+        result: 'conflict', reason_code: 'cooldown_active',
+        occurred_at: '2026-12-14T08:15:00.000Z', received_at: '2026-12-14T08:23:00.000000Z',
+        details: {
+          prior_entry_at: '2026-12-14T08:20:00.000000Z', prior_gate_name: 'Gate 1',
+          cooldown_minutes: 15, elapsed_minutes: 0, remaining_minutes: 20,
+          retry_after_at: '2026-12-14T08:35:00.000000Z', offline_conflict: true, winner_by_occurred_at: true,
+        },
+      },
+      {
+        action_uuid: actionB.action_uuid, ticket_id: baseTicketB.ticket_id, kind: 'admit', source: 'offline',
+        result: 'conflict', reason_code: 'cooldown_active',
+        occurred_at: '2026-12-14T08:15:00.000Z', received_at: '2026-12-14T08:23:00.000000Z',
+        details: {
+          prior_entry_at: '2026-12-14T08:20:00.000000Z', prior_gate_name: 'Gate 1',
+          cooldown_minutes: 15, elapsed_minutes: 0, remaining_minutes: 20,
+          retry_after_at: '2026-12-14T08:35:00.000000Z', offline_conflict: true, winner_by_occurred_at: true,
+        },
+      },
+    ])
+
+    // 4. At 6:31 PM (15-min cooldown from 6:15 PM ended at 6:30 PM), offline re-entry on manifest v2 is ALLOWED.
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    const user = userEvent.setup()
+    const firstRender = render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    await enterCode(user, 'qr-310', 'Check in ticket')
+    const successOverlay = await screen.findByTestId('scan-result-overlay')
+    expect(successOverlay).toHaveAttribute('data-result', 'success')
+    expect(screen.getByText('Re-entered offline')).toBeInTheDocument()
+    firstRender.unmount()
+
+    // 5. A genuinely newer post-sync manifest v3 arrives carrying a real later 6:40 PM (08:40Z) entry for ticket B.
+    const postSyncTicketB = {
+      ...preSyncTicketB,
+      last_entry_at: '2026-12-14T08:40:00.000000Z',
+      last_entry_gate: 'Gate 1',
+      re_entry_count: 1,
+    }
+    await saveVerifiedManifest(await signedManifest(eventId, [preSyncTicketA, postSyncTicketB], {
+      version: 3,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:41:00.000000Z',
+      expires_at: '2026-12-15T08:31:00.000Z',
+      event: eventMeta,
+    }))
+
+    // At 6:45 PM (08:45Z), the newer post-sync 6:40 PM entry IS respected (blocked with 10 min wait).
+    virtualBaseMs = Date.parse('2026-12-14T08:45:00.000Z')
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    await enterCode(user, 'qr-311', 'Check in ticket')
+    const waitOverlay = await screen.findByTestId('scan-result-overlay')
+    expect(waitOverlay).toHaveAttribute('data-result', 'warning')
+    expect(waitOverlay).toHaveTextContent('Wait to re-enter')
+    expect(within(waitOverlay).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Scanned 5 min ago — wait 10 min')
+    expect(within(waitOverlay).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:40 PM')
+  })
+
+  it('respects a real 6:40 PM entry when a delayed 6:23 PM winner_by_occurred_at receipt is applied after saving the 6:41 PM manifest', async () => {
+    const realNow = Date.now.bind(Date)
+    const baseReal = realNow()
+    const virtualBaseMs = Date.parse('2026-12-14T08:45:00.000Z')
+    vi.spyOn(Date, 'now').mockImplementation(() => virtualBaseMs + (realNow() - baseReal))
+
+    const winningDevice = {
+      id: 58, name: 'Gate 2', identifier: 'cooldown-delayed-receipt-dev', effective: true,
+      authorization_expires_at: '2026-12-15T08:45:00.000Z',
+    }
+    const eventMeta = {
+      id: eventId, title: 'Copa Delayed Receipt', timezone: 'Pacific/Guam',
+      re_entry_mode: 'cooldown', re_entry_cooldown_minutes: 15, re_entry_max_count: 3,
+    }
+    const baseTicket = {
+      ticket_id: 312, state: 'valid', occupancy_state: 'outside', occupancy_day: null, re_entry_count: 0,
+      attendee_name: 'Carlos Sablan', ticket_type: 'Spectator', credential_hash: await sha256Hex('qr-312'),
+    }
+
+    await saveDevice(eventId, winningDevice)
+    await saveVerifiedManifest(await signedManifest(eventId, [baseTicket], {
+      version: 1,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:10:00.000000Z',
+      expires_at: '2026-12-15T08:45:00.000Z',
+      event: eventMeta,
+    }))
+
+    // 1. Gate 2 scans offline at 6:15 PM ChST (08:15Z).
+    const action = await queueAdmission({
+      eventId, deviceId: winningDevice.id, manifestVersion: 1, ticket: baseTicket,
+      credentialHash: baseTicket.credential_hash, source: 'offline', reEntryMode: 'cooldown', eventMeta,
+      scannedAt: Date.parse('2026-12-14T08:15:00.000Z'),
+    })
+
+    // 2. Newer signed manifest generated at 6:41 PM (08:41Z) with real 6:40 PM Gate 1 entry is saved FIRST.
+    const newerTicket = {
+      ...baseTicket, state: 'admitted', occupancy_state: 'inside', occupancy_day: '2026-12-14',
+      last_entry_at: '2026-12-14T08:40:00.000000Z', last_entry_gate: 'Gate 1', re_entry_count: 1,
+    }
+    await saveVerifiedManifest(await signedManifest(eventId, [newerTicket], {
+      version: 3,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:41:00.000000Z',
+      expires_at: '2026-12-15T08:45:00.000Z',
+      event: eventMeta,
+    }))
+
+    // 3. Delayed 6:23 PM winning receipt arrives and is applied AFTER the 6:41 PM manifest was saved.
+    await applySyncResults(eventId, { ...winningDevice, last_sequence: action.sequence, last_synced_at: '2026-12-14T08:42:00.000000Z' }, [
+      {
+        action_uuid: action.action_uuid, ticket_id: baseTicket.ticket_id, kind: 'admit', source: 'offline',
+        result: 'conflict', reason_code: 'cooldown_active',
+        occurred_at: '2026-12-14T08:15:00.000Z', received_at: '2026-12-14T08:23:00.000000Z',
+        details: {
+          prior_entry_at: '2026-12-14T08:20:00.000000Z', prior_gate_name: 'Gate 1',
+          cooldown_minutes: 15, elapsed_minutes: 0, remaining_minutes: 20,
+          retry_after_at: '2026-12-14T08:35:00.000000Z', offline_conflict: true, winner_by_occurred_at: true,
+        },
+      },
+    ])
+
+    // 4. At 6:45 PM (08:45Z), the scanner MUST still block for 10 min based on the real 6:40 PM entry.
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    const user = userEvent.setup()
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    await enterCode(user, 'qr-312', 'Check in ticket')
+    const waitOverlay = await screen.findByTestId('scan-result-overlay')
+    expect(waitOverlay).toHaveAttribute('data-result', 'warning')
+    expect(waitOverlay).toHaveTextContent('Wait to re-enter')
+    expect(within(waitOverlay).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Scanned 5 min ago — wait 10 min')
+    expect(within(waitOverlay).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:40 PM')
+  })
+
+  it('allows eligible offline re-entry after Undo and a fresh online admission confirmed re_entry_count 0 despite a stale manifest count', async () => {
+    const realNow = Date.now.bind(Date)
+    const baseReal = realNow()
+    const virtualBaseMs = Date.parse('2026-12-14T08:46:00.000Z')
+    vi.spyOn(Date, 'now').mockImplementation(() => virtualBaseMs + (realNow() - baseReal))
+
+    const device = {
+      id: 59, name: 'Gate 2', identifier: 'undo-reset-scanner-dev', effective: true,
+      authorization_expires_at: '2026-12-15T08:46:00.000Z',
+    }
+    const eventMeta = {
+      id: eventId, title: 'Copa Undo Reset', timezone: 'Pacific/Guam',
+      re_entry_mode: 'cooldown', re_entry_cooldown_minutes: 15, re_entry_max_count: 1,
+    }
+    const staleManifestTicket = {
+      ticket_id: 313, state: 'admitted', occupancy_state: 'inside', occupancy_day: '2026-12-14',
+      last_entry_at: '2026-12-14T08:20:00.000000Z', last_entry_gate: 'Gate 1', re_entry_count: 1,
+      attendee_name: 'Rosa Benavente', ticket_type: 'Spectator', credential_hash: await sha256Hex('qr-313'),
+    }
+
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, [staleManifestTicket], {
+      version: 1,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:21:00.000000Z',
+      expires_at: '2026-12-15T08:46:00.000Z',
+      event: eventMeta,
+    }))
+
+    // 1. After Undo on another device reset count to 0, a fresh 6:30 PM online admission is confirmed with re_entry_count: 0.
+    const freshAction = await queueAdmission({
+      eventId, deviceId: device.id, manifestVersion: 1, ticket: { ...staleManifestTicket, state: 'valid', occupancy_state: 'outside', re_entry_count: 0 },
+      credentialHash: staleManifestTicket.credential_hash, source: 'online', reEntryMode: 'cooldown', eventMeta,
+      scannedAt: Date.parse('2026-12-14T08:30:00.000Z'),
+    })
+    await applySyncResults(eventId, { ...device, last_sequence: freshAction.sequence, last_synced_at: '2026-12-14T08:30:01.000000Z' }, [
+      {
+        action_uuid: freshAction.action_uuid, ticket_id: staleManifestTicket.ticket_id, kind: 'admit', source: 'online',
+        result: 'accepted', reason_code: 'admitted',
+        occurred_at: '2026-12-14T08:30:00.000Z', received_at: '2026-12-14T08:30:01.000Z',
+        ticket: { occupancy_state: 'inside', occupancy_day: '2026-12-14', re_entry_count: 0 },
+      },
+    ])
+
+    // 2. At 6:46 PM (cooldown elapsed), offline re-entry #1 MUST be allowed and queued.
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    const user = userEvent.setup()
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    await enterCode(user, 'qr-313', 'Check in ticket')
+    const successOverlay = await screen.findByTestId('scan-result-overlay')
+    expect(successOverlay).toHaveAttribute('data-result', 'success')
+    expect(screen.getByText('Re-entered offline')).toBeInTheDocument()
   })
 })
 

@@ -86,6 +86,8 @@ class Api::V1::Organizer::RegistrationQuestionsController < Api::V1::Organizer::
     created = []
     updated = []
     skipped = []
+    door_check_mode_changed = false
+    attendee_info_mode_changed = false
     RegistrationQuestion.transaction do
       # docs/LOCKING.md: organization, then event, then ticket type.
       event.organization.lock!("FOR NO KEY UPDATE")
@@ -111,14 +113,20 @@ class Api::V1::Organizer::RegistrationQuestionsController < Api::V1::Organizer::
           position += 1
         end
       end
-      apply_alumni_ticket_settings!(ticket_type) if enables_attendee_names
+      if enables_attendee_names
+        ticket_settings = apply_alumni_ticket_settings!(ticket_type)
+        door_check_mode_changed = ticket_settings[:door_check_mode_changed]
+        attendee_info_mode_changed = ticket_settings[:attendee_info_mode_changed]
+      end
     end
     render json: {
       registration_questions: created.map { |item| serialize(item) },
       updated_questions: updated.map { |item| serialize(item) },
       skipped_prompts: skipped,
       ticket_type: ticket_type && { id: ticket_type.id, attendee_info_mode: ticket_type.attendee_info_mode,
-        door_check_mode: ticket_type.door_check_mode }
+        attendee_info_mode_changed: attendee_info_mode_changed == true,
+        door_check_mode: ticket_type.door_check_mode, door_alert_label: ticket_type.door_alert_label,
+        door_check_mode_changed: door_check_mode_changed == true }
     }, status: :created
   rescue TemplateConflict => e
     render json: { error: e.message }, status: :conflict
@@ -131,14 +139,19 @@ class Api::V1::Organizer::RegistrationQuestionsController < Api::V1::Organizer::
   private
 
   def apply_alumni_ticket_settings!(ticket_type)
+    previous_attendee_info_mode = ticket_type.attendee_info_mode
     ticket_type.attendee_info_mode = "name_only" unless ticket_type.collects_attendee_name?
-    if ticket_type.door_check_mode == "instant" && ticket_type.door_alert_label.blank?
+    attendee_info_mode_changed = ticket_type.attendee_info_mode != previous_attendee_info_mode
+    door_check_mode_changed = false
+    if ticket_type.door_check_mode == "instant"
       ticket_type.door_check_mode = "verify"
-      ticket_type.door_alert_label = "FREE ALUMNI — CHECK ID"
+      ticket_type.door_alert_label = ticket_type.door_alert_label.presence || "FREE ALUMNI — CHECK ID"
       ticket_type.door_instructions = ticket_type.door_instructions.presence ||
         "Check alumni ID or confirm graduation year before admitting."
+      door_check_mode_changed = true
     end
     ticket_type.save! if ticket_type.changed?
+    { door_check_mode_changed: door_check_mode_changed, attendee_info_mode_changed: attendee_info_mode_changed }
   end
 
   def ensure_template_authority!(enables_attendee_names)

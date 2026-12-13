@@ -139,8 +139,17 @@ RSpec.describe "Scanner door verification", type: :request do
     expect(result).to include("result" => "accepted")
     expect(sync(confirmed: true)).to eq(result)
     expect(ticket.reload).to be_checked_in
-    expect(scan).to include("status" => "rejected", "reason_code" => "already_admitted")
-    expect(sync(sequence: 2, confirmed: true)).to include("result" => "conflict", "reason_code" => "already_admitted")
+    expected_prior_at = (ticket.last_entry_at || ticket.checked_in_at).iso8601(6)
+    expect(scan).to include(
+      "status" => "rejected",
+      "reason_code" => "already_admitted",
+      "details" => { "prior_entry_at" => expected_prior_at }
+    )
+    expect(sync(sequence: 2, confirmed: true)).to include(
+      "result" => "conflict",
+      "reason_code" => "already_admitted",
+      "details" => { "prior_entry_at" => expected_prior_at }
+    )
   end
 
   it "rejects invalid, wrong-event, refund-pending and cancelled tickets ahead of verification" do

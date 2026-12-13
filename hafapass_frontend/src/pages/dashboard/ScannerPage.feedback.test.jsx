@@ -1,12 +1,15 @@
 import 'fake-indexeddb/auto'
+import { openDB } from 'idb'
 import { act, render as testingRender, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import apiClient from '../../api/client'
+import * as admissionStore from '../../utils/admissionStore'
 import { clearAllAdmissionData, clearEventAdmissionData, loadUsableManifest, queuedActions, saveDevice, saveVerifiedManifest, sha256Hex } from '../../utils/admissionStore'
 import { signedManifest } from '../../test/manifestFixture'
 import { SCANNER_SOUND_KEY } from '../../hooks/useScanSound'
+import { serviceDayString } from '../../utils/reEntryRules'
 import ScannerPage, { ADMITTED_OVERLAY_MS, OVERLAY_TAP_GUARD_MS, SAME_CREDENTIAL_QUIET_MS } from './ScannerPage'
 
 const render = element => testingRender(<MemoryRouter>{element}</MemoryRouter>)
@@ -189,7 +192,10 @@ describe('door scan feedback', () => {
     }
     expect(await screen.findByTestId('scan-result-overlay')).toHaveAttribute('data-result', 'success')
     await enterCode(user, 'alumni-qr')
-    expect(await screen.findByText('Already scanned on this device')).toBeInTheDocument()
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByText('Already scanned on this device')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Maria Cruz')).toBeInTheDocument()
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent(/^Prior scan · /)
   })
 
   for (const mode of ['instant', 'verify']) {
@@ -232,7 +238,7 @@ describe('door scan feedback', () => {
   ])('does not fall back to a valid signed entry after %s', async (_label, previewScan, message) => {
     await prepareOnline([await alumniTicket('instant')], 2, previewScan)
     await enterCode(userEvent.setup(), 'alumni-qr')
-    expect(await screen.findByText(message, { exact: true })).toBeInTheDocument()
+    expect((await screen.findAllByText(message, { exact: true })).length).toBeGreaterThanOrEqual(1)
     expect(await queuedActions(eventId, device.id)).toEqual([])
     expect(apiClient.post.mock.calls.some(([url]) => url.endsWith('/sync'))).toBe(false)
     expect(screen.queryByText('Admitted offline')).not.toBeInTheDocument()
@@ -242,7 +248,9 @@ describe('door scan feedback', () => {
     const ticket = { ...await alumniTicket(), state: 'cancelled' }
     await prepareOnline([ticket], 2, () => Promise.reject({ code: 'ERR_NETWORK' }))
     await enterCode(userEvent.setup(), 'alumni-qr')
-    expect(await screen.findByText('Cancelled ticket')).toBeInTheDocument()
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
+    expect(within(overlay()).getByText('Cancelled ticket')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Maria Cruz')).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(await queuedActions(eventId, device.id)).toEqual([])
   })
@@ -255,7 +263,8 @@ describe('door scan feedback', () => {
     online.offerManifest(await signedManifest(eventId, [ticket], { schema_version: 2, version: 2 }))
     await enterCode(user, 'alumni-qr')
     await online.acknowledge({ result: 'rejected', reason_code: 'verification_required' })
-    expect(await screen.findByText('This ticket needs door verification')).toBeInTheDocument()
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByText('This ticket needs door verification')).toBeInTheDocument()
     await waitFor(async () => expect((await loadUsableManifest(eventId))?.payload.schema_version).toBe(2))
     await armed()
     await user.click(dismissButton())
@@ -297,7 +306,8 @@ describe('door scan feedback', () => {
     expect(dialog).toHaveAccessibleDescription('Cancelled ticket')
     expect(screen.getByRole('button', { name: 'Do not admit. Dismiss scan result' })).toHaveFocus()
     expect(vibrate).toHaveBeenCalledWith([100, 60, 100])
-    expect(screen.getByText('Cancelled ticket')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Cancelled ticket')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Cancelled guest')).toBeInTheDocument()
     // Focus stays inside the dialog while it is open.
     await user.tab()
     expect(dismissButton()).toHaveFocus()
@@ -321,7 +331,8 @@ describe('door scan feedback', () => {
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
     expect(overlay()).toHaveClass('bg-amber-500', 'text-neutral-950')
     expect(overlay()).toHaveTextContent('Check ticket')
-    expect(screen.getByText('Already admitted')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Already admitted')).toBeInTheDocument()
+    expect(within(overlay()).getByText('Guest')).toBeInTheDocument()
     expect(screen.getByRole('alertdialog', { name: 'Check ticket' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Check ticket. Dismiss scan result' })).toHaveFocus()
     await armed()
@@ -395,8 +406,10 @@ describe('door scan feedback', () => {
       // Out of view long enough, the same code is checked again.
       vi.setSystemTime(Date.now() + SAME_CREDENTIAL_QUIET_MS + 1)
       await cameraRead('held-qr')
-      expect(await screen.findByText('Already scanned on this device')).toBeInTheDocument()
-      expect(overlay()).toHaveAttribute('data-result', 'warning')
+      await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+      expect(within(overlay()).getByText('Already scanned on this device')).toBeInTheDocument()
+      expect(within(overlay()).getByText('Guest')).toBeInTheDocument()
+      expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent(/^Prior scan · /)
       await armed()
       await user.click(dismissButton())
       expect(overlay()).not.toBeInTheDocument()
@@ -439,12 +452,15 @@ describe('door scan feedback', () => {
     expect(await screen.findByText('Waiting for server confirmation')).toBeInTheDocument()
     expect(overlay()).not.toBeInTheDocument()
     await enterCode(user, 'confirm-qr')
-    expect(await screen.findByText('Already scanned on this device')).toBeInTheDocument()
-    expect(overlay()).toHaveAttribute('data-result', 'warning')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByText('Already scanned on this device')).toBeInTheDocument()
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent(/Prior scan · /)
     expect(vibrate).toHaveBeenCalledTimes(1)
     await acknowledge()
     expect(await screen.findByText('Admission confirmed')).toBeInTheDocument()
     expect(overlay()).not.toBeInTheDocument()
+    expect(screen.queryByTestId('scan-result-overlay-prior-time')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Prior scan/i)).not.toBeInTheDocument()
     expect(vibrate).toHaveBeenCalledTimes(1)
   })
 
@@ -484,6 +500,584 @@ describe('door scan feedback', () => {
     expect(await screen.findByText('Admission confirmed')).toBeInTheDocument()
     expect(overlay()).toHaveAttribute('data-result', 'success')
     expect(vibrate).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows reason, attendee name, and authoritative prior check-in time on the first online already_admitted flash with production response shape', async () => {
+    const ticket = await alumniTicket('instant')
+    await prepareOnline([ticket], 2, () => Promise.resolve({
+      data: {
+        status: 'rejected',
+        reason_code: 'already_admitted',
+        details: { prior_entry_at: '2026-12-14T08:15:00.000000Z' },
+        age_rule_format: 1,
+        age_rule_revision: 1,
+      },
+    }))
+    await enterCode(userEvent.setup(), 'alumni-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Already admitted')
+    expect(within(overlay()).getByTestId('scan-result-overlay-attendee')).toHaveTextContent('Maria Cruz')
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+  })
+
+  it('shows authoritative prior check-in time on a freshly downloaded offline manifest duplicate', async () => {
+    const admittedTicket = {
+      ...(await alumniTicket('instant')),
+      state: 'admitted',
+      checked_in_at: '2026-12-14T08:15:00.000000Z',
+      last_entry_at: '2026-12-14T08:15:00.000000Z',
+    }
+    await prepareOffline([admittedTicket], 2)
+    await enterCode(userEvent.setup(), 'alumni-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Already admitted')
+    expect(within(overlay()).getByTestId('scan-result-overlay-attendee')).toHaveTextContent('Maria Cruz')
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+  })
+
+  it('replaces a losing offline attempt timestamp with the server authoritative prior time on already_admitted sync conflict', async () => {
+    const ticket = await alumniTicket('instant')
+    const { acknowledge } = await prepareOnline([ticket], 2)
+    const user = userEvent.setup()
+    await enterCode(user, 'alumni-qr')
+    expect(await screen.findByText('Waiting for server confirmation')).toBeInTheDocument()
+    await acknowledge({
+      result: 'conflict',
+      reason_code: 'already_admitted',
+      occurred_at: '2026-12-14T09:30:00.000000Z',
+      details: { prior_entry_at: '2026-12-14T08:15:00.000000Z' },
+    })
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Already admitted on another device')
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+    await armed()
+    await user.click(dismissButton())
+
+    // Subsequent local rescan uses the server's authoritative time (6:15 PM), never the losing attempt (7:30 PM).
+    await enterCode(user, 'alumni-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+  })
+
+  it('prefers verified signed-manifest time over a legacy pre-upgrade already_admitted conflict in IndexedDB', async () => {
+    const admittedTicket = {
+      ...(await alumniTicket('instant')),
+      state: 'admitted',
+      checked_in_at: '2026-12-14T08:15:00.000000Z',
+      last_entry_at: '2026-12-14T08:15:00.000000Z',
+    }
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, [admittedTicket, ...await refusedTickets()], { schema_version: 2 }))
+    // Seed a legacy pre-upgrade already_admitted conflict directly (no prior_time_authoritative flag)
+    // to verify read precedence even before a fresh manifest download repairs IndexedDB.
+    const db = await openDB('hafapass-admissions')
+    await db.put('scan_states', {
+      event_id: eventId,
+      ticket_id: admittedTicket.ticket_id,
+      status: 'conflict',
+      reason_code: 'already_admitted',
+      action_uuid: 'legacy-pre-upgrade-conflict',
+      occurred_at: '2026-12-14T08:45:00.000Z',
+      last_entry_at: '2026-12-14T08:45:00.000Z',
+    })
+    db.close()
+
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    await enterCode(userEvent.setup(), 'alumni-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).not.toHaveTextContent('6:45 PM')
+  })
+
+  it('suppresses an untrusted legacy pre-upgrade already_admitted conflict time when the signed manifest has no check-in time', async () => {
+    const admittedTicket = {
+      ...(await alumniTicket('instant')),
+      state: 'admitted',
+    }
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, [admittedTicket, ...await refusedTickets()], { schema_version: 2 }))
+    const db = await openDB('hafapass-admissions')
+    await db.put('scan_states', {
+      event_id: eventId,
+      ticket_id: admittedTicket.ticket_id,
+      status: 'conflict',
+      reason_code: 'already_admitted',
+      action_uuid: 'legacy-pre-upgrade-no-manifest-time',
+      occurred_at: '2026-12-14T08:45:00.000Z',
+      last_entry_at: '2026-12-14T08:45:00.000Z',
+    })
+    db.close()
+
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    await enterCode(userEvent.setup(), 'alumni-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).queryByTestId('scan-result-overlay-prior-time')).not.toBeInTheDocument()
+    expect(overlay()).not.toHaveTextContent('6:45 PM')
+  })
+
+  it('preserves ee278297 server-confirmed details.prior_entry_at before and after saving a fresh signed manifest without a check-in time', async () => {
+    const confirmedTicket = {
+      ...(await alumniTicket('instant')),
+      ticket_id: 701,
+      state: 'admitted',
+      credential_hash: await sha256Hex('ee278297-confirmed-qr'),
+    }
+    const untrustedTicket = {
+      ...(await alumniTicket('instant')),
+      ticket_id: 702,
+      attendee_name: 'Jose Cruz',
+      state: 'admitted',
+      credential_hash: await sha256Hex('legacy-untrusted-qr'),
+    }
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, [confirmedTicket, untrustedTicket, ...await refusedTickets()], { version: 1, schema_version: 2 }))
+    const db = await openDB('hafapass-admissions')
+    // ee278297-shape already_admitted record: explicit details.prior_entry_at, no prior_time_authoritative flag.
+    await db.put('scan_states', {
+      event_id: eventId,
+      ticket_id: confirmedTicket.ticket_id,
+      status: 'conflict',
+      reason_code: 'already_admitted',
+      action_uuid: 'ee278297-confirmed-conflict',
+      occurred_at: '2026-12-14T08:15:00.000000Z',
+      last_entry_at: '2026-12-14T08:15:00.000000Z',
+      details: { prior_entry_at: '2026-12-14T08:15:00.000000Z' },
+    })
+    // Untrusted pre-ee278297 legacy conflict: no details.prior_entry_at, no prior_time_authoritative flag.
+    await db.put('scan_states', {
+      event_id: eventId,
+      ticket_id: untrustedTicket.ticket_id,
+      status: 'conflict',
+      reason_code: 'already_admitted',
+      action_uuid: 'legacy-untrusted-conflict',
+      occurred_at: '2026-12-14T08:45:00.000Z',
+      last_entry_at: '2026-12-14T08:45:00.000Z',
+    })
+    db.close()
+
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    const user = userEvent.setup()
+    const firstRender = render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    // Before saving a fresh manifest: confirmed receipt time (6:15 PM) is shown; untrusted 6:45 PM is suppressed.
+    await enterCode(user, 'ee278297-confirmed-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+    await armed()
+    await user.click(dismissButton())
+
+    await enterCode(user, 'legacy-untrusted-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).queryByTestId('scan-result-overlay-prior-time')).not.toBeInTheDocument()
+    expect(overlay()).not.toHaveTextContent('6:45 PM')
+    firstRender.unmount()
+
+    // Save a fresh signed manifest v2 still carrying no check-in times.
+    await saveVerifiedManifest(await signedManifest(eventId, [confirmedTicket, untrustedTicket, ...await refusedTickets()], { version: 2, schema_version: 2 }))
+    expect(await admissionStore.localScanState(eventId, confirmedTicket.ticket_id)).toMatchObject({
+      last_entry_at: '2026-12-14T08:15:00.000000Z',
+      occurred_at: '2026-12-14T08:15:00.000000Z',
+      prior_time_authoritative: true,
+    })
+    expect(await admissionStore.localScanState(eventId, untrustedTicket.ticket_id)).toMatchObject({
+      last_entry_at: null,
+      occurred_at: null,
+      prior_time_authoritative: false,
+    })
+
+    // After saving the fresh manifest: confirmed 6:15 PM is still shown; untrusted 6:45 PM stays suppressed.
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    await enterCode(user, 'ee278297-confirmed-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+    await armed()
+    await user.click(dismissButton())
+
+    await enterCode(user, 'legacy-untrusted-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).queryByTestId('scan-result-overlay-prior-time')).not.toBeInTheDocument()
+    expect(overlay()).not.toHaveTextContent('6:45 PM')
+  })
+
+  it('maps terminal sync rejection reason codes to human-readable messages and deduplicates repeated directives in the overlay', async () => {
+    const tickets = await Promise.all([
+      ['cancelled', 'Cancelled ticket', 'sync-cancel-qr', 610],
+      ['refunded', 'Refunded ticket', 'sync-refund-qr', 611],
+      ['revoked', 'Revoked ticket', 'sync-revoke-qr', 612],
+      ['transferred', 'Transferred ticket', 'sync-transfer-qr', 613],
+      ['disputed', 'Payment disputed', 'sync-dispute-qr', 614],
+      ['wrong_event', 'Wrong event ticket', 'sync-wrong-event-qr', 615],
+      ['refund_pending', 'Refund pending', 'sync-refund-pending-qr', 616],
+    ].map(async ([reason, expected, qr, ticket_id]) => ({
+      reason, expected, qr,
+      ticket: {
+        ticket_id, state: 'valid', attendee_name: `Guest ${ticket_id}`, ticket_type: 'General',
+        door_check_mode: 'instant', credential_hash: await sha256Hex(qr),
+      },
+    })))
+    const { acknowledge } = await prepareOnline(tickets.map(item => item.ticket), 1)
+    const user = userEvent.setup()
+    for (const item of tickets) {
+      await enterCode(user, item.qr)
+      await screen.findByText('Waiting for server confirmation')
+      await acknowledge({ result: 'rejected', reason_code: item.reason })
+      await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
+      expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent(item.expected)
+      expect(within(overlay()).getByTestId('scan-result-overlay-attendee')).toHaveTextContent(`Guest ${item.ticket.ticket_id}`)
+      expect(within(overlay()).queryByTestId('scan-result-overlay-prior-time')).not.toBeInTheDocument()
+      await armed()
+      await user.click(dismissButton())
+    }
+  })
+
+  it('carries the verified attendee on the changed-ID-requirement warning', async () => {
+    const manifestTicket = {
+      ...(await alumniTicket('verify')),
+      id_check: { min_age: 21, rule_version: 1, label: '21+ CHECK ID' },
+    }
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, [manifestTicket], {
+      schema_version: 2,
+      age_rule_format: 1,
+      age_rule_revision: 1,
+    }))
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+    const user = userEvent.setup()
+    await enterCode(user, 'alumni-qr')
+    const dialog = await screen.findByRole('dialog')
+    // A newer age-rule revision arrives in session storage while the hold card is open,
+    // invalidating the offline ID rule before staff tap ID OK & Admit.
+    const owner = admissionStore.currentScannerOwner()
+    window.sessionStorage.setItem(`hafapass:scanner-age:v2:${encodeURIComponent(owner)}:${eventId}`, JSON.stringify({ revision: 2, skewMs: 0 }))
+    await user.click(within(dialog).getByRole('button', { name: 'ID OK & Admit' }))
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Scan the ticket again')
+    expect(within(overlay()).getByTestId('scan-result-overlay-attendee')).toHaveTextContent('Maria Cruz')
+    expect(screen.getByText('The ID requirements changed during the check.')).toBeInTheDocument()
+  })
+
+  it('drops a stale async !action duplicate lookup if the event context changes before IndexedDB resolves', async () => {
+    const ticket = await alumniTicket('instant')
+    let resolveLateState
+    const lateLookup = new Promise(resolve => { resolveLateState = resolve })
+    const secondEventId = eventId + 1
+    const manifestOne = await signedManifest(eventId, [ticket], { schema_version: 1 })
+    const manifestTwo = await signedManifest(secondEventId, [], { schema_version: 1, event: { id: secondEventId, title: 'Second Event', timezone: 'Pacific/Guam' } })
+    apiClient.get.mockImplementation(url => {
+      if (url === '/organizer/events') {
+        return Promise.resolve({
+          data: {
+            events: [
+              { id: eventId, status: 'published', title: 'First Event' },
+              { id: secondEventId, status: 'published', title: 'Second Event' },
+            ],
+          },
+        })
+      }
+      if (url.includes(`/${secondEventId}/`) && url.endsWith('/manifest')) return Promise.resolve({ data: manifestTwo })
+      if (url.endsWith('/manifest')) return Promise.resolve({ data: manifestOne })
+      return Promise.resolve({ data: { counts: { admitted: 0, remaining: 1, conflicts: 0, rejected: 0 }, permissions: {}, recent_actions: [] } })
+    })
+    apiClient.post.mockImplementation(url => Promise.resolve({ data: url.includes(`/${secondEventId}/`) ? { ...device, id: 92 } : device }))
+
+    const queueSpy = vi.spyOn(admissionStore, 'queueAdmission').mockResolvedValueOnce(null)
+    const realLocalScanState = admissionStore.localScanState
+    let stateCalls = 0
+    const stateSpy = vi.spyOn(admissionStore, 'localScanState').mockImplementation((...args) => {
+      stateCalls += 1
+      if (stateCalls === 2) return lateLookup
+      return realLocalScanState(...args)
+    })
+    onTestFinished(() => { queueSpy.mockRestore(); stateSpy.mockRestore() })
+
+    render(<ScannerPage />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+    const user = userEvent.setup()
+    await enterCode(user, 'alumni-qr')
+    await waitFor(() => expect(stateCalls).toBe(2))
+
+    // Switch event while the !action localScanState lookup is still pending.
+    await user.selectOptions(screen.getByLabelText('Event to scan'), String(secondEventId))
+    await waitFor(() => expect(screen.getByLabelText('Event to scan')).toHaveValue(String(secondEventId)))
+
+    await act(async () => {
+      resolveLateState({ status: 'accepted', last_entry_at: '2026-12-14T08:15:00.000000Z' })
+      await lateLookup
+    })
+    expect(overlay()).not.toBeInTheDocument()
+    expect(screen.queryByText('Already scanned on this device')).not.toBeInTheDocument()
+    expect(screen.queryByText('Maria Cruz')).not.toBeInTheDocument()
+  })
+
+  it('prefers a confirmed already_admitted receipt over an older cached manifest, then updates when a newer signed manifest arrives', async () => {
+    const staleManifestTicket = {
+      ...(await alumniTicket('instant')),
+      ticket_id: 711,
+      state: 'admitted',
+      checked_in_at: '2026-12-14T08:00:00.000000Z',
+      last_entry_at: '2026-12-14T08:00:00.000000Z',
+      credential_hash: await sha256Hex('stale-manifest-vs-receipt-qr'),
+    }
+    const oldManifest = await signedManifest(eventId, [staleManifestTicket, ...await refusedTickets()], {
+      version: 1,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:01:00.000000Z',
+    })
+    apiClient.get.mockImplementation(url => {
+      if (url === '/organizer/events') return Promise.resolve({ data: { events: [{ id: eventId, status: 'published', title: 'Feedback Event' }] } })
+      if (url.endsWith('/manifest')) return Promise.resolve({ data: oldManifest })
+      return Promise.resolve({ data: { counts: { admitted: 1, remaining: 0, conflicts: 0, rejected: 0 }, permissions: {}, recent_actions: [] } })
+    })
+    const replies = []
+    apiClient.post.mockImplementation((url, payload) => {
+      if (url.endsWith('/scan')) {
+        return Promise.resolve({ data: { status: 'ready', ticket: { ...staleManifestTicket, state: 'valid', checked_in_at: null, last_entry_at: null } } })
+      }
+      if (!url.endsWith('/sync')) return Promise.resolve({ data: device })
+      const action = payload.actions[0]
+      return new Promise(resolve => {
+        replies.push(overrides => resolve({
+          data: {
+            device: { ...device, last_sequence: action.sequence, last_synced_at: '2026-12-14T08:21:00.000000Z' },
+            server_now: '2026-12-14T08:21:00.000000Z',
+            summary: {},
+            results: [{ action_uuid: action.action_uuid, ticket_id: action.ticket_id, kind: action.kind, ...overrides }],
+          },
+        }))
+      })
+    })
+
+    const firstRender = render(<ScannerPage />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+    const user = userEvent.setup()
+
+    // 1. Online scan queues after manager undo, then sync returns authoritative 6:20 PM (08:20Z) reconciled at 08:21Z.
+    await enterCode(user, 'stale-manifest-vs-receipt-qr')
+    expect(await screen.findByText('Waiting for server confirmation')).toBeInTheDocument()
+    await waitFor(() => expect(replies.length).toBeGreaterThan(0))
+    await act(async () => replies.shift()({
+      result: 'conflict',
+      reason_code: 'already_admitted',
+      occurred_at: '2026-12-14T08:20:30.000000Z',
+      received_at: '2026-12-14T08:21:00.000000Z',
+      details: { prior_entry_at: '2026-12-14T08:20:00.000000Z' },
+    }))
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:20 PM')
+    await armed()
+    await user.click(dismissButton())
+
+    // 2. Repeat scan while cached manifest is still v1 (generated 08:01Z with 6:00 PM) keeps the confirmed 6:20 PM receipt!
+    await enterCode(user, 'stale-manifest-vs-receipt-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:20 PM')
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).not.toHaveTextContent('6:00 PM')
+    firstRender.unmount()
+
+    // 3. A newer signed manifest (generated 08:25Z) carrying 6:10 PM supersedes the older 08:21Z receipt.
+    const newerManifestTicket = {
+      ...staleManifestTicket,
+      checked_in_at: '2026-12-14T08:10:00.000000Z',
+      last_entry_at: '2026-12-14T08:10:00.000000Z',
+    }
+    await saveVerifiedManifest(await signedManifest(eventId, [newerManifestTicket, ...await refusedTickets()], {
+      version: 2,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:25:00.000000Z',
+    }))
+
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+    await enterCode(user, 'stale-manifest-vs-receipt-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:10 PM')
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).not.toHaveTextContent('6:20 PM')
+  })
+
+  it('shows reconciled winning entry time for winner_by_occurred_at without labeling the displaced entry as prior scan, while losing receipts keep details.prior_entry_at', async () => {
+    const winningTicket = {
+      ...(await alumniTicket('instant')),
+      ticket_id: 721,
+      attendee_name: 'Elena Taitano',
+      credential_hash: await sha256Hex('winner-ack-qr'),
+    }
+    const losingTicket = {
+      ...(await alumniTicket('instant')),
+      ticket_id: 722,
+      attendee_name: 'Carlos Sablan',
+      credential_hash: await sha256Hex('loser-ack-qr'),
+    }
+    const { acknowledge } = await prepareOnline([winningTicket, losingTicket], 2)
+    const user = userEvent.setup()
+
+    // 1. Winning receipt (this device's 6:15 PM displaced Gate 1's 6:20 PM)
+    await enterCode(user, 'winner-ack-qr')
+    expect(await screen.findByText('Waiting for server confirmation')).toBeInTheDocument()
+    await acknowledge({
+      result: 'conflict',
+      reason_code: 'cooldown_active',
+      occurred_at: '2026-12-14T08:15:00.000000Z',
+      details: {
+        prior_entry_at: '2026-12-14T08:20:00.000000Z',
+        prior_gate_name: 'Gate 1',
+        cooldown_minutes: 15,
+        elapsed_minutes: 0,
+        remaining_minutes: 20,
+        winner_by_occurred_at: true,
+      },
+    })
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(overlay()).toHaveTextContent('Earlier scan recorded')
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent('6:15 PM')
+    expect(within(overlay()).queryByTestId('scan-result-overlay-prior-time')).not.toBeInTheDocument()
+    expect(overlay()).not.toHaveTextContent('6:20 PM')
+    expect(overlay()).not.toHaveTextContent(/Prior scan/i)
+    await armed()
+    await user.click(dismissButton())
+    const winPanel = document.getElementById('scan-result-message')?.closest('[role="status"]')
+    expect(winPanel).toHaveTextContent('Earlier scan recorded — 6:15 PM')
+    expect(winPanel).not.toHaveTextContent('6:20 PM')
+    expect(winPanel).not.toHaveTextContent(/Prior scan/i)
+
+    // 2. Losing receipt (Gate 1's 6:15 PM beat this device's 6:20 PM) still displays details.prior_entry_at
+    await enterCode(user, 'loser-ack-qr')
+    expect(await screen.findByText('Waiting for server confirmation')).toBeInTheDocument()
+    await acknowledge({
+      result: 'conflict',
+      reason_code: 'cooldown_active',
+      occurred_at: '2026-12-14T08:20:00.000000Z',
+      details: {
+        prior_entry_at: '2026-12-14T08:15:00.000000Z',
+        prior_gate_name: 'Gate 1',
+        cooldown_minutes: 15,
+        elapsed_minutes: 5,
+        remaining_minutes: 10,
+      },
+    })
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+  })
+
+  it('checks existingState.status on null queueAdmission result instead of always claiming already scanned', async () => {
+    const cancelledRaceTicket = {
+      ...(await alumniTicket('instant')),
+      ticket_id: 731,
+      attendee_name: 'Maria Cruz',
+      credential_hash: await sha256Hex('null-action-rejected-qr'),
+    }
+    const missingStateTicket = {
+      ...(await alumniTicket('instant')),
+      ticket_id: 732,
+      attendee_name: 'Jose Cruz',
+      credential_hash: await sha256Hex('null-action-missing-qr'),
+    }
+    await prepareOffline([cancelledRaceTicket, missingStateTicket], 2)
+
+    const queueSpy = vi.spyOn(admissionStore, 'queueAdmission').mockResolvedValue(null)
+    const realLocalScanState = admissionStore.localScanState
+    const stateSpy = vi.spyOn(admissionStore, 'localScanState')
+      .mockImplementationOnce((...args) => realLocalScanState(...args))
+      .mockResolvedValueOnce({ status: 'rejected', reason_code: 'cancelled' })
+      .mockImplementationOnce((...args) => realLocalScanState(...args))
+      .mockResolvedValueOnce(null)
+    onTestFinished(() => { queueSpy.mockRestore(); stateSpy.mockRestore() })
+
+    const user = userEvent.setup()
+
+    // 1. Rejected existingState shows the matching red rejection with attendee name, never "Already scanned on this device".
+    await enterCode(user, 'null-action-rejected-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Cancelled ticket')
+    expect(within(overlay()).getByTestId('scan-result-overlay-attendee')).toHaveTextContent('Maria Cruz')
+    expect(screen.queryByText('Already scanned on this device')).not.toBeInTheDocument()
+    await armed()
+    await user.click(dismissButton())
+
+    // 2. Missing existingState shows neutral retry feedback instead of "Already scanned on this device".
+    await enterCode(user, 'null-action-missing-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent('Scan could not be saved — try again')
+    expect(within(overlay()).getByTestId('scan-result-overlay-attendee')).toHaveTextContent('Jose Cruz')
+    expect(screen.queryByText('Already scanned on this device')).not.toBeInTheDocument()
+  })
+
+  it('uses distinct vibration patterns for admit, verify, refuse, already_inside, and exit', async () => {
+    const today = serviceDayString(Date.now(), { timezone: 'Pacific/Guam' })
+    const verifyTicket = await alumniTicket('verify')
+    const instantTicket = {
+      ticket_id: 509, state: 'valid', occupancy_state: 'outside', occupancy_day: null, re_entry_count: 0,
+      attendee_name: 'Instant Guest', ticket_type: 'General',
+      door_check_mode: 'instant', credential_hash: await sha256Hex('instant-vibe-qr'),
+    }
+    const insideTicket = {
+      ticket_id: 510, state: 'admitted', occupancy_state: 'inside', occupancy_day: today,
+      last_entry_at: new Date(Date.now() - 5 * 60_000).toISOString(), last_entry_gate: 'Gate 1', re_entry_count: 0,
+      attendee_name: 'Inside Guest', ticket_type: 'General',
+      door_check_mode: 'instant', credential_hash: await sha256Hex('inside-vibe-qr'),
+    }
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, [verifyTicket, instantTicket, insideTicket, ...await refusedTickets()], {
+      schema_version: 2,
+      event: { id: eventId, title: 'Vibration Event', timezone: 'Pacific/Guam', re_entry_mode: 'exit_scan', re_entry_max_count: 2 },
+    }))
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+    const user = userEvent.setup()
+
+    // 1. Verify hold
+    await enterCode(user, 'alumni-qr')
+    await screen.findByRole('dialog', { name: 'FREE ALUMNI — CHECK ID' })
+    const verifyPattern = vibrate.mock.calls.at(-1)?.[0]
+    expect(verifyPattern).toEqual([180])
+    await user.click(screen.getByRole('button', { name: 'Do Not Admit / Cancel' }))
+
+    // 2. Admit
+    await enterCode(user, 'instant-vibe-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'success'))
+    const admitPattern = vibrate.mock.calls.at(-1)?.[0]
+    expect(admitPattern).toEqual(80)
+
+    // 3. Refuse
+    await enterCode(user, 'unknown-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
+    const refusePattern = vibrate.mock.calls.at(-1)?.[0]
+    expect(refusePattern).toEqual([100, 60, 100])
+    await armed()
+    await user.click(dismissButton())
+
+    // 4. Already inside
+    await enterCode(user, 'inside-vibe-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent(/^Scanned in at /)
+    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).not.toHaveTextContent(/Already inside/i)
+    const alreadyInsidePattern = vibrate.mock.calls.at(-1)?.[0]
+    expect(alreadyInsidePattern).toEqual([120, 50, 120, 50, 180])
+    await armed()
+    await user.click(dismissButton())
+
+    // 5. Exit
+    await user.click(within(screen.getByTestId('re-entry-mode-toggle')).getByRole('button', { name: 'EXIT' }))
+    await user.type(screen.getByLabelText('Ticket QR code'), 'inside-vibe-qr')
+    await user.click(screen.getByRole('button', { name: 'Scan exit' }))
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'exit_success'))
+    const exitPattern = vibrate.mock.calls.at(-1)?.[0]
+    expect(exitPattern).toEqual([50, 40, 50])
+
+    // All 5 patterns are pairwise distinct
+    const serialized = [admitPattern, verifyPattern, refusePattern, alreadyInsidePattern, exitPattern].map(p => JSON.stringify(p))
+    expect(new Set(serialized).size).toBe(5)
   })
 })
 

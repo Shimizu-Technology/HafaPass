@@ -177,7 +177,62 @@ export function isCutoffPassed(nowMs, eventMeta, dayStr = null) {
   return Number.isFinite(cutoffMs) && nowMs > cutoffMs
 }
 
-export function effectiveLocalTicketState(manifestTicket, storedState, eventMeta, nowMs = Date.now()) {
+function winnerReceiptSupersedesManifest(localState, manifestTicket, manifestMeta) {
+  if (!localState?.occupancy_state) return false
+  const isWinningReceipt = localState.winner_by_occurred_at === true
+    || (localState.status === 'conflict' && localState.details?.winner_by_occurred_at === true)
+  if (!isWinningReceipt) return false
+
+  const manifestGeneratedMs = Date.parse(manifestMeta?.generated_at || '')
+  const reconciledMs = Date.parse(localState.reconciled_at || '')
+  const manifestEntryMs = Date.parse(manifestTicket?.last_entry_at || '')
+  const manifestExitMs = Date.parse(manifestTicket?.last_exit_at || '')
+
+  // A receipt reconciled by the server at reconciledMs can never supersede a manifest
+  // generated after reconciledMs or a manifest ticket carrying activity after reconciledMs.
+  if (Number.isFinite(reconciledMs)) {
+    if (Number.isFinite(manifestGeneratedMs) && manifestGeneratedMs > reconciledMs) {
+      return false
+    }
+    if ((Number.isFinite(manifestEntryMs) && manifestEntryMs > reconciledMs)
+      || (Number.isFinite(manifestExitMs) && manifestExitMs > reconciledMs)) {
+      return false
+    }
+  }
+
+  const manifestDigest = manifestMeta?.digest || null
+  const supersededDigest = localState.superseded_manifest_digest || null
+  if (manifestDigest && supersededDigest && manifestDigest === supersededDigest) {
+    return true
+  }
+
+  const supersededGeneratedMs = Date.parse(localState.superseded_manifest_generated_at || '')
+  if (Number.isFinite(manifestGeneratedMs)) {
+    const cutoffMs = Number.isFinite(reconciledMs)
+      ? reconciledMs
+      : (Number.isFinite(supersededGeneratedMs) ? supersededGeneratedMs : 0)
+    if (cutoffMs > 0) {
+      return manifestGeneratedMs <= cutoffMs
+    }
+  }
+
+  const manifestVersion = Number(manifestMeta?.version)
+  const supersededVersion = Number(localState.superseded_manifest_version)
+  if (Number.isInteger(manifestVersion) && Number.isInteger(supersededVersion) && manifestVersion > 0 && supersededVersion > 0) {
+    return manifestVersion <= supersededVersion
+  }
+
+  const supersededPriorMs = Date.parse(localState.details?.prior_entry_at || '')
+  if (Number.isFinite(supersededPriorMs) && Number.isFinite(manifestEntryMs)
+    && manifestEntryMs === supersededPriorMs
+    && (!Number.isFinite(manifestExitMs) || manifestExitMs <= supersededPriorMs)) {
+    return true
+  }
+
+  return false
+}
+
+export function effectiveLocalTicketState(manifestTicket, storedState, eventMeta, nowMs = Date.now(), manifestMeta = null) {
   const localState = storedState?.status === 'rejected' ? null : storedState
   const today = serviceDayString(nowMs, eventMeta)
 
@@ -186,17 +241,32 @@ export function effectiveLocalTicketState(manifestTicket, storedState, eventMeta
     Date.parse(manifestTicket?.last_exit_at || '') || 0,
   )
   const localTs = Date.parse(localState?.occurred_at || '') || 0
-  const useLocal = Boolean(localState && localTs >= manifestTs && localState.occupancy_state)
+  const winnerSuperseded = winnerReceiptSupersedesManifest(localState, manifestTicket, manifestMeta)
+  const useLocal = Boolean(localState && localState.occupancy_state && (localTs >= manifestTs || winnerSuperseded))
 
-  const occupancyDay = useLocal
+  const localOccupancyDay = localState
     ? (localState.occupancy_day || (localTs ? serviceDayString(localTs, eventMeta) : null))
-    : (manifestTicket?.occupancy_day || (manifestTs ? serviceDayString(manifestTs, eventMeta) : null))
+    : null
+  const manifestOccupancyDay = manifestTicket
+    ? (manifestTicket.occupancy_day || (manifestTs ? serviceDayString(manifestTs, eventMeta) : null))
+    : null
+  const occupancyDay = useLocal ? localOccupancyDay : manifestOccupancyDay
 
   const sameDay = Boolean(occupancyDay && occupancyDay === today)
   const rawState = useLocal ? localState.occupancy_state : (manifestTicket?.occupancy_state || (manifestTicket?.state === 'admitted' ? 'inside' : 'outside'))
-  const rawReEntryCount = useLocal ? Number(localState.re_entry_count || 0) : Number(manifestTicket?.re_entry_count || 0)
-  const lastEntryAt = useLocal ? (localState.last_entry_at || manifestTicket?.last_entry_at || null) : (manifestTicket?.last_entry_at || null)
-  const lastEntryGate = useLocal ? (localState.last_entry_gate || manifestTicket?.last_entry_gate || null) : (manifestTicket?.last_entry_gate || null)
+  const localCount = Number(localState?.re_entry_count || 0)
+  const manifestSameDayCount = manifestOccupancyDay && manifestOccupancyDay === occupancyDay
+    ? Number(manifestTicket?.re_entry_count || 0)
+    : 0
+  const rawReEntryCount = useLocal
+    ? (winnerSuperseded ? Math.max(localCount, manifestSameDayCount) : localCount)
+    : Number(manifestTicket?.re_entry_count || 0)
+  const lastEntryAt = useLocal
+    ? (localState.last_entry_at || (winnerSuperseded ? null : manifestTicket?.last_entry_at) || null)
+    : (manifestTicket?.last_entry_at || null)
+  const lastEntryGate = useLocal
+    ? (localState.last_entry_gate || (winnerSuperseded ? null : manifestTicket?.last_entry_gate) || null)
+    : (manifestTicket?.last_entry_gate || null)
 
   return {
     today,
@@ -208,7 +278,7 @@ export function effectiveLocalTicketState(manifestTicket, storedState, eventMeta
   }
 }
 
-export function evaluateLocalReEntry({ kind = 'admit', manifestTicket, localState, eventMeta, nowMs = Date.now() }) {
+export function evaluateLocalReEntry({ kind = 'admit', manifestTicket, localState, eventMeta, manifestMeta = null, nowMs = Date.now() }) {
   const mode = eventMeta?.re_entry_mode || 'off'
   const tz = eventMeta?.timezone || DEFAULT_EVENT_TIME_ZONE
   if (mode === 'off') return { allowed: true, isReEntry: false, reEntryNumber: 0 }
@@ -218,7 +288,7 @@ export function evaluateLocalReEntry({ kind = 'admit', manifestTicket, localStat
     return { allowed: false, type: 'error', reasonCode: manifestTicket.state }
   }
 
-  const effective = effectiveLocalTicketState(manifestTicket, localState, eventMeta, nowMs)
+  const effective = effectiveLocalTicketState(manifestTicket, localState, eventMeta, nowMs, manifestMeta)
 
   if (kind === 'exit') {
     if (mode !== 'exit_scan') {

@@ -929,16 +929,16 @@ function BoxOfficePageSession({ id, identity }) {
             const held = heldAtLocation(event, tt.id, salesLocation)
             const ageAlert = admissionContext?.find(row => row.ticket_type_id === tt.id && row.restricted)
             return (
-              <div key={tt.id} className="flex items-center justify-between p-4 sm:p-5 bg-white border border-neutral-200 rounded-xl">
-                <div className="min-w-0 mr-4">
-                  <p className="font-medium text-neutral-900 truncate">{tt.name}</p>
+              <div key={tt.id} className="flex items-center justify-between gap-3 p-4 sm:p-5 bg-white border border-neutral-200 rounded-xl">
+                <div className="min-w-0 flex-1">
+                  <p title={tt.name} className="font-medium text-neutral-900 line-clamp-2 break-words leading-snug">{tt.name}</p>
                   <p className="text-sm text-neutral-500">
                     ${((tt.current_price_cents ?? tt.price_cents) / 100).toFixed(2)} · {available === Number.MAX_SAFE_INTEGER ? 'Unlimited' : `${available} at door`}
                   </p>
                   {ageAlert && <p className="text-sm font-semibold text-amber-700">{ageAlert.door_alert_label}</p>}
                   {held !== null && <p className="text-sm font-medium text-neutral-700">{t('inventoryHolds.heldAtLocation', { count: held })}</p>}
                 </div>
-                <div className="flex items-center gap-3 shrink-0">
+                <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                   <button
                     onClick={() => updateQty(tt.id, -1)}
                     aria-label={`Remove ${tt.name}`}

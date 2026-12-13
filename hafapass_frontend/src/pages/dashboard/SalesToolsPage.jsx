@@ -20,7 +20,7 @@ const OPTION_KINDS = ['selection', 'multi_select']
 // Server-defined starter sets (RegistrationQuestionsController::TEMPLATES).
 const QUESTION_TEMPLATES = [
   { key: 'fd_team_registration', title: 'FD Team Registration', description: 'Class Name, Graduation Year (1950–2035), Division and Team Captain Phone.' },
-  { key: 'alumni_door_verification', title: 'Alumni Door Verification', description: "Asks each alumni ticket for the attendee's name and Graduation Year, marked for door staff.", needsTicketType: true },
+  { key: 'alumni_door_verification', title: 'Alumni Door Verification', description: "Asks each alumni ticket for the attendee's name and Graduation Year, shows it on the door scanner, and turns on Hold & Verify for that ticket type.", needsTicketType: true },
   { key: 'merch_shirt_size', title: 'Merch / T-Shirt Size', description: 'Shirt Size: S, M, L, XL or 2XL.' },
 ]
 
@@ -314,8 +314,8 @@ function SalesToolsSession({ eventId, identity }) {
       const response = await send(request.config)
       if (!request.current()) return
       if (!clearPending()) return
-      complete(response)
-      setNotice(`${label} confirmed. Refreshing saved data.`)
+      const customNotice = complete(response)
+      setNotice(typeof customNotice === 'string' && customNotice ? customNotice : `${label} confirmed. Refreshing saved data.`)
       await load()
     } catch (requestError) {
       if (!request.current()) return
@@ -353,8 +353,56 @@ function SalesToolsSession({ eventId, identity }) {
       setError('Choose the alumni ticket type in "Ask these questions for" first, so other tickets are not asked.')
       return
     }
+    const selectedTicketType = (event?.ticket_types || []).find(type => String(type.id) === String(templateTicketTypeId))
     return mutate(`${template.title} template`, permission('manage_events'), config => apiClient.post(`/organizer/events/${eventId}/registration_questions/apply_template`,
-      { template: template.key, ticket_type_id: templateTicketTypeId ? Number(templateTicketTypeId) : null }, config), undefined, { definiteConflicts: true })
+      { template: template.key, ticket_type_id: templateTicketTypeId ? Number(templateTicketTypeId) : null }, config), response => {
+      if (template.key === 'alumni_door_verification') {
+        const data = response?.data || {}
+        const ticketName = selectedTicketType?.name ? `"${selectedTicketType.name}"` : 'the selected ticket type'
+        const ticketType = data.ticket_type
+        const createdCount = Array.isArray(data.registration_questions) ? data.registration_questions.length : 0
+        const updatedCount = Array.isArray(data.updated_questions) ? data.updated_questions.length : 0
+        const skippedCount = Array.isArray(data.skipped_prompts) ? data.skipped_prompts.length : 0
+        const questionParts = []
+        if (createdCount > 0) questionParts.push(`added ${createdCount} ${createdCount === 1 ? 'question' : 'questions'}`)
+        if (updatedCount > 0) questionParts.push(`updated ${updatedCount} ${updatedCount === 1 ? 'question' : 'questions'}`)
+        if (skippedCount > 0) questionParts.push(`${skippedCount} already set up`)
+        const verifyOn = ticketType?.door_check_mode === 'verify'
+        const modeChanged = ticketType?.door_check_mode_changed === true
+        const modeAlreadyOn = verifyOn && ticketType?.door_check_mode_changed === false
+        const attendeeInfoModeChanged = ticketType?.attendee_info_mode_changed === true
+          || (ticketType?.attendee_info_mode_changed == null
+            && selectedTicketType?.attendee_info_mode === 'none'
+            && Boolean(ticketType?.attendee_info_mode)
+            && ticketType.attendee_info_mode !== 'none')
+        if (createdCount === 0 && updatedCount === 0 && skippedCount > 0 && modeAlreadyOn && !attendeeInfoModeChanged) {
+          return `No changes needed for ${ticketName}: ${skippedCount === 1 ? 'the template question was already set up' : `all ${skippedCount} template questions were already set up`} and Hold & Verify was already on. Refreshing saved data.`
+        }
+        if (createdCount === 0 && updatedCount === 0 && !modeChanged && attendeeInfoModeChanged) {
+          const verifyPart = modeAlreadyOn
+            ? 'Hold & Verify was already on'
+            : verifyOn
+              ? 'Hold & Verify is on'
+              : null
+          const keptQuestions = skippedCount > 0
+            ? (skippedCount === 1 ? 'existing template question kept' : `all ${skippedCount} existing template questions kept`)
+            : null
+          const extras = [verifyPart, keptQuestions].filter(Boolean).join('; ')
+          return `Attendee name collection is now on for ${ticketName}${extras ? ` (${extras})` : ''}. Refreshing saved data.`
+        }
+        const questionSummary = questionParts.length ? ` (${questionParts.join(', ')})` : ''
+        if (verifyOn) {
+          const verifyText = modeChanged
+            ? `Hold & Verify is now on for ${ticketName}.`
+            : modeAlreadyOn
+              ? `Hold & Verify was already on for ${ticketName}.`
+              : `Hold & Verify is on for ${ticketName}.`
+          return `${template.title} template confirmed${questionSummary}. ${verifyText} Refreshing saved data.`
+        }
+        return `${template.title} template confirmed for ${ticketName}${questionSummary}. Refreshing saved data.`
+      }
+      return undefined
+    }, { definiteConflicts: true })
   }
   const toggleQuestionActive = item => {
     const nextActive = item.active === false

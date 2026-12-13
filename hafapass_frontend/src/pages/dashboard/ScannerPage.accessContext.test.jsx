@@ -677,14 +677,14 @@ describe('scanner setup refusal with the real Clerk wrapper and Axios intercepto
       ticket: { ...firstTicket, ticket_id: 502 }, credentialHash: 'd'.repeat(64), source: 'offline' })
     await act(async () => held.resolve(response({}, { device: { ...oldDevice, last_sequence: original.sequence },
       results: [{ ...original, result: verdict, reason_code: verdict === 'accepted' ? 'admitted' : 'refund_pending' }], summary: {} })))
-    await screen.findByText(verdict === 'accepted' ? 'Admission confirmed' : 'Refund pending — do not admit')
+    await screen.findAllByText(verdict === 'accepted' ? 'Admission confirmed' : 'Refund pending — do not admit')
     await waitFor(() => expect(syncCalls).toBe(2))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Sync now' })).toBeEnabled())
     await dismissScanResult(user)
     vi.spyOn(Date, 'now').mockReturnValue(now + 61_000)
     await user.type(screen.getByLabelText('Ticket QR code'), 'peer-guard-qr')
     await user.click(screen.getByRole('button', { name: 'Check in ticket', exact: true }))
-    await screen.findByText('Already scanned on this device')
+    await screen.findAllByText('Already scanned on this device')
     expect(screen.queryByText('Scanner unavailable')).not.toBeInTheDocument()
     expect((await store.loadAuthorizedScanner(eventId)).device.authorization_expires_at).toBe(renewedDevice.authorization_expires_at)
     expect((await store.queuedActions(eventId, 91)).map(action => action.action_uuid)).toEqual([unknown.action_uuid])
@@ -743,7 +743,7 @@ describe('scanner setup refusal with the real Clerk wrapper and Axios intercepto
         expect(screen.queryByText('Scanner access expired')).not.toBeInTheDocument()
         expect(api.defaults.adapter.mock.calls.some(([config]) => config.url.endsWith('/sync'))).toBe(false)
       } else {
-        await screen.findByText(method === 'timer'
+        await screen.findAllByText(method === 'timer'
           ? 'Saved scanner access has expired. Reconnect with the original staff account to renew access and sync saved scans.'
           : 'Scanner access expired')
         expect(await store.loadAuthorizedScanner(eventId)).toBeNull()

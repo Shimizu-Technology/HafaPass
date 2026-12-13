@@ -97,7 +97,14 @@ module Admissions
       return { status: "rejected", reason_code: "re_entry_disabled" } if input[:kind] == "exit"
 
       reason = lock_and_check_ticket(ticket, input)
-      return { status: "rejected", reason_code: reason } if reason
+      if reason
+        response = { status: "rejected", reason_code: reason }
+        if reason == "already_admitted"
+          prior_entry_at = (ticket.last_entry_at || ticket.checked_in_at)&.iso8601(6)
+          response[:details] = { prior_entry_at: prior_entry_at } if prior_entry_at
+        end
+        return response
+      end
 
       preview_admission(ticket, entry, input)
     end
@@ -321,8 +328,13 @@ module Admissions
       reason = lock_and_check_ticket(ticket, input)
       if reason
         result = reason == "already_admitted" ? :conflict : :rejected
+        details = {}
+        if reason == "already_admitted"
+          prior_entry_at = (ticket.last_entry_at || ticket.checked_in_at)&.iso8601(6)
+          details[:prior_entry_at] = prior_entry_at if prior_entry_at
+        end
         return record_admission_denial(input, ticket, result, reason,
-          entry: (manifest_entry if reason == "credential_revoked"))
+          entry: (manifest_entry if reason == "credential_revoked"), details: details)
       end
       finalize_admission(ticket, manifest_entry, input, reason_code: "admitted") do
         ticket.check_in!(occurred_at: input.fetch(:occurred_at), device: device, context_locked: true)

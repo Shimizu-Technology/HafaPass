@@ -105,6 +105,34 @@ describe('uncertain box office sale', () => {
     expect(screen.getByText('Only 0 tickets available for Admission')).toBeVisible()
   })
 
+  it('wraps sibling long ticket names up to 2 lines instead of single-line truncation', async () => {
+    apiClient.get.mockImplementation(url => Promise.resolve({
+      data: url === '/config' ? { launch_capabilities: { door_card: true } }
+        : url === '/organizer/card_present_account' ? { payment_ready: true }
+          : url.endsWith('/summary') ? {}
+            : {
+                id: 37,
+                organization_id: 1,
+                permissions: { box_office: true },
+                title: 'FD Alumni Night',
+                ticket_types: [
+                  { id: 11, name: 'Free Alumni (ID check)', price_cents: 0, quantity_available: 50, quantity_sold: 0 },
+                  { id: 12, name: 'Free Alumni Senior', price_cents: 0, quantity_available: 50, quantity_sold: 0 },
+                ],
+              },
+    }))
+    mountBoxOffice()
+    const idCheck = await screen.findByText('Free Alumni (ID check)')
+    const senior = screen.getByText('Free Alumni Senior')
+    for (const label of [idCheck, senior]) {
+      expect(label).toHaveClass('line-clamp-2', 'break-words')
+      expect(label).not.toHaveClass('truncate')
+      expect(label).toHaveAttribute('title', label.textContent)
+    }
+    expect(screen.getByRole('button', { name: 'Add Free Alumni (ID check)' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Add Free Alumni Senior' })).toBeEnabled()
+  })
+
   it('drops deleted and newly hidden choices from a refreshed cart while keeping door-only choices', async () => {
     const originalGet = apiClient.get.getMockImplementation()
     let refreshed = false
