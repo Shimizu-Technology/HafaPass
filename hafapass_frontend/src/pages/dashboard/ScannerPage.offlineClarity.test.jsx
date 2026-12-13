@@ -213,8 +213,12 @@ describe('offline scan results', () => {
     expect(overlay()).toHaveClass('bg-red-700')
     expect(overlay()).toHaveTextContent('Do not admit')
     expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent(overlayReason)
-    expect(screen.getAllByText(panelMessage).length).toBeGreaterThanOrEqual(1)
     expect(screen.queryByText('Can’t verify on this phone')).not.toBeInTheDocument()
+    await dismiss()
+    expect(overlay()).not.toBeInTheDocument()
+    const panel = document.getElementById('scan-result-message')?.closest('[role="status"]')
+    expect(panel).not.toBeNull()
+    expect(within(panel).getByText(panelMessage)).toBeInTheDocument()
     expect(await queuedActions(eventId, device.id)).toHaveLength(0)
   })
 

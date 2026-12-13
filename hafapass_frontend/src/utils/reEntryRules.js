@@ -244,13 +244,23 @@ export function effectiveLocalTicketState(manifestTicket, storedState, eventMeta
   const winnerSuperseded = winnerReceiptSupersedesManifest(localState, manifestTicket, manifestMeta)
   const useLocal = Boolean(localState && localState.occupancy_state && (localTs >= manifestTs || winnerSuperseded))
 
-  const occupancyDay = useLocal
+  const localOccupancyDay = localState
     ? (localState.occupancy_day || (localTs ? serviceDayString(localTs, eventMeta) : null))
-    : (manifestTicket?.occupancy_day || (manifestTs ? serviceDayString(manifestTs, eventMeta) : null))
+    : null
+  const manifestOccupancyDay = manifestTicket
+    ? (manifestTicket.occupancy_day || (manifestTs ? serviceDayString(manifestTs, eventMeta) : null))
+    : null
+  const occupancyDay = useLocal ? localOccupancyDay : manifestOccupancyDay
 
   const sameDay = Boolean(occupancyDay && occupancyDay === today)
   const rawState = useLocal ? localState.occupancy_state : (manifestTicket?.occupancy_state || (manifestTicket?.state === 'admitted' ? 'inside' : 'outside'))
-  const rawReEntryCount = useLocal ? Number(localState.re_entry_count || 0) : Number(manifestTicket?.re_entry_count || 0)
+  const localCount = Number(localState?.re_entry_count || 0)
+  const manifestSameDayCount = manifestOccupancyDay && manifestOccupancyDay === occupancyDay
+    ? Number(manifestTicket?.re_entry_count || 0)
+    : 0
+  const rawReEntryCount = useLocal
+    ? Math.max(localCount, manifestSameDayCount)
+    : Number(manifestTicket?.re_entry_count || 0)
   const lastEntryAt = useLocal
     ? (localState.last_entry_at || (winnerSuperseded ? null : manifestTicket?.last_entry_at) || null)
     : (manifestTicket?.last_entry_at || null)

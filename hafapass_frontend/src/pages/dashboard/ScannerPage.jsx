@@ -251,11 +251,25 @@ function trustedLocalPriorScanAt(state) {
   return state.last_entry_at || state.occurred_at || null
 }
 
-function authoritativePriorScanAt(state, ticket) {
+function authoritativePriorScanAt(state, ticket, manifestGeneratedAt = null) {
   const manifestTime = ticket?.checked_in_at || ticket?.last_entry_at || null
   const localTime = trustedLocalPriorScanAt(state)
   if (['conflict', 'rejected'].includes(state?.status) || state?.reason_code === 'already_admitted') {
-    return manifestTime || localTime || null
+    if (!localTime) return manifestTime || null
+    if (!manifestTime) return localTime
+    const reconciledMs = Date.parse(state?.reconciled_at || '')
+    const manifestGeneratedMs = Date.parse(manifestGeneratedAt || '')
+    if (Number.isFinite(reconciledMs)) {
+      if (Number.isFinite(manifestGeneratedMs) && manifestGeneratedMs > reconciledMs) {
+        return manifestTime
+      }
+      return localTime
+    }
+    const localTimeMs = Date.parse(localTime)
+    if (Number.isFinite(manifestGeneratedMs) && Number.isFinite(localTimeMs) && manifestGeneratedMs < localTimeMs) {
+      return localTime
+    }
+    return manifestTime
   }
   return localTime || manifestTime || null
 }
@@ -298,6 +312,18 @@ function admissionAcknowledgement(current, receipt, timezone = DEFAULT_EVENT_TIM
     next = { type: 'warning', message: 'This ticket needs door verification', detail: 'Scan the ticket again to review the current door instructions.', ticket: mergedTicket }
   } else if (receipt.reason_code === 'refund_pending') {
     next = { type: 'error', message: 'Refund pending — do not admit', detail: 'Entry is paused while this ticket’s refund is unresolved. Ask a door manager to check its current status.', ticket: mergedTicket }
+  } else if (receipt.details?.winner_by_occurred_at === true) {
+    const winningTime = formatGateTime(receipt.occurred_at, timezone)
+    next = {
+      type: 'warning',
+      soundKind: 'already_inside',
+      headline: 'Earlier scan recorded',
+      message: winningTime ? `Earlier scan recorded — ${winningTime}` : 'Earlier scan recorded',
+      detail: 'Another gate also scanned this ticket while offline. This device’s earlier scan was kept as the entry time and flagged for door lead review.',
+      ticket: mergedTicket,
+      overridable: true,
+      priorScanAt: null,
+    }
   } else {
     const formatted = formatReEntryFeedback(receipt.reason_code, receipt.details, timezone)
     next = formatted
@@ -1628,7 +1654,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
 
     if (reEntryMode === 'off' && ['pending', 'accepted', 'conflict', 'pending_reverse'].includes(localState?.status)) {
       showResult({ type: 'warning', message: 'Already scanned on this device', detail: 'This ticket is already admitted or waiting to sync.', ticket,
-        priorScanAt: authoritativePriorScanAt(localState, ticket),
+        priorScanAt: authoritativePriorScanAt(localState, ticket, scanManifest.payload?.generated_at),
         ...(localState.status === 'pending' ? { actionUuid: localState.action_uuid, actionKind: 'admit', deviceId: device.id } : {}),
         latency: performance.now() - startedAt })
       return
@@ -1709,7 +1735,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
           transferred: 'Transferred ticket', payment_blocked: 'Payment blocked', refund_pending: 'Refund pending — do not admit' }
         const rejectedTicket = preview.ticket || ticket
         const priorScanAt = reason === 'already_admitted'
-          ? (preview.details?.prior_entry_at || preview.checked_in_at || authoritativePriorScanAt(localState, rejectedTicket))
+          ? (preview.details?.prior_entry_at || preview.checked_in_at || preview.ticket?.checked_in_at || preview.ticket?.last_entry_at || authoritativePriorScanAt(localState, ticket, scanManifest.payload?.generated_at))
           : null
         showResult({ type: reason === 'already_admitted' ? 'warning' : 'error', message: labels[reason] || 'Invalid ticket',
           detail: 'Ask a door manager to check the ticket before admitting.', ticket: rejectedTicket, priorScanAt, latency: performance.now() - startedAt })
@@ -1738,7 +1764,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         if (ticket.state !== 'valid') {
           const labels = { admitted: 'Already admitted', cancelled: 'Cancelled ticket', transferred: 'Transferred ticket', payment_blocked: 'Payment blocked', refund_pending: 'Refund pending — do not admit' }
           const priorScanAt = ticket.state === 'admitted'
-            ? authoritativePriorScanAt(localState, ticket)
+            ? authoritativePriorScanAt(localState, ticket, scanManifest.payload?.generated_at)
             : null
           showResult({ type: ticket.state === 'admitted' ? 'warning' : 'error', message: labels[ticket.state] || 'Ticket is not valid',
             detail: 'Sync the latest ticket list or ask a door manager for help.', ticket, priorScanAt, latency: performance.now() - startedAt })
@@ -1884,13 +1910,56 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
     if (!action) {
       const existingState = await localScanState(eventId, ticket.ticket_id).catch(() => null)
       if (!current() || accessRefused() || accessExpired() || currentManifestRef.current?.digest !== scanManifest.digest) return
-      showResult({
-        type: 'warning',
-        message: 'Already scanned on this device',
-        detail: 'This ticket is already admitted or waiting to sync.',
-        ticket,
-        priorScanAt: authoritativePriorScanAt(existingState, ticket),
-      })
+      if (['pending', 'accepted', 'conflict', 'pending_reverse'].includes(existingState?.status)) {
+        showResult({
+          type: 'warning',
+          message: 'Already scanned on this device',
+          detail: 'This ticket is already admitted or waiting to sync.',
+          ticket: doorTicket,
+          priorScanAt: authoritativePriorScanAt(existingState, ticket, scanManifest.payload?.generated_at),
+        })
+      } else if (existingState?.status === 'rejected') {
+        const reason = existingState.reason_code
+        const formatted = formatReEntryFeedback(reason, existingState.details, tz)
+        if (reason === 'verification_required') {
+          showResult({
+            type: 'warning',
+            message: 'This ticket needs door verification',
+            detail: 'Scan the ticket again to review the current door instructions.',
+            ticket: doorTicket,
+          })
+        } else if (reason === 'refund_pending') {
+          showResult({
+            type: 'error',
+            message: 'Refund pending — do not admit',
+            detail: 'Entry is paused while this ticket’s refund is unresolved. Ask a door manager to check its current status.',
+            ticket: doorTicket,
+          })
+        } else if (formatted) {
+          showResult({
+            ...formatted,
+            ticket: doorTicket,
+            priorScanAt: existingState.details?.prior_entry_at || null,
+          })
+        } else {
+          showResult({
+            type: reason === 'already_admitted' ? 'warning' : 'error',
+            message: SYNC_REJECTION_MESSAGES[reason] || 'Do not admit — scan rejected',
+            detail: 'The server refused this entry. Ask a door manager to check the ticket and saved scan.',
+            ticket: doorTicket,
+            priorScanAt: reason === 'already_admitted'
+              ? authoritativePriorScanAt(existingState, ticket, scanManifest.payload?.generated_at)
+              : null,
+          })
+        }
+      } else {
+        showResult({
+          type: 'warning',
+          message: 'Scan could not be saved — try again',
+          detail: 'The ticket status changed on this device. Scan the ticket again to check its current status.',
+          ticket: doorTicket,
+        })
+      }
       return
     }
     // Own the result before count refresh yields to an already-running sync.
@@ -2527,8 +2596,8 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
   // The DOM follows phone reading order so Start camera and manual QR entry sit
   // above the fold without CSS reordering of focusable controls. From the sm
   // breakpoint explicit grid placement restores the two-column desktop layout
-  // (rows 1-3 header, 4 join banner, 5-8 status, notices, readiness and tools,
-  // 9-13 the camera and side column).
+  // (rows 1-3 header, 4 join banner, 5-7 status, notices and readiness,
+  // 8-14 the camera, manual entry, check-in tools, and side column).
   return (
     <div className={`mx-auto flex w-full min-w-0 ${WORKSPACE_WIDTHS.standard} flex-col gap-2 px-4 py-2.5 sm:grid sm:px-6 lg:px-8 sm:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] sm:gap-x-4 sm:gap-y-0 sm:py-8 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,.65fr)] lg:grid-rows-[repeat(10,auto)_1fr_auto] lg:gap-x-6`}>
       <div className="sm:col-start-1 sm:row-start-1 sm:min-w-0 sm:max-w-2xl sm:self-end">
@@ -2648,7 +2717,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         {setupBusy && <div role="status" className="flex items-center gap-2 rounded-xl border bg-white p-4 text-sm sm:mb-5"><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> Preparing this device and verifying its ticket list…</div>}
       </div>
 
-      <div className="flex flex-col gap-2 sm:col-span-2 sm:row-start-9 sm:mb-5 sm:block sm:space-y-5 sm:self-start lg:col-span-1 lg:col-start-1 lg:row-span-3">
+      <div className="flex flex-col gap-2 sm:col-span-2 sm:row-start-8 sm:mb-5 sm:block sm:space-y-5 sm:self-start lg:col-span-1 lg:col-start-1 lg:row-span-3">
         {isExitScanMode && (
           <div
             data-testid="re-entry-mode-toggle"
@@ -2712,9 +2781,9 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
               {soundOn ? <Volume2 aria-hidden="true" className="h-5 w-5" /> : <VolumeX aria-hidden="true" className="h-5 w-5" />} Sound
             </button>
           </div>
-          <div className={`relative ${scanning ? 'aspect-[4/3]' : 'min-h-[3.25rem] py-2 sm:min-h-0 sm:py-0 sm:aspect-[4/3]'} max-h-[60dvh] landscape:max-h-[45dvh]`}>
+          <div className={`relative ${scanning ? 'aspect-[4/3]' : 'flex min-h-[3.25rem] flex-col items-center justify-center gap-1.5 py-2 sm:block sm:min-h-0 sm:py-0 sm:aspect-[4/3]'} max-h-[60dvh] landscape:max-h-[45dvh]`}>
             {effectiveDirection === 'exit' && (
-              <div className="pointer-events-none absolute top-3 left-3 z-10 inline-flex items-center gap-1.5 rounded-full bg-sky-800 px-3 py-1 text-xs font-extrabold tracking-wide text-white shadow">
+              <div className={`pointer-events-none z-10 inline-flex items-center gap-1.5 rounded-full bg-sky-800 px-3 py-1 text-xs font-extrabold tracking-wide text-white shadow ${scanning ? 'absolute top-3 left-3' : 'sm:absolute sm:top-3 sm:left-3'}`}>
                 <LogOut aria-hidden="true" className="h-3.5 w-3.5" /> EXIT MODE
               </div>
             )}
@@ -2732,7 +2801,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         {cameraError && <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{cameraError} You can enter the ticket QR code below or find the attendee online.</p>}
       </div>
 
-      <div className="flex flex-col gap-3 sm:col-span-2 sm:row-start-10 sm:mb-6 sm:block sm:space-y-5 sm:self-start lg:col-span-1 lg:col-start-1 lg:row-start-12 lg:mb-0">
+      <div className="flex flex-col gap-3 sm:col-span-2 sm:row-start-9 sm:mb-6 sm:block sm:space-y-5 sm:self-start lg:col-span-1 lg:col-start-1 lg:row-start-11 lg:mb-0">
         <section id="manual-ticket-entry" className="scroll-mt-24 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-5">
           <h2 className="mb-1.5 text-sm font-semibold text-neutral-950 sm:mb-0 sm:text-base">Enter a ticket QR code</h2>
           <p id="manual-ticket-help" className="sr-only sm:not-sr-only sm:mb-3 sm:mt-0 sm:text-sm sm:text-neutral-700">Paste the QR code or link from the ticket. Some tickets ask you to check details before admitting. For a ticket number such as HP-T123, use attendee lookup below.</p>
@@ -2783,14 +2852,14 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         <p className="mt-1 text-sm text-neutral-700">{expiryLabel ? `Access expires ${expiryLabel} · ${eventTimezone}` : 'Reconnect to verify the access expiry.'}</p>
       </section>}
 
-      <nav aria-label="Check-in tools" className="flex flex-wrap gap-x-5 gap-y-1 text-sm font-semibold text-brand-800 sm:col-span-2 sm:row-start-8 sm:mb-4">
+      <nav aria-label="Check-in tools" className="flex flex-wrap gap-x-5 gap-y-1 text-sm font-semibold text-brand-800 sm:col-span-2 sm:row-start-10 sm:mb-4 lg:col-span-1 lg:col-start-1 lg:row-start-12">
         <a href="#scanner-camera" className="inline-flex min-h-11 items-center underline underline-offset-4">Use camera</a>
         <a href="#manual-ticket-entry" className="inline-flex min-h-11 items-center underline underline-offset-4">Enter QR code</a>
         <a href="#attendee-lookup" className="inline-flex min-h-11 items-center underline underline-offset-4">Find attendee</a>
       </nav>
 
       {dashboard && (
-        <section className="rounded-2xl border border-neutral-200 bg-white p-3 sm:col-span-2 sm:row-start-12 sm:mb-5 sm:self-start sm:p-5 lg:col-span-1 lg:col-start-2 lg:row-start-10">
+        <section className="rounded-2xl border border-neutral-200 bg-white p-3 sm:col-span-2 sm:row-start-11 sm:mb-5 sm:self-start sm:p-5 lg:col-span-1 lg:col-start-2 lg:row-start-8">
           <div className="mb-1 flex items-center justify-between sm:mb-4"><h2 className="font-semibold">Door totals</h2><button onClick={downloadDoorList} disabled={!online || downloading} className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-brand-800 disabled:opacity-50" aria-label="Download emergency door list" title="Download emergency door list">{downloading ? <Loader2 className="h-5 w-5 animate-spin" /> : <Download className="h-5 w-5" />}</button></div>
           <p className="mb-3 text-xs text-neutral-600">Server totals at the last sync. Issued includes tickets blocked from entry. These totals do not measure saleable stock or tickets inside; offline scans are pending.</p>
           <div className="grid grid-cols-2 gap-2 sm:gap-3">
@@ -2811,7 +2880,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
       </div>}
       {!offlineOnly && <div className="empty:hidden sm:col-start-2 sm:row-start-3"><OperationalPagination meta={eventMeta} page={listing.page} onPage={listing.goToPage} busy={eventListLoading} label="Event pages" /></div>}
 
-      <section className="rounded-xl border border-neutral-200 bg-white p-5 sm:col-span-2 sm:row-start-11 sm:mb-5 sm:self-start lg:col-span-1 lg:col-start-2 lg:row-start-9">
+      <section className="rounded-xl border border-neutral-200 bg-white p-5 sm:col-span-2 sm:row-start-12 sm:mb-5 sm:self-start lg:col-span-1 lg:col-start-2 lg:row-start-9">
         <div className="flex items-start gap-3"><Smartphone aria-hidden="true" className="mt-1 h-5 w-5 shrink-0 text-brand-800" /><div className="min-w-0 break-words">
           <h2 className="font-semibold text-neutral-950">{device?.name || (ready ? 'Device ready' : 'Device not ready')}</h2>
           <p className="mt-2 text-sm text-neutral-700">{ready ? 'This device is ready to scan. Sync saved scans while connected.' : 'Connect and choose an assigned event to prepare this device for scanning.'}</p>
@@ -2834,7 +2903,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
 
 
       {canOverride && flaggedConflicts.length > 0 && (
-        <section className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-5 sm:col-span-2 lg:col-span-1 lg:col-start-2">
+        <section className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-5 sm:col-span-2 sm:row-start-13 lg:col-span-1 lg:col-start-2 lg:row-start-10">
           <h2 className="mb-2 font-semibold text-amber-950">Flagged offline conflicts ({flaggedConflicts.length})</h2>
           <p className="mb-3 text-xs text-amber-900">Two gates admitted these tickets while offline. Review and clear or override with a reason.</p>
           <div className="space-y-3">
@@ -2861,7 +2930,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         </section>
       )}
       {dashboard?.permissions?.can_reverse && (
-        <section className="rounded-2xl border border-neutral-200 bg-white p-5 sm:col-span-2 sm:row-start-13 sm:self-start lg:col-span-1 lg:col-start-2 lg:row-start-11 lg:row-span-2">
+        <section className="rounded-2xl border border-neutral-200 bg-white p-5 sm:col-span-2 sm:row-start-[14] sm:self-start lg:col-span-1 lg:col-start-2 lg:row-start-11 lg:row-span-2">
           <h2 className="mb-3 font-semibold">Recent admissions</h2>
           {managerRejections.length > 0 && <section id="rejected-offline-history" className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
             <h3 className="font-semibold">{t('scannerRejected.history')}</h3>

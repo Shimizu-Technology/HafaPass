@@ -160,6 +160,37 @@ it('keeps the DOM in phone reading order instead of reordering focusable content
   expect(reordered).toEqual([])
 })
 
+it('keeps sm:row-start-* placement in DOM order across focusable check-in sections', async () => {
+  await mount([event(93122, 'published', -1 * HOUR, 'Tonight')])
+  await screen.findByRole('heading', { name: 'Door totals' })
+
+  const smRowStart = element => {
+    let node = element
+    while (node && node !== document.body) {
+      const match = node.className?.toString().match(/(?:^|\s)sm:row-start-(?:\[(\d+)\]|(\d+))(?=\s|$)/)
+      if (match) return Number(match[1] || match[2])
+      node = node.parentElement
+    }
+    return null
+  }
+
+  const orderedControls = [
+    screen.getByRole('button', { name: 'Sync now' }),
+    screen.getByRole('button', { name: 'Start camera' }),
+    screen.getByLabelText('Ticket QR code'),
+    screen.getByRole('link', { name: 'Use camera' }),
+    screen.getByRole('button', { name: 'Download emergency door list' }),
+    screen.getByText('Device details'),
+  ]
+
+  const rows = orderedControls.map(smRowStart)
+  expect(rows.every(row => Number.isInteger(row))).toBe(true)
+  rows.slice(1).forEach((row, index) => {
+    expect(orderedControls[index].compareDocumentPosition(orderedControls[index + 1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(row).toBeGreaterThan(rows[index])
+  })
+})
+
 it('falls back to the visible page when the cross-page lookup hangs past its deadline', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
   const lookups = vi.fn(() => new Promise(() => {}))

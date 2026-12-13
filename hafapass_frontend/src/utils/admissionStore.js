@@ -348,17 +348,42 @@ export async function saveVerifiedManifest(envelope, { isCurrent = () => true } 
             if (ticket?.reversed_admission_action_uuids?.includes(nextState.id_check_coverage?.action_uuid)) {
               nextState = { ...nextState, id_check_coverage: null }
             }
-            const legacyAlreadyAdmitted = ['conflict', 'rejected'].includes(nextState.status)
+            const alreadyAdmittedState = ['conflict', 'rejected'].includes(nextState.status)
               && nextState.reason_code === 'already_admitted'
-              && nextState.prior_time_authoritative !== true
               && !unsettledTickets.has(Number(state.ticket_id))
-            if (legacyAlreadyAdmitted) {
-              const verifiedPriorAt = ticket?.checked_in_at || ticket?.last_entry_at || nextState.details?.prior_entry_at || null
-              nextState = {
-                ...nextState,
-                last_entry_at: verifiedPriorAt,
-                occurred_at: verifiedPriorAt,
-                prior_time_authoritative: Boolean(verifiedPriorAt),
+            if (alreadyAdmittedState) {
+              const manifestPriorAt = ticket?.checked_in_at || ticket?.last_entry_at || null
+              const manifestGeneratedAt = verifiedEnvelope.payload?.generated_at || null
+              const manifestGeneratedMs = Date.parse(manifestGeneratedAt || '')
+              const reconciledMs = Date.parse(nextState.reconciled_at || '')
+              const manifestSupersedesReceipt = !Number.isFinite(reconciledMs)
+                || (Number.isFinite(manifestGeneratedMs) && manifestGeneratedMs > reconciledMs)
+              if (nextState.prior_time_authoritative !== true) {
+                const receiptPriorAt = nextState.details?.prior_entry_at || null
+                const receiptPriorMs = Date.parse(receiptPriorAt || '')
+                const manifestPredatesReceipt = Boolean(receiptPriorAt)
+                  && Number.isFinite(manifestGeneratedMs) && Number.isFinite(receiptPriorMs)
+                  && manifestGeneratedMs < receiptPriorMs
+                const verifiedPriorAt = (manifestPriorAt && !manifestPredatesReceipt)
+                  ? manifestPriorAt
+                  : (receiptPriorAt || manifestPriorAt || null)
+                nextState = {
+                  ...nextState,
+                  last_entry_at: verifiedPriorAt,
+                  occurred_at: verifiedPriorAt,
+                  prior_time_authoritative: Boolean(verifiedPriorAt),
+                  ...(verifiedPriorAt && verifiedPriorAt === manifestPriorAt && manifestGeneratedAt
+                    ? { reconciled_at: manifestGeneratedAt }
+                    : {}),
+                }
+              } else if (manifestPriorAt && manifestSupersedesReceipt) {
+                nextState = {
+                  ...nextState,
+                  last_entry_at: manifestPriorAt,
+                  occurred_at: manifestPriorAt,
+                  prior_time_authoritative: true,
+                  reconciled_at: manifestGeneratedAt || nextState.reconciled_at || null,
+                }
               }
             }
             if (nextState !== state) {
@@ -893,6 +918,9 @@ export async function applySyncResults(eventId, device, results, owner = current
       }
       const alreadyAdmitted = result.reason_code === 'already_admitted'
       const authoritativePriorAt = alreadyAdmitted ? (result.details?.prior_entry_at || result.checked_in_at || null) : null
+      const reconciledAt = alreadyAdmitted && authoritativePriorAt
+        ? (result.received_at || result.synced_at || result.reconciled_at || syncedAt || device?.last_synced_at || new Date(Date.now()).toISOString())
+        : null
       await transaction.objectStore('scan_states').put({
         event_id: key[0],
         ticket_id: key[1],
@@ -906,10 +934,15 @@ export async function applySyncResults(eventId, device, results, owner = current
         ...(alreadyAdmitted ? {
           last_entry_at: authoritativePriorAt,
           prior_time_authoritative: Boolean(authoritativePriorAt),
+          reconciled_at: reconciledAt,
           details: result.details,
         } : {}),
       })
     } else if (result.kind === 'exit') {
+      if (result.result === 'conflict' && state?.action_uuid && state.action_uuid !== result.action_uuid
+        && ['pending', 'exited_pending'].includes(state?.status)) {
+        continue
+      }
       await transaction.objectStore('scan_states').put({
         ...state,
         ...CLEAR_WINNER_PROVENANCE,
@@ -927,6 +960,13 @@ export async function applySyncResults(eventId, device, results, owner = current
         ...(result.ticket?.re_entry_count != null ? { re_entry_count: result.ticket.re_entry_count } : {}),
       })
     } else {
+      if (result.result === 'conflict') {
+        const clearsIdCoverage = state?.id_check_coverage?.action_uuid === result.action_uuid
+        if (state?.action_uuid && state.action_uuid !== result.action_uuid && ['pending', 'exited_pending'].includes(state?.status)) {
+          if (clearsIdCoverage) await transaction.objectStore('scan_states').put({ ...state, id_check_coverage: null })
+          continue
+        }
+      }
       const alreadyAdmittedConflict = result.result !== 'accepted' && result.reason_code === 'already_admitted'
       const reEntryConflict = result.result !== 'accepted'
         && ['cooldown_active', 'already_inside'].includes(result.reason_code)
@@ -934,7 +974,7 @@ export async function applySyncResults(eventId, device, results, owner = current
       const winningReEntryConflict = reEntryConflict && result.details?.winner_by_occurred_at === true
       const authoritativePriorAt = result.details?.prior_entry_at || result.checked_in_at || null
       const authoritativePriorGate = result.details?.prior_gate_name ?? result.details?.prior_entry_gate ?? null
-      const reconciledAt = winningReEntryConflict
+      const reconciledAt = (winningReEntryConflict || (alreadyAdmittedConflict && authoritativePriorAt))
         ? (result.received_at || result.synced_at || result.reconciled_at || syncedAt || device?.last_synced_at || new Date(Date.now()).toISOString())
         : null
       const manifestGeneratedAt = manifest?.envelope?.payload?.generated_at || null
@@ -968,6 +1008,7 @@ export async function applySyncResults(eventId, device, results, owner = current
             ? {
                 last_entry_at: authoritativePriorAt,
                 prior_time_authoritative: Boolean(authoritativePriorAt),
+                reconciled_at: reconciledAt,
               }
             : losingReEntryConflict
               ? {

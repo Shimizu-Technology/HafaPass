@@ -277,7 +277,11 @@ describe('ScannerPage re-entry UX', () => {
     // 2. Switch to EXIT mode -> EXIT MODE badge + Scan exit button
     await user.click(exitBtn)
     expect(exitBtn).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByText('EXIT MODE')).toBeInTheDocument()
+    const exitBadge = screen.getByText('EXIT MODE')
+    expect(exitBadge).toBeInTheDocument()
+    // When the camera is stopped, keep the EXIT MODE badge in flow on phones (sm:absolute only) so it never overlaps the prompt.
+    expect(exitBadge.className.split(/\s+/)).not.toContain('absolute')
+    expect(exitBadge.className.split(/\s+/)).toContain('sm:absolute')
 
     // Scan ticket 101 (not inside) at EXIT -> Not inside warning
     await enterCode(user, 'qr-101', 'Scan exit')

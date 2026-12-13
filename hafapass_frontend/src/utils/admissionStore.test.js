@@ -1504,6 +1504,165 @@ describe('admissionStore', () => {
     })
   })
 
+  it('preserves a newer pending admission when an older queued admission resolves as a conflict', async () => {
+    const eventId = 91020
+    const device = {
+      id: 57, name: 'Gate 2', identifier: 'newer-pending-guard', effective: true,
+      authorization_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    }
+    const eventMeta = { timezone: 'Pacific/Guam', re_entry_mode: 'cooldown', re_entry_cooldown_minutes: 15, re_entry_max_count: 3 }
+    const ticket = {
+      ticket_id: 65, state: 'valid', occupancy_state: 'outside', occupancy_day: null, re_entry_count: 0,
+      attendee_name: 'Rita Blas', ticket_type: 'General', credential_hash: '1'.repeat(64),
+    }
+
+    await clearEventAdmissionData(eventId)
+    await saveDevice(eventId, device)
+
+    // Queue admission A at 08:20Z, then later admission B at 08:40Z (B now owns pending local scan state).
+    const actionA = await queueAdmission({
+      eventId, deviceId: device.id, manifestVersion: 1, ticket,
+      credentialHash: ticket.credential_hash, source: 'offline', reEntryMode: 'cooldown', eventMeta,
+      scannedAt: Date.parse('2026-12-14T08:20:00.000Z'),
+    })
+    const actionB = await queueAdmission({
+      eventId, deviceId: device.id, manifestVersion: 1, ticket,
+      credentialHash: ticket.credential_hash, source: 'offline', reEntryMode: 'cooldown', eventMeta,
+      isReEntry: true, reEntryNumber: 1, scannedAt: Date.parse('2026-12-14T08:40:00.000Z'),
+    })
+
+    // Apply conflict receipt for older action A only.
+    const acked = await applySyncResults(eventId, { ...device, last_sequence: actionA.sequence }, [{
+      action_uuid: actionA.action_uuid,
+      ticket_id: 65,
+      kind: 'admit',
+      source: 'offline',
+      result: 'conflict',
+      reason_code: 'cooldown_active',
+      occurred_at: '2026-12-14T08:20:00.000Z',
+      details: {
+        prior_entry_at: '2026-12-14T08:15:00.000000Z',
+        prior_gate_name: 'Gate 1',
+        cooldown_minutes: 15,
+        elapsed_minutes: 5,
+        remaining_minutes: 10,
+      },
+    }])
+
+    expect(acked).toBe(1)
+    expect((await queuedActions(eventId, device.id)).map(action => action.action_uuid)).toEqual([actionB.action_uuid])
+
+    const state = await localScanState(eventId, 65)
+    expect(state).toMatchObject({
+      status: 'pending',
+      action_uuid: actionB.action_uuid,
+      occupancy_state: 'inside',
+      last_entry_at: '2026-12-14T08:40:00.000Z',
+      last_entry_gate: 'Gate 2',
+      re_entry_count: 1,
+    })
+
+    // Offline scan at 08:41Z is STILL blocked by B's 08:40Z cooldown (14 min remaining).
+    expect(evaluateLocalReEntry({
+      manifestTicket: ticket, localState: state, eventMeta,
+      nowMs: Date.parse('2026-12-14T08:41:00.000Z'),
+    })).toMatchObject({
+      allowed: false,
+      reasonCode: 'cooldown_active',
+      details: {
+        prior_entry_at: '2026-12-14T08:40:00.000Z',
+        prior_gate_name: 'Gate 2',
+        remaining_minutes: 14,
+      },
+    })
+  })
+
+  it('preserves authoritative same-day re_entry_count from the manifest when winner_by_occurred_at supersedes the timestamp', async () => {
+    const eventId = 91021
+    const device = {
+      id: 58, name: 'Gate 2', identifier: 'winner-reentry-cap', effective: true,
+      authorization_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    }
+    const eventMeta = { timezone: 'Pacific/Guam', re_entry_mode: 'cooldown', re_entry_cooldown_minutes: 15, re_entry_max_count: 1 }
+    const initialTicket = {
+      ticket_id: 66, state: 'valid', occupancy_state: 'outside', occupancy_day: null, re_entry_count: 0,
+      attendee_name: 'Maya Perez', ticket_type: 'General', credential_hash: '2'.repeat(64),
+    }
+
+    await clearEventAdmissionData(eventId)
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, [initialTicket], {
+      version: 1,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:10:00.000000Z',
+      event: { id: eventId, title: 'Cap Enforcement Event', ...eventMeta },
+    }))
+
+    // 1. Gate 2 queues initial entry at 08:15Z (local re_entry_count = 0).
+    const winningAction = await queueAdmission({
+      eventId, deviceId: device.id, manifestVersion: 1, ticket: initialTicket,
+      credentialHash: initialTicket.credential_hash, source: 'offline', reEntryMode: 'cooldown', eventMeta,
+      scannedAt: Date.parse('2026-12-14T08:15:00.000Z'),
+    })
+
+    // 2. Manifest generated at 08:42Z already reflects same-day re_entry_count = 1 (entry at 08:40Z).
+    const cappedManifestTicket = {
+      ...initialTicket,
+      state: 'admitted',
+      occupancy_state: 'inside',
+      occupancy_day: '2026-12-14',
+      last_entry_at: '2026-12-14T08:40:00.000000Z',
+      last_entry_gate: 'Gate 1',
+      re_entry_count: 1,
+    }
+    const manifestV2 = await saveVerifiedManifest(await signedManifest(eventId, [cappedManifestTicket], {
+      version: 2,
+      schema_version: 2,
+      generated_at: '2026-12-14T08:42:00.000000Z',
+      event: { id: eventId, title: 'Cap Enforcement Event', ...eventMeta },
+    }))
+
+    // 3. Gate 2's 08:15Z scan wins at 08:45Z (winner_by_occurred_at) with no ticket.re_entry_count in receipt.
+    await applySyncResults(eventId, { ...device, last_sequence: winningAction.sequence, last_synced_at: '2026-12-14T08:45:00.000000Z' }, [{
+      action_uuid: winningAction.action_uuid,
+      ticket_id: 66,
+      kind: 'admit',
+      source: 'offline',
+      result: 'conflict',
+      reason_code: 'cooldown_active',
+      occurred_at: '2026-12-14T08:15:00.000Z',
+      received_at: '2026-12-14T08:45:00.000000Z',
+      details: {
+        prior_entry_at: '2026-12-14T08:20:00.000000Z',
+        prior_gate_name: 'Gate 1',
+        cooldown_minutes: 15,
+        offline_conflict: true,
+        winner_by_occurred_at: true,
+      },
+    }])
+
+    const winningState = await localScanState(eventId, 66)
+    const manifestMeta = {
+      digest: manifestV2.digest,
+      version: manifestV2.payload.version,
+      generated_at: manifestV2.payload.generated_at,
+    }
+
+    // 4. At 08:56Z, cooldown has passed, but same-day re_entry_count = 1 already reached cap = 1 -> REFUSED!
+    expect(evaluateLocalReEntry({
+      manifestTicket: cappedManifestTicket, localState: winningState, eventMeta, manifestMeta,
+      nowMs: Date.parse('2026-12-14T08:56:00.000Z'),
+    })).toMatchObject({
+      allowed: false,
+      type: 'error',
+      reasonCode: 're_entry_limit_reached',
+      details: {
+        re_entry_count: 1,
+        re_entry_max_count: 1,
+      },
+    })
+  })
+
   it('captures owned organization and legacy grants only, retaining per-grant snapshot fences and journals', async () => {
     await clearAllAdmissionData()
     window.localStorage.setItem('hafapass_scanner_user_id', 'enumeration-owner')
