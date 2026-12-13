@@ -360,6 +360,7 @@
     "checkPreviousStatus": "이전 신청 상태 확인",
     "retryRefresh": "Retry refresh",
     "quantityLabel": "{{ticketType}} quantity for {{recipient}}",
-    "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}"
+    "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}",
+    "storageRequired": "중복 발급 없이 안전하게 티켓을 신청하려면 브라우저 세션 저장소가 필요합니다. 세션 저장소를 활성화하거나 사이트 저장소를 허용한 후 다시 시도해 주세요."
   }
 }

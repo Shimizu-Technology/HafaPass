@@ -6,7 +6,8 @@ module Sponsors
     MAX_LINES_PER_RECIPIENT = 20
     MAX_TICKETS_PER_LINE = 10
     MAX_KEY_BYTES = 255
-    MAX_CLAIM_AGE_SCOPE_ENTRIES = MAX_RECIPIENTS * AgeRestrictions::Acknowledgement::MAX_SCOPE_ENTRIES
+    MAX_CLAIM_AGE_SCOPE_ENTRIES =
+      MAX_RECIPIENTS * MAX_LINES_PER_RECIPIENT * AgeRestrictions::Acknowledgement::MAX_SCOPE_ENTRIES
     CONTROL_CHARACTERS = /[[:cntrl:]]/
     SPONSOR_CLAIM_SOURCE = "sponsor_claim"
 
@@ -16,6 +17,13 @@ module Sponsors
     class ClaimConflict < StandardError; end
     class ClaimInProgress < StandardError; end
     class NotIssuedInvalid < PackageManager::Invalid
+      attr_reader :code
+
+      def initialize(message = nil, code: nil)
+        @code = code
+        super(message)
+      end
+
       def attempt_not_issued?
         true
       end
@@ -77,6 +85,17 @@ module Sponsors
         true
       end
 
+      def recheck_credential!(link, package)
+        raise PackageManager::Invalid, "This claim link has expired." if link.expired?
+        raise PackageManager::Invalid, "This claim link has been revoked." unless link.active?
+        raise PackageManager::Invalid, "This package is not accepting claims." unless package.open?
+        raise PackageManager::Invalid, "The claim deadline has passed." if package.cutoff?
+
+        unless policy_enabled?(package.organization_id)
+          raise PackageManager::Invalid, "Public claims are not available for this organization."
+        end
+      end
+
       private
 
       def resolve_pending_attempt(package, link, raw_key)
@@ -103,14 +122,40 @@ module Sponsors
           end
         end
 
-        if claim.status_completed?
-          return { "status" => "unknown" } unless claim.sponsor_claim_link_id == link.id
+        resolve_existing_pending_attempt(claim, package, link)
+      end
 
-          { "status" => "completed", "receipt" => claim.blind_receipt }
-        elsif claim.status_rejected?
-          claim.orders.none? ? { "status" => "not_issued" } : { "status" => "unknown" }
-        else
-          { "status" => "processing" }
+      def resolve_existing_pending_attempt(claim, package, link)
+        Passes::Locking.with_lock_retry do
+          SponsorPackage.transaction do
+            locked_claim = SponsorClaim.lock.find_by(id: claim.id)
+            return { "status" => "unknown" } unless locked_claim
+
+            package.organization.lock!("FOR KEY SHARE")
+            locked_package = SponsorPackage.lock("FOR KEY SHARE").find(package.id)
+            locked_link = SponsorClaimLink.lock.find(link.id)
+
+            recheck_credential!(locked_link, locked_package)
+
+            if locked_claim.status_completed?
+              return { "status" => "unknown" } unless locked_claim.sponsor_claim_link_id == locked_link.id
+
+              { "status" => "completed", "receipt" => locked_claim.blind_receipt }
+            elsif locked_claim.status_rejected?
+              locked_claim.orders.none? ? { "status" => "not_issued" } : { "status" => "unknown" }
+            else
+              now = Time.current
+              if locked_claim.orders.none? &&
+                  (locked_claim.lease_owner_digest.blank? || locked_claim.lease_expired?(at: now))
+                locked_claim.reject!
+                { "status" => "not_issued" }
+              elsif locked_claim.orders.any?
+                { "status" => "unknown" }
+              else
+                { "status" => "processing" }
+              end
+            end
+          end
         end
       end
 
@@ -183,7 +228,11 @@ module Sponsors
 
       if claim.status_completed?
         replay_under_lock!(claim, package, link)
-        return ClaimResult.new(blind_receipt: claim.blind_receipt, replayed: true)
+        return ClaimResult.new(blind_receipt: @claim.blind_receipt, replayed: true)
+      end
+
+      if claim.status_rejected?
+        reject_under_lock!(claim, package, link)
       end
 
       SiteSetting.instance
@@ -197,8 +246,14 @@ module Sponsors
         release_or_reject_lease(@claim, reject: false)
         raise PackageManager::Invalid, e.message
       end
+    rescue Commerce::OrderCreator::TransientCheckoutError
+      release_or_reject_lease(@claim, reject: false)
+      raise
     rescue Commerce::OrderCreator::AgeConfirmationRefreshRequired, Commerce::OrderCreator::CheckoutError => e
-      if fence_as_rejected!(@claim)
+      if e.respond_to?(:retryable?) && e.retryable?
+        release_or_reject_lease(@claim, reject: false)
+        raise
+      elsif fence_as_rejected!(@claim)
         raise
       else
         release_or_reject_lease(@claim, reject: false)
@@ -272,17 +327,10 @@ module Sponsors
         raise ClaimConflict, "This claim key was used with different details. Use a new key."
       end
 
-      return claim if claim.status_completed?
+      return claim if claim.status_completed? || claim.status_rejected?
 
       claim.with_lock do
-        return claim if claim.status_completed?
-
-        if claim.status_rejected?
-          if !claim.status_completed? && claim.orders.none?
-            raise NotIssuedInvalid, "This claim was rejected; review the details and try again."
-          end
-          raise PackageManager::Invalid, "This claim was rejected; review the details and try again."
-        end
+        return claim if claim.status_completed? || claim.status_rejected?
 
         unless claim.acquire_lease!(owner_digest)
           raise ClaimInProgress, "This claim is being processed. Please wait and retry."
@@ -296,28 +344,38 @@ module Sponsors
     def replay_under_lock!(claim, package, link)
       Passes::Locking.with_lock_retry do
         SponsorPackage.transaction do
-          claim.lock!
+          locked_claim = SponsorClaim.lock.find(claim.id)
           package.organization.lock!("FOR KEY SHARE")
-          package.lock!("FOR KEY SHARE")
-          link.reload.lock!
+          locked_package = SponsorPackage.lock("FOR KEY SHARE").find(package.id)
+          locked_link = SponsorClaimLink.lock.find(link.id)
 
-          unless claim.sponsor_claim_link_id == link.id
+          unless locked_claim.sponsor_claim_link_id == locked_link.id
             raise PackageManager::Invalid, "This claim link has been rotated. Use the new link."
           end
 
-          recheck_credential!(link, package)
+          self.class.recheck_credential!(locked_link, locked_package)
+          @claim = locked_claim
         end
       end
     end
 
-    def recheck_credential!(link, package)
-      raise PackageManager::Invalid, "This claim link has expired." if link.expired?
-      raise PackageManager::Invalid, "This claim link has been revoked." unless link.active?
-      raise PackageManager::Invalid, "This package is not accepting claims." unless package.open?
-      raise PackageManager::Invalid, "The claim deadline has passed." if package.cutoff?
+    def reject_under_lock!(claim, package, link)
+      Passes::Locking.with_lock_retry do
+        SponsorPackage.transaction do
+          locked_claim = SponsorClaim.lock.find(claim.id)
+          package.organization.lock!("FOR KEY SHARE")
+          locked_package = SponsorPackage.lock("FOR KEY SHARE").find(package.id)
+          locked_link = SponsorClaimLink.lock.find(link.id)
 
-      unless self.class.policy_enabled?(package.organization_id)
-        raise PackageManager::Invalid, "Public claims are not available for this organization."
+          self.class.recheck_credential!(locked_link, locked_package)
+          @claim = locked_claim
+
+          if locked_claim.status_rejected? && locked_claim.orders.none?
+            raise NotIssuedInvalid, "This claim was rejected; review the details and try again."
+          end
+
+          raise PackageManager::Invalid, "This claim was rejected; review the details and try again."
+        end
       end
     end
 
@@ -335,12 +393,15 @@ module Sponsors
 
         holds.each_value do |hold|
           if requested.fetch(hold.id) > hold.remaining_quantity(at: at)
-            raise NotIssuedInvalid, "There are not enough tickets available in #{hold.name}."
+            raise NotIssuedInvalid.new(
+              "There are not enough tickets available in #{hold.name}.",
+              code: "availability_changed"
+            )
           end
         end
 
         check_package_caps!(package, entries, holds, types)
-        validated_age_ack = validate_claim_age_acknowledgement!(requested, holds, types, events)
+        validated_age_ack = validate_claim_age_acknowledgement!(entries, requested, holds, types, events)
         allocations_by_type_id = holds.values.index_by(&:ticket_type_id)
         tiers_by_type_id = lock_active_tiers!(allocations_by_type_id.keys.map { |id| types.fetch(id) }, at: at)
 
@@ -376,35 +437,41 @@ module Sponsors
         end
 
         receipt = build_blind_receipt(entries, orders)
-        claim.complete!(receipt: receipt, count: entries.size)
+        @claim.complete!(receipt: receipt, count: entries.size)
 
         AuditLogger.record!(action: "sponsor_package.claim_issued", auditable: package,
-          organization: package.organization, deduplication_key: "sponsor-claim/#{claim.id}",
+          organization: package.organization, deduplication_key: "sponsor-claim/#{@claim.id}",
           metadata: { issued_order_count: orders.size, recipient_count: entries.size,
-            claim_id: claim.id, allocation_ids: requested.keys.sort })
+            claim_id: @claim.id, allocation_ids: requested.keys.sort })
       end
 
-      ClaimResult.new(blind_receipt: claim.blind_receipt, replayed: false)
+      ClaimResult.new(blind_receipt: @claim.blind_receipt, replayed: false)
     end
 
     def lock_claim_issuance!(manager, claim, package, link, allocation_ids)
       Passes::Locking.with_lock_retry do
         SponsorPackage.transaction do
-          claim.lock!
-          raise PackageManager::Invalid, "Claim lease expired." unless claim.owns_lease?(@lease_owner_digest)
+          locked_claim = SponsorClaim.lock.find(claim.id)
+          @claim = locked_claim
+          raise PackageManager::Invalid, "Claim lease expired." unless locked_claim.owns_lease?(@lease_owner_digest)
 
           package.organization.lock!("FOR KEY SHARE")
-          events, types, holds = begin
-            manager.lock_context_for_claim!(allocation_ids)
-          rescue PackageManager::Invalid => e
-            raise NotIssuedInvalid, e.message
+          events, types, all_allocations, package_lines = manager.lock_context_for_claim!
+
+          locked_link = SponsorClaimLink.lock.find(link.id)
+          package.reload
+          self.class.recheck_credential!(locked_link, package)
+
+          holds = allocation_ids.each_with_object({}) do |id, acc|
+            unless package_lines.key?(id)
+              raise NotIssuedInvalid.new("This hold is not linked to the package.", code: "availability_changed")
+            end
+
+            acc[id] = all_allocations.fetch(id)
           end
 
-          link.reload.lock!
-          package.reload
-          recheck_credential!(link, package)
-          if claim.status_processing? && claim.sponsor_claim_link_id != link.id
-            claim.update!(sponsor_claim_link_id: link.id)
+          if locked_claim.status_processing? && locked_claim.sponsor_claim_link_id != locked_link.id
+            locked_claim.update!(sponsor_claim_link_id: locked_link.id)
           end
 
           yield events, types, holds
@@ -416,7 +483,10 @@ module Sponsors
       if package.per_claim_cap
         total_tickets = entries.sum { |e| e[:lines].sum(&:last) }
         if total_tickets > package.per_claim_cap
-          raise NotIssuedInvalid, "This claim exceeds the per-claim cap of #{package.per_claim_cap} tickets."
+          raise NotIssuedInvalid.new(
+            "This claim exceeds the per-claim cap of #{package.per_claim_cap} tickets.",
+            code: "availability_changed"
+          )
         end
       end
 
@@ -426,8 +496,10 @@ module Sponsors
           next unless line&.per_type_cap
 
           if quantity > line.per_type_cap
-            raise NotIssuedInvalid,
-              "Recipient #{entry[:ordinal] + 1} exceeds the per-type cap of #{line.per_type_cap} for #{types.fetch(holds.fetch(allocation_id).ticket_type_id).name}."
+            raise NotIssuedInvalid.new(
+              "Recipient #{entry[:ordinal] + 1} exceeds the per-type cap of #{line.per_type_cap} for #{types.fetch(holds.fetch(allocation_id).ticket_type_id).name}.",
+              code: "availability_changed"
+            )
           end
         end
       end
@@ -453,11 +525,19 @@ module Sponsors
       end
     end
 
-    def validate_claim_age_acknowledgement!(requested, holds, types, events)
+    def validate_claim_age_acknowledgement!(entries, requested, holds, types, events)
+      order_group_count = entries.sum do |entry|
+        entry[:lines].map { |alloc_id, _qty| types.fetch(holds.fetch(alloc_id).ticket_type_id).event_id }.uniq.size
+      end
+      max_scope_entries = [
+        [order_group_count, 1].max * AgeRestrictions::Acknowledgement::MAX_SCOPE_ENTRIES,
+        MAX_CLAIM_AGE_SCOPE_ENTRIES
+      ].min
+
       normalized = begin
         AgeRestrictions::Acknowledgement.normalize(
           @age_acknowledgement,
-          max_scope_entries: MAX_CLAIM_AGE_SCOPE_ENTRIES
+          max_scope_entries: max_scope_entries
         )
       rescue AgeRestrictions::Acknowledgement::InvalidError => e
         raise Commerce::OrderCreator::CheckoutError, e.message
@@ -498,11 +578,16 @@ module Sponsors
 
       fenced = false
       Passes::Locking.with_lock_retry do
-        claim.with_lock do
-          if claim.status_processing? && claim.owns_lease?(@lease_owner_digest) && claim.orders.none?
-            claim.reject!
+        SponsorClaim.transaction do
+          locked_claim = SponsorClaim.lock.find_by(id: claim.id)
+          next unless locked_claim
+
+          if locked_claim.status_processing? && locked_claim.owns_lease?(@lease_owner_digest) && locked_claim.orders.none?
+            locked_claim.reject!
+            @claim = locked_claim
             fenced = true
-          elsif claim.status_rejected? && claim.orders.none?
+          elsif locked_claim.status_rejected? && locked_claim.orders.none?
+            @claim = locked_claim
             fenced = true
           end
         end
@@ -513,14 +598,16 @@ module Sponsors
     end
 
     def release_or_reject_lease(claim, reject:)
-      claim&.reload
-      return unless @lease_owner_digest && claim&.status_processing?
-      return unless claim.owns_lease?(@lease_owner_digest)
+      return unless claim && @lease_owner_digest
+
+      fresh_claim = SponsorClaim.find_by(id: claim.id)
+      return unless fresh_claim&.status_processing?
+      return unless fresh_claim.owns_lease?(@lease_owner_digest)
 
       if reject
-        claim.reject!
+        fresh_claim.reject!
       else
-        claim.release_lease!(@lease_owner_digest)
+        fresh_claim.release_lease!(@lease_owner_digest)
       end
     rescue StandardError
       nil

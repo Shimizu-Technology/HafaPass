@@ -33,9 +33,19 @@ module Commerce
       attr_accessor :terminal_failure
       attr_reader :code
 
-      def initialize(message = nil, code: nil)
+      def initialize(message = nil, code: nil, retryable: false)
         @code = code
+        @retryable = retryable
         super(message)
+      end
+
+      def retryable?
+        @retryable
+      end
+    end
+    class TransientCheckoutError < CheckoutError
+      def initialize(message = nil, code: nil)
+        super(message, code: code, retryable: true)
       end
     end
     class AttendeeGroupingChanged < CheckoutError; end
@@ -1642,7 +1652,7 @@ module Commerce
       # Sign-later links are created when the order completes, after payment.
       # Refuse before charging if they could not be created.
       if @waiver_plans.present? && !WaiverSigningLink.configured?
-        raise CheckoutError, "Waivers for this event are temporarily unavailable. Please try again later."
+        raise TransientCheckoutError, "Waivers for this event are temporarily unavailable. Please try again later."
       end
     end
 

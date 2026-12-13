@@ -335,6 +335,215 @@ RSpec.describe "Sponsor Claims API", type: :request do
       expect(response.parsed_body["receipt"]).to eq(original_receipt)
       expect(Order.where(source: "sponsor_claim").count).to eq(1)
     end
+
+    it "rejects completed recovery lookup with 422 when link is invalidated or expires concurrently" do
+      hold, link = setup_package!
+
+      post "/api/v1/sponsor_claims", params: {
+        token: link.raw_token,
+        idempotency_key: "req-recovery-race",
+        recipients: [{ name: "Ana Cruz", email: "ana@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+      }, as: :json
+      expect(response).to have_http_status(:created)
+
+      allow(Sponsors::ClaimService).to receive(:resolve_existing_pending_attempt).and_wrap_original do |orig, c, pkg, l|
+        SponsorClaimLink.where(id: l.id).update_all(revoked_at: Time.current)
+        orig.call(c, pkg, l)
+      end
+
+      post "/api/v1/sponsor_claims/lookup", params: {
+        token: link.raw_token,
+        idempotency_key: "req-recovery-race"
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["pending_attempt"]).to be_nil
+      expect(response.parsed_body["error"]).to match(/revoked/)
+    end
+
+    it "omits attempt_not_issued on transient waiver-unavailable checkout failures and retries cleanly" do
+      create(:event_waiver, event: event, required: true, active: true)
+      hold, link = setup_package!
+      claim_params = {
+        token: link.raw_token,
+        idempotency_key: "req-waiver-transient",
+        recipients: [{ name: "Ana Cruz", email: "ana@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+      }
+
+      allow(WaiverSigningLink).to receive(:configured?).and_return(false)
+      post "/api/v1/sponsor_claims", params: claim_params, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("temporarily unavailable")
+      expect(response.parsed_body["attempt_not_issued"]).to be_nil
+
+      allow(WaiverSigningLink).to receive(:configured?).and_return(true)
+      post "/api/v1/sponsor_claims", params: claim_params, as: :json
+      expect(response).to have_http_status(:created)
+      expect(Order.where(source: "sponsor_claim").count).to eq(1)
+    end
+
+    it "includes availability_changed code on stock/hold refusals and omits attempt_not_issued on invalid credentials" do
+      hold, link = setup_package!
+      unlinked = hold_for(create(:ticket_type, event: event, name: "Other VIP", price_cents: 9000, quantity_available: 5), quantity: 5)
+
+      post "/api/v1/sponsor_claims", params: {
+        token: link.raw_token,
+        idempotency_key: "req-unlinked-valid",
+        recipients: [{ name: "Ana", email: "ana@test.com", lines: [{ allocation_id: unlinked.id, quantity: 1 }] }]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["attempt_not_issued"]).to be(true)
+      expect(response.parsed_body["code"]).to eq("availability_changed")
+
+      # Revoke link and retry the already-rejected key -> credential error WITHOUT attempt_not_issued
+      link.revoke!
+      post "/api/v1/sponsor_claims", params: {
+        token: link.raw_token,
+        idempotency_key: "req-unlinked-valid",
+        recipients: [{ name: "Ana", email: "ana@test.com", lines: [{ allocation_id: unlinked.id, quantity: 1 }] }]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("revoked")
+      expect(response.parsed_body["attempt_not_issued"]).to be_nil
+    end
+  end
+
+  describe "Rack::Attack claim throttles" do
+    around do |example|
+      prev_enabled = Rack::Attack.enabled
+      prev_store = Rack::Attack.cache.store
+      memory_store = ActiveSupport::Cache::MemoryStore.new
+      Rack::Attack.enabled = true
+      Rack::Attack.cache.store = memory_store
+      @throttle_store = memory_store
+      example.run
+    ensure
+      Rack::Attack.cache.store = prev_store
+      Rack::Attack.enabled = prev_enabled
+    end
+
+    def with_env(overrides)
+      originals = overrides.keys.index_with { |k| ENV[k] }
+      overrides.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
+      yield
+    ensure
+      originals.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
+    end
+
+    it "throttles lookup by IP and by token digest ahead of tombstone creation without storing raw tokens" do
+      _hold, link = setup_package!
+      raw_token = link.raw_token
+
+      with_env(
+        "RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_IP_10M" => "2",
+        "RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_TOKEN_10M" => "10"
+      ) do
+        2.times do |i|
+          post "/api/v1/sponsor_claims/lookup",
+            params: { token: raw_token, idempotency_key: "ip-tombstone-#{i}" },
+            headers: { "REMOTE_ADDR" => "203.0.113.10" },
+            as: :json
+          expect(response).to have_http_status(:ok)
+        end
+        expect(SponsorClaim.count).to eq(2)
+
+        # 3rd request from same IP is throttled at middleware BEFORE creating a tombstone
+        post "/api/v1/sponsor_claims/lookup",
+          params: { token: raw_token, idempotency_key: "ip-tombstone-blocked" },
+          headers: { "REMOTE_ADDR" => "203.0.113.10" },
+          as: :json
+        expect(response).to have_http_status(:too_many_requests)
+        expect(SponsorClaim.count).to eq(2)
+      end
+
+      @throttle_store.clear
+      with_env(
+        "RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_IP_10M" => "100",
+        "RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_TOKEN_10M" => "2"
+      ) do
+        2.times do |i|
+          post "/api/v1/sponsor_claims/lookup",
+            params: { token: raw_token, idempotency_key: "tok-tombstone-#{i}" },
+            headers: { "REMOTE_ADDR" => "203.0.113.#{20 + i}" },
+            as: :json
+          expect(response).to have_http_status(:ok)
+        end
+        expect(SponsorClaim.count).to eq(4)
+
+        # 3rd request with same token from a fresh IP is throttled BEFORE creating a tombstone
+        post "/api/v1/sponsor_claims/lookup",
+          params: { token: raw_token, idempotency_key: "tok-tombstone-blocked" },
+          headers: { "REMOTE_ADDR" => "203.0.113.99" },
+          as: :json
+        expect(response).to have_http_status(:too_many_requests)
+        expect(SponsorClaim.count).to eq(4)
+
+        # Cache keys must use SHA-256 digest and never contain the raw token
+        cache_keys = @throttle_store.instance_variable_get(:@data).keys
+        expect(cache_keys).to include(include(Digest::SHA256.hexdigest(raw_token)))
+        expect(cache_keys.none? { |k| k.include?(raw_token) }).to be(true)
+      end
+    end
+
+    it "throttles claim submission by IP and by token digest while preserving JSON body for controller" do
+      hold, link = setup_package!
+      raw_token = link.raw_token
+
+      with_env(
+        "RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_IP_10M" => "2",
+        "RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_TOKEN_10M" => "10"
+      ) do
+        2.times do |i|
+          post "/api/v1/sponsor_claims",
+            params: {
+              token: raw_token,
+              idempotency_key: "submit-ip-#{i}",
+              recipients: [{ name: "Guest #{i}", email: "guest#{i}@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+            },
+            headers: { "REMOTE_ADDR" => "198.51.100.10" },
+            as: :json
+          expect(response).to have_http_status(:created)
+        end
+
+        post "/api/v1/sponsor_claims",
+          params: {
+            token: raw_token,
+            idempotency_key: "submit-ip-blocked",
+            recipients: [{ name: "Guest 3", email: "guest3@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+          },
+          headers: { "REMOTE_ADDR" => "198.51.100.10" },
+          as: :json
+        expect(response).to have_http_status(:too_many_requests)
+        expect(Order.where(source: "sponsor_claim").count).to eq(2)
+      end
+
+      @throttle_store.clear
+      with_env(
+        "RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_IP_10M" => "100",
+        "RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_TOKEN_10M" => "1"
+      ) do
+        post "/api/v1/sponsor_claims",
+          params: {
+            token: raw_token,
+            idempotency_key: "submit-tok-1",
+            recipients: [{ name: "Guest 4", email: "guest4@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+          },
+          headers: { "REMOTE_ADDR" => "198.51.100.30" },
+          as: :json
+        expect(response).to have_http_status(:created)
+
+        # Different IP, same token -> throttled at middleware
+        post "/api/v1/sponsor_claims",
+          params: {
+            token: raw_token,
+            idempotency_key: "submit-tok-2",
+            recipients: [{ name: "Guest 5", email: "guest5@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+          },
+          headers: { "REMOTE_ADDR" => "198.51.100.31" },
+          as: :json
+        expect(response).to have_http_status(:too_many_requests)
+        expect(Order.where(source: "sponsor_claim").count).to eq(3)
+      end
+    end
   end
 
   describe "organizer attendee detail authorization for sponsor-claim orders" do

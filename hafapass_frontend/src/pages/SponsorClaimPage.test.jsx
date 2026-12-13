@@ -690,4 +690,149 @@ describe('SponsorClaimPage', () => {
     await waitFor(() => expect(screen.getByLabelText('GA (Night 1) quantity for Recipient 1')).toBeTruthy())
     expect(screen.getByLabelText('GA (Night 2) quantity for Recipient 1')).toBeTruthy()
   })
+
+  it('blocks claim submission and shows localized error when sessionStorage.setItem fails', async () => {
+    window.location.hash = '#token=storage-blocked-token'
+    apiClient.post.mockResolvedValueOnce({ data: lookupResponse })
+
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError')
+    })
+
+    try {
+      mount()
+      const user = userEvent.setup()
+
+      await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+      await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+      await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+      await user.click(screen.getByText('Claim Tickets'))
+
+      await waitFor(() => expect(
+        screen.getByText(/Browser session storage is required to safely claim tickets/)
+      ).toBeTruthy())
+      // Only the initial lookup call occurred; /sponsor_claims was NEVER called
+      expect(apiClient.post).toHaveBeenCalledTimes(1)
+      expect(apiClient.post.mock.calls[0][0]).toBe('/sponsor_claims/lookup')
+    } finally {
+      setItemSpy.mockRestore()
+    }
+  })
+
+  it('falls back to pure-JS SHA-256 when crypto.subtle is unavailable or rejects, producing the exact same storage key', async () => {
+    const { createHash } = await import('node:crypto')
+    const rawToken = 'fallback-sha256-token-123'
+    const expectedKey = `sponsor_claim_pending_${createHash('sha256').update(`sponsor-claim-pending:${rawToken}`).digest('hex')}`
+
+    window.location.hash = `#token=${rawToken}`
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce(new Error('Network Timeout'))
+
+    const originalCrypto = globalThis.crypto
+    Object.defineProperty(globalThis, 'crypto', {
+      value: { subtle: { digest: vi.fn().mockRejectedValue(new Error('SubtleCrypto blocked')) } },
+      configurable: true,
+    })
+
+    try {
+      mount()
+      const user = userEvent.setup()
+
+      await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+      await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+      await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+      await user.click(screen.getByText('Claim Tickets'))
+
+      await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
+      expect(window.sessionStorage.length).toBe(1)
+      expect(window.sessionStorage.key(0)).toBe(expectedKey)
+      const submittedKey = apiClient.post.mock.calls[1][1].idempotency_key
+      expect(JSON.parse(window.sessionStorage.getItem(expectedKey))).toEqual({ pending: true, key: submittedKey })
+    } finally {
+      Object.defineProperty(globalThis, 'crypto', { value: originalCrypto, configurable: true })
+    }
+  })
+
+  it('rotates idempotency_key on same-page retry after confirmed attempt_not_issued: true without requiring field edits', async () => {
+    window.location.hash = '#token=rotate-on-not-issued'
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce({
+        response: { status: 422, data: { error: 'This claim was rejected; review the details and try again.', attempt_not_issued: true } },
+      })
+      .mockResolvedValueOnce({ data: receiptResponse })
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+
+    await waitFor(() => expect(screen.getByText(/This claim was rejected/)).toBeTruthy())
+    const firstKey = apiClient.post.mock.calls[1][1].idempotency_key
+    expect(window.sessionStorage.length).toBe(0)
+
+    // Retry immediately without editing any field -> MUST send a fresh idempotency_key
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByText('Tickets claimed successfully!')).toBeTruthy())
+    const secondKey = apiClient.post.mock.calls[2][1].idempotency_key
+    expect(secondKey).not.toBe(firstKey)
+  })
+
+  it('refreshes availability while preserving recipient inputs and rotates key on removed hold attempt_not_issued: true', async () => {
+    window.location.hash = '#token=removed-hold-refresh'
+    const twoHoldLookup = {
+      ...lookupResponse,
+      lines: [
+        { allocation_id: 10, ticket_type_id: 1, ticket_type_name: 'GA', event_id: 1, quantity_available: 5, per_type_cap: null },
+        { allocation_id: 11, ticket_type_id: 2, ticket_type_name: 'VIP', event_id: 1, quantity_available: 3, per_type_cap: null },
+      ],
+    }
+    const oneHoldLookup = {
+      ...lookupResponse,
+      lines: [
+        { allocation_id: 10, ticket_type_id: 1, ticket_type_name: 'GA', event_id: 1, quantity_available: 5, per_type_cap: null },
+      ],
+    }
+    apiClient.post
+      .mockResolvedValueOnce({ data: twoHoldLookup })
+      .mockRejectedValueOnce({
+        response: {
+          status: 422,
+          data: { error: 'This hold is not linked to the package.', code: 'availability_changed', attempt_not_issued: true },
+        },
+      })
+      .mockResolvedValueOnce({ data: oneHoldLookup })
+      .mockResolvedValueOnce({ data: receiptResponse })
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByLabelText('VIP quantity for Recipient 1')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.type(screen.getByPlaceholderText('Phone (optional)'), '671-555-0100')
+    await user.click(screen.getByText('Claim Tickets'))
+
+    // Error shown, availability refreshed (VIP hold stripped), recipient fields preserved
+    await waitFor(() => expect(screen.getByText('This hold is not linked to the package.')).toBeTruthy())
+    expect(screen.queryByLabelText('VIP quantity for Recipient 1')).toBeNull()
+    expect(screen.getByLabelText('GA quantity for Recipient 1').value).toBe('1')
+    expect(screen.getByPlaceholderText('Full name').value).toBe('Ana Cruz')
+    expect(screen.getByPlaceholderText('Email address').value).toBe('ana@test.com')
+    expect(screen.getByPlaceholderText('Phone (optional)').value).toBe('671-555-0100')
+    expect(apiClient.post.mock.calls[2][0]).toBe('/sponsor_claims/lookup')
+
+    const firstKey = apiClient.post.mock.calls[1][1].idempotency_key
+
+    // Submitting again sends only remaining GA hold and a fresh idempotency_key
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByText('Tickets claimed successfully!')).toBeTruthy())
+    const secondPayload = apiClient.post.mock.calls[3][1]
+    expect(secondPayload.idempotency_key).not.toBe(firstKey)
+    expect(secondPayload.recipients[0].lines).toEqual([{ allocation_id: 10, quantity: 1 }])
+  })
 })

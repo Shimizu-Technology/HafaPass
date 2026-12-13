@@ -182,6 +182,63 @@ class Rack::Attack
     partner_stats_token_digest.call(req)
   end
 
+  # ─── Public Sponsor Claims ────────────────────────────────────────────────
+  # Public sponsor claim lookup and submission (no account required). Tokens
+  # arrive in JSON/form body, never in query params. Throttle both endpoints by
+  # IP and by SHA-256 token digest ahead of controller / tombstone writes.
+  sponsor_claim_lookup_request = lambda do |req|
+    req.post? && Rack::Utils.unescape_path(req.path.to_s).b.downcase.match?(
+      %r{\A/+api/+v1/+sponsor_claims/+lookup(?:\.[^/]+)?/*\z}
+    )
+  end
+  sponsor_claim_submit_request = lambda do |req|
+    req.post? && Rack::Utils.unescape_path(req.path.to_s).b.downcase.match?(
+      %r{\A/+api/+v1/+sponsor_claims(?:\.[^/]+)?/*\z}
+    )
+  end
+  sponsor_claim_token_digest = lambda do |req|
+    next unless sponsor_claim_lookup_request.call(req) || sponsor_claim_submit_request.call(req)
+    next req.env["hafapass.sponsor_claim_token_digest"] if req.env.key?("hafapass.sponsor_claim_token_digest")
+
+    token = begin
+      if req.media_type == "application/json" && req.body
+        raw = req.body.read(1_048_577)
+        body = raw && raw.bytesize <= 1_048_576 ? JSON.parse(raw) : {}
+        raw_token = body.is_a?(Hash) ? body["token"] : nil
+        raw_token.is_a?(String) ? raw_token.strip : ""
+      else
+        raw_token = req.params["token"]
+        raw_token.is_a?(String) ? raw_token.strip : ""
+      end
+    rescue JSON::ParserError, IOError, ActionController::BadRequest, Rack::QueryParser::ParserError,
+           Rack::QueryParser::ParameterTypeError, Rack::QueryParser::InvalidParameterError
+      ""
+    ensure
+      req.body.rewind if req.media_type == "application/json" && req.body.respond_to?(:rewind)
+    end
+    req.env["hafapass.sponsor_claim_token_digest"] = token.present? ? Digest::SHA256.hexdigest(token) : nil
+  end
+  throttle("sponsor-claims-lookup/ip",
+    limit: proc { |_req| env_limit("RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_IP_10M", 120) },
+    period: 10.minutes) do |req|
+    req.ip if sponsor_claim_lookup_request.call(req)
+  end
+  throttle("sponsor-claims-lookup/token",
+    limit: proc { |_req| env_limit("RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_TOKEN_10M", 30) },
+    period: 10.minutes) do |req|
+    sponsor_claim_token_digest.call(req) if sponsor_claim_lookup_request.call(req)
+  end
+  throttle("sponsor-claims-submit/ip",
+    limit: proc { |_req| env_limit("RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_IP_10M", 60) },
+    period: 10.minutes) do |req|
+    req.ip if sponsor_claim_submit_request.call(req)
+  end
+  throttle("sponsor-claims-submit/token",
+    limit: proc { |_req| env_limit("RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_TOKEN_10M", 20) },
+    period: 10.minutes) do |req|
+    sponsor_claim_token_digest.call(req) if sponsor_claim_submit_request.call(req)
+  end
+
   # ─── General Throttles ────────────────────────────────────────────────────
 
   throttle("box-office-card-status/user-order", limit: 6, period: 1.minute) do |req|

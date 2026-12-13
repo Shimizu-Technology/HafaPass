@@ -279,6 +279,7 @@
     "checkPreviousStatus": "Suriin ang status ng nakaraang claim",
     "retryRefresh": "Retry refresh",
     "quantityLabel": "{{ticketType}} quantity for {{recipient}}",
-    "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}"
+    "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}",
+    "storageRequired": "Kinakailangan ang session storage ng browser upang ligtas na ma-claim ang mga tiket nang walang dobleng pag-issue. I-enable ang session storage o payagan ang site storage at subukan muli."
   }
 }

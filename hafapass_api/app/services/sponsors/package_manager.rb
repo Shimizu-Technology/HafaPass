@@ -201,9 +201,13 @@ module Sponsors
     # Claim issuance (Sponsors::ClaimService). The caller already holds the
     # claim row and organization FOR KEY SHARE. This acquires the remainder of
     # the prefix: selling and pass events → ticket types → allocations →
-    # package. Returns [events, types, holds].
-    def lock_context_for_claim!(allocation_ids)
-      events = lock_context!(candidate: nil, entry: nil)
+    # package. When allocation_ids is nil, returns [events, types, allocations,
+    # lines] so the caller can lock the claim link and recheck credentials
+    # before classifying missing-hold refusals.
+    def lock_context_for_claim!(allocation_ids = nil)
+      lock_context!(candidate: nil, entry: nil)
+      return [@events, @types, @allocations, @lines] if allocation_ids.nil?
+
       holds = allocation_ids.map { |id| linked_hold!(id) }
       [@events, @types, holds.index_by(&:id)]
     end

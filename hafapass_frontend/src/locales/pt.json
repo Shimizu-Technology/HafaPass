@@ -201,6 +201,7 @@
     "checkPreviousStatus": "Verificar status da solicitação anterior",
     "retryRefresh": "Retry refresh",
     "quantityLabel": "{{ticketType}} quantity for {{recipient}}",
-    "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}"
+    "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}",
+    "storageRequired": "O armazenamento de sessão do navegador é necessário para resgatar ingressos com segurança sem emissão duplicada. Ative o armazenamento de sessão ou permita o armazenamento do site e tente novamente."
   }
 }

@@ -360,6 +360,7 @@
     "checkPreviousStatus": "前回の申請状況を確認",
     "retryRefresh": "Retry refresh",
     "quantityLabel": "{{ticketType}} quantity for {{recipient}}",
-    "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}"
+    "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}",
+    "storageRequired": "重複発行を防いで安全にチケットを申請するため、ブラウザのセッションストレージが必要です。セッションストレージを有効にするか、このサイトのストレージ利用を許可してからもう一度お試しください。"
   }
 }

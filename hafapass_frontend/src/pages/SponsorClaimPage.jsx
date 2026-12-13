@@ -13,12 +13,105 @@ function generateKey() {
   return `claim-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
+const SHA256_K = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]
+
+function sha256HexSync(bytes) {
+  const bitLen = bytes.length * 8
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64
+  const padded = new Uint8Array(paddedLen)
+  padded.set(bytes)
+  padded[bytes.length] = 0x80
+  const view = new DataView(padded.buffer)
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false)
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false)
+
+  let h0 = 0x6a09e667
+  let h1 = 0xbb67ae85
+  let h2 = 0x3c6ef372
+  let h3 = 0xa54ff53a
+  let h4 = 0x510e527f
+  let h5 = 0x9b05688c
+  let h6 = 0x1f83d9ab
+  let h7 = 0x5be0cd19
+
+  const w = new Uint32Array(64)
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = view.getUint32(offset + i * 4, false)
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3)
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10)
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0
+    }
+
+    let a = h0
+    let b = h1
+    let c = h2
+    let d = h3
+    let e = h4
+    let f = h5
+    let g = h6
+    let h = h7
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))
+      const ch = (e & f) ^ (~e & g)
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))
+      const maj = (a & b) ^ (a & c) ^ (b & c)
+      const temp2 = (S0 + maj) >>> 0
+
+      h = g
+      g = f
+      f = e
+      e = (d + temp1) >>> 0
+      d = c
+      c = b
+      b = a
+      a = (temp1 + temp2) >>> 0
+    }
+
+    h0 = (h0 + a) >>> 0
+    h1 = (h1 + b) >>> 0
+    h2 = (h2 + c) >>> 0
+    h3 = (h3 + d) >>> 0
+    h4 = (h4 + e) >>> 0
+    h5 = (h5 + f) >>> 0
+    h6 = (h6 + g) >>> 0
+    h7 = (h7 + h) >>> 0
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map(n => n.toString(16).padStart(8, '0'))
+    .join('')
+}
+
 async function hashClaimToken(rawToken) {
-  if (!rawToken || !globalThis.crypto?.subtle) return null
-  const encoded = new TextEncoder().encode(`sponsor-claim-pending:${rawToken}`)
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded)
-  const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
-  return `sponsor_claim_pending_${hex}`
+  if (!rawToken) return null
+  try {
+    const encoded = new TextEncoder().encode(`sponsor-claim-pending:${rawToken}`)
+    if (globalThis.crypto?.subtle?.digest) {
+      try {
+        const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded)
+        const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
+        return `sponsor_claim_pending_${hex}`
+      } catch {
+        // Fall back to pure-JS SHA-256 when SubtleCrypto rejects
+      }
+    }
+    return `sponsor_claim_pending_${sha256HexSync(encoded)}`
+  } catch {
+    return null
+  }
 }
 
 function readPendingMarker(storageKey) {
@@ -38,11 +131,13 @@ function readPendingMarker(storageKey) {
 }
 
 function writePendingMarker(storageKey, idempotencyKey) {
-  if (!storageKey) return
+  if (!storageKey || !idempotencyKey) return false
   try {
-    window.sessionStorage.setItem(storageKey, JSON.stringify({ pending: true, key: idempotencyKey }))
+    const serialized = JSON.stringify({ pending: true, key: idempotencyKey })
+    window.sessionStorage.setItem(storageKey, serialized)
+    return window.sessionStorage.getItem(storageKey) === serialized
   } catch {
-    // Ignore storage quota / private-browsing errors
+    return false
   }
 }
 
@@ -341,7 +436,14 @@ export default function SponsorClaimPage() {
     if (!storageKeyRef.current && token) {
       storageKeyRef.current = await hashClaimToken(token)
     }
-    writePendingMarker(storageKeyRef.current, attemptKey)
+    if (!writePendingMarker(storageKeyRef.current, attemptKey)) {
+      setError(t(
+        'sponsorClaim.storageRequired',
+        'Browser session storage is required to safely claim tickets without duplicate issuance. Enable session storage or allow site storage and try again.'
+      ))
+      setSubmitting(false)
+      return
+    }
 
     let payload
     if (wasPending) {
@@ -383,29 +485,36 @@ export default function SponsorClaimPage() {
       const code = err.response?.data?.code
       const msg = err.response?.data?.error
       const confirmedNotIssued = err.response?.data?.attempt_not_issued === true
+      const shouldRefreshAvailability = code === 'availability_changed'
+        || /not linked|not enough tickets|no longer available|sold out|exceeds the per-/i.test(msg || '')
 
-      if (wasPending) {
-        if (confirmedNotIssued) {
-          clearPendingState()
-          if (code === 'age_confirmation_refresh_required') {
-            setConfirmedAgeSignature(null)
-            rotateKey()
-            const refreshed = await lookup({ preserveRecipients: true })
-            if (refreshed) {
-              setError(t('sponsorClaim.ageRefreshRequired', 'Please refresh to confirm age'))
-            } else {
-              setRefreshFailed(true)
-            }
+      if (confirmedNotIssued) {
+        clearPendingState()
+        rotateKey()
+        if (code === 'age_confirmation_refresh_required') {
+          setConfirmedAgeSignature(null)
+          const refreshed = await lookup({ preserveRecipients: true })
+          if (refreshed) {
+            setError(t('sponsorClaim.ageRefreshRequired', 'Please refresh to confirm age'))
           } else {
+            setRefreshFailed(true)
+          }
+        } else if (shouldRefreshAvailability) {
+          const refreshed = await lookup({ preserveRecipients: true })
+          if (refreshed) {
             setError(msg || t('sponsorClaim.claimFailed', 'Unable to complete claim.'))
+          } else {
+            setRefreshFailed(true)
           }
         } else {
-          setUnresolved({ key: payload.idempotency_key, payload })
-          if (code === 'claim_in_progress') {
-            setError(t('sponsorClaim.claimInProgress', 'This claim is being processed. Please wait a moment and try again.'))
-          } else {
-            setError(msg || t('sponsorClaim.claimFailed', 'Unable to complete claim.'))
-          }
+          setError(msg || t('sponsorClaim.claimFailed', 'Unable to complete claim.'))
+        }
+      } else if (wasPending) {
+        setUnresolved({ key: payload.idempotency_key, payload })
+        if (code === 'claim_in_progress') {
+          setError(t('sponsorClaim.claimInProgress', 'This claim is being processed. Please wait a moment and try again.'))
+        } else {
+          setError(msg || t('sponsorClaim.claimFailed', 'Unable to complete claim.'))
         }
       } else if (code === 'age_confirmation_refresh_required') {
         clearPendingState()
@@ -424,9 +533,6 @@ export default function SponsorClaimPage() {
       } else if (code === 'claim_in_progress') {
         setUnresolved({ key: payload.idempotency_key, payload })
         setError(t('sponsorClaim.claimInProgress', 'This claim is being processed. Please wait a moment and try again.'))
-      } else if (confirmedNotIssued) {
-        clearPendingState()
-        setError(msg || t('sponsorClaim.claimFailed', 'Unable to complete claim.'))
       } else {
         setUnresolved({ key: payload.idempotency_key, payload })
         setError(msg || t('sponsorClaim.claimFailed', 'Unable to complete claim.'))

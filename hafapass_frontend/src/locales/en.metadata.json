@@ -1514,6 +1514,9 @@
     },
     "quantityLabelWithEvent": {
       "context": "Accessible label for a ticket quantity input when event context is included to disambiguate identical ticket type names across events. {{ticketType}} is the ticket type name, {{event}} is the event title, and {{recipient}} is the recipient label."
+    },
+    "storageRequired": {
+      "context": "Inline error shown when browser sessionStorage cannot persist the non-PII recovery marker before submitting a sponsor claim, blocking submission to prevent duplicate ticket issuance."
     }
   }
 }

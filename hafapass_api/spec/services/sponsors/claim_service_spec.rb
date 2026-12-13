@@ -863,6 +863,291 @@ RSpec.describe Sponsors::ClaimService do
         Sponsors::ClaimLinkManager.reveal(SponsorPackage.find(package.id), actor: actor)
       }.to raise_error(Sponsors::PackageManager::Invalid, /Public sponsor claims are currently disabled/)
     end
+
+    it "rechecks link revocation, deadline expiry, and policy under lock during completed recovery lookup" do
+      hold = hold_for(quantity: 5)
+      link_and_open!(hold)
+      link = create_claim_link!
+
+      claim(link.raw_token, key: "completed-recovery-cred-check",
+        recipients: [recipient("Ana", "ana@test.com", [hold, 1])])
+
+      # Simulate concurrent link revocation committing AFTER initial lookup pre-check
+      # and BEFORE resolve_existing_pending_attempt acquires the row locks.
+      allow(described_class).to receive(:resolve_existing_pending_attempt).and_wrap_original do |orig, c, pkg, l|
+        SponsorClaimLink.where(id: l.id).update_all(revoked_at: Time.current)
+        orig.call(c, pkg, l)
+      end
+      expect {
+        described_class.lookup(link.raw_token, idempotency_key: "completed-recovery-cred-check")
+      }.to raise_error(Sponsors::PackageManager::Invalid, /revoked/)
+
+      # Restore link and simulate concurrent deadline/link expiry during lookup
+      SponsorClaimLink.where(id: link.id).update_all(revoked_at: nil)
+      allow(described_class).to receive(:resolve_existing_pending_attempt).and_wrap_original do |orig, c, pkg, l|
+        SponsorClaimLink.where(id: l.id).update_all(expires_at: 1.minute.ago)
+        orig.call(c, pkg, l)
+      end
+      expect {
+        described_class.lookup(link.raw_token, idempotency_key: "completed-recovery-cred-check")
+      }.to raise_error(Sponsors::PackageManager::Invalid, /expired/)
+
+      # Restore expiry and simulate concurrent policy switch-off during lookup
+      SponsorClaimLink.where(id: link.id).update_all(expires_at: package.claim_deadline_at)
+      allow(described_class).to receive(:resolve_existing_pending_attempt).and_wrap_original do |orig, c, pkg, l|
+        allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(false)
+        orig.call(c, pkg, l)
+      end
+      expect {
+        described_class.lookup(link.raw_token, idempotency_key: "completed-recovery-cred-check")
+      }.to raise_error(Sponsors::PackageManager::Invalid, /not available/)
+    end
+
+    it "durably rejects ownerless and expired processing rows on recovery lookup while keeping live leases processing" do
+      hold = hold_for(quantity: 5)
+      link_and_open!(hold)
+      link = create_claim_link!
+
+      # 1. Audit-write rollback leaves an ownerless processing row with zero orders
+      allow(AuditLogger).to receive(:record!).and_call_original
+      allow(AuditLogger).to receive(:record!).with(hash_including(action: "sponsor_package.claim_issued"))
+        .and_raise(RuntimeError, "audit write failed")
+
+      expect {
+        claim(link.raw_token, key: "ownerless-audit-fail",
+          recipients: [recipient("Ana", "ana@test.com", [hold, 1])])
+      }.to raise_error(RuntimeError, "audit write failed")
+
+      ownerless = SponsorClaim.find_by!(
+        sponsor_package: package,
+        claim_key_digest: described_class.claim_key_digest_for(package, "ownerless-audit-fail")
+      )
+      expect(ownerless).to be_status_processing
+      expect(ownerless.lease_owner_digest).to be_nil
+
+      # Recovery lookup durably transitions the ownerless row to rejected and replies not_issued
+      ownerless_recovery = described_class.lookup(link.raw_token, idempotency_key: "ownerless-audit-fail")
+      expect(ownerless_recovery.pending_attempt).to eq({ "status" => "not_issued" })
+      ownerless.reload
+      expect(ownerless).to be_status_rejected
+      expect(ownerless.lease_owner_digest).to be_nil
+      expect(ownerless.lease_expires_at).to be_nil
+
+      # 2. Expired-lease processing row (crashed worker) transitions durably to rejected
+      expired_key = "crashed-expired-lease"
+      expired_claim = SponsorClaim.create!(
+        sponsor_package: package,
+        sponsor_claim_link: link,
+        claim_key_digest: described_class.claim_key_digest_for(package, expired_key),
+        request_digest: Digest::SHA256.hexdigest("expired"),
+        status: :processing,
+        lease_owner_digest: Digest::SHA256.hexdigest("dead-worker"),
+        lease_expires_at: 1.minute.ago
+      )
+
+      expired_recovery = described_class.lookup(link.raw_token, idempotency_key: expired_key)
+      expect(expired_recovery.pending_attempt).to eq({ "status" => "not_issued" })
+      expired_claim.reload
+      expect(expired_claim).to be_status_rejected
+      expect(expired_claim.lease_owner_digest).to be_nil
+      expect(expired_claim.lease_expires_at).to be_nil
+
+      # 3. Live-leased processing row remains processing
+      live_key = "live-worker-lease"
+      live_claim = SponsorClaim.create!(
+        sponsor_package: package,
+        sponsor_claim_link: link,
+        claim_key_digest: described_class.claim_key_digest_for(package, live_key),
+        request_digest: Digest::SHA256.hexdigest("live"),
+        status: :processing,
+        lease_owner_digest: Digest::SHA256.hexdigest("live-worker"),
+        lease_expires_at: 2.minutes.from_now
+      )
+
+      live_recovery = described_class.lookup(link.raw_token, idempotency_key: live_key)
+      expect(live_recovery.pending_attempt).to eq({ "status" => "processing" })
+      expect(live_claim.reload).to be_status_processing
+    end
+
+    it "fences cleanly as rejected when a deterministic refusal occurs after rebinding a processing claim to a rotated link" do
+      hold = hold_for(quantity: 1)
+      link_and_open!(hold)
+      link_a = create_claim_link!
+      recipients = [recipient("Ana", "ana@test.com", [hold, 2])]
+
+      # First attempt fails transiently (policy off) leaving a processing row bound to link_a
+      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(false)
+      expect {
+        claim(link_a.raw_token, key: "rebind-refusal-key", recipients: recipients)
+      }.to raise_error(Sponsors::PackageManager::Invalid, /not available/)
+
+      claim_record = SponsorClaim.last
+      expect(claim_record).to be_status_processing
+      expect(claim_record.sponsor_claim_link_id).to eq(link_a.id)
+
+      # Re-enable policy and rotate link_a -> link_b.
+      # Same-key retry rebinds sponsor_claim_link_id to link_b, then hits stock shortage and rolls back.
+      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(true)
+      link_b = Sponsors::ClaimLinkManager.rotate!(SponsorPackage.find(package.id), actor: actor)
+
+      expect {
+        claim(link_b.raw_token, key: "rebind-refusal-key", recipients: recipients)
+      }.to raise_error(described_class::NotIssuedInvalid, /not enough tickets/)
+
+      # Post-rollback fence MUST lock a freshly loaded record and durably reject the claim
+      claim_record.reload
+      expect(claim_record).to be_status_rejected
+      expect(claim_record.lease_owner_digest).to be_nil
+      expect(Order.where(source: "sponsor_claim").count).to eq(0)
+    end
+
+    it "does not fence as rejected on transient waiver-unavailable checkout failures and allows same-key retry" do
+      create(:event_waiver, event: event, required: true, active: true)
+      hold = hold_for(quantity: 5)
+      link_and_open!(hold)
+      link = create_claim_link!
+      recipients = [recipient("Ana", "ana@test.com", [hold, 1])]
+
+      allow(WaiverSigningLink).to receive(:configured?).and_return(false)
+      expect {
+        claim(link.raw_token, key: "transient-waiver-key", recipients: recipients)
+      }.to raise_error(Commerce::OrderCreator::TransientCheckoutError, /temporarily unavailable/)
+
+      claim_record = SponsorClaim.last
+      expect(claim_record).to be_status_processing
+      expect(claim_record.lease_owner_digest).to be_nil
+      expect(Order.where(source: "sponsor_claim").count).to eq(0)
+
+      # Once waiver signing is configured again, the exact same idempotency key succeeds
+      allow(WaiverSigningLink).to receive(:configured?).and_return(true)
+      result = claim(link.raw_token, key: "transient-waiver-key", recipients: recipients)
+      expect(result.replayed).to be(false)
+      expect(claim_record.reload).to be_status_completed
+      expect(Order.where(source: "sponsor_claim").count).to eq(1)
+    end
+
+    it "checks credentials before classifying already-rejected or missing-hold attempts as NotIssuedInvalid" do
+      hold1 = hold_for(quantity: 1)
+      unlinked_hold = hold_for(
+        create(:ticket_type, event: event, name: "Unlinked VIP", price_cents: 8000, quantity_available: 10),
+        quantity: 5
+      )
+      link_and_open!(hold1)
+      link = create_claim_link!
+
+      # Reject an attempt legitimately via stock shortage
+      expect {
+        claim(link.raw_token, key: "rejected-then-revoked",
+          recipients: [recipient("Ana", "ana@test.com", [hold1, 2])])
+      }.to raise_error(described_class::NotIssuedInvalid, /not enough tickets/)
+
+      # Rotate link -> old link must receive plain PackageManager::Invalid (NOT NotIssuedInvalid)
+      Sponsors::ClaimLinkManager.rotate!(SponsorPackage.find(package.id), actor: actor)
+      expect {
+        claim(link.raw_token, key: "rejected-then-revoked",
+          recipients: [recipient("Ana", "ana@test.com", [hold1, 2])])
+      }.to raise_error do |err|
+        expect(err).to be_a(Sponsors::PackageManager::Invalid)
+        expect(err).not_to be_a(described_class::NotIssuedInvalid)
+        expect(err.message).to match(/revoked/)
+      end
+
+      # Missing/unlinked hold submitted with a revoked link must also fail credential check first
+      # without raising NotIssuedInvalid or fencing the claim as rejected
+      expect {
+        claim(link.raw_token, key: "unlinked-with-revoked-link",
+          recipients: [recipient("Ana", "ana@test.com", [unlinked_hold, 1])])
+      }.to raise_error do |err|
+        expect(err).to be_a(Sponsors::PackageManager::Invalid)
+        expect(err).not_to be_a(described_class::NotIssuedInvalid)
+        expect(err.message).to match(/revoked/)
+      end
+      unlinked_claim = SponsorClaim.find_by!(
+        sponsor_package: package,
+        claim_key_digest: described_class.claim_key_digest_for(package, "unlinked-with-revoked-link")
+      )
+      expect(unlinked_claim).to be_status_processing
+    end
+
+    it "accepts a multi-selling-event series claim whose union age scope exceeds 2,500 entries when each order scope is <= 100" do
+      selling_event1 = create(:event, :published, organization: organization, title: "Series Sales 1", max_capacity: 500)
+      selling_event2 = create(:event, :published, organization: organization, title: "Series Sales 2", max_capacity: 500)
+      nights = Array.new(25) do |idx|
+        create(:event, :published, organization: organization, title: "Series Night #{idx + 1}",
+          max_capacity: 500, age_restriction: :eighteen_plus)
+      end
+      series = create(:event_series, organization: organization, events: [selling_event1, selling_event2, *nights])
+      pkg = organization.sponsor_packages.create!(
+        name: "Multi-Event Series Pkg", sponsor: sponsor, event_series: series,
+        claim_deadline_at: 3.days.from_now.change(usec: 0)
+      )
+
+      # 13 recipients * 2 selling events * 4 pass types * 25 restricted nights = 2,600 union entries (> 2,500)
+      # Each (recipient, selling_event) order has 4 * 25 = 100 entries (<= MAX_SCOPE_ENTRIES = 100).
+      now = Time.current
+      holds_by_event = [selling_event1, selling_event2].map do |selling_ev|
+        Array.new(52) do |idx|
+          pass_tt = create(:ticket_type, event: selling_ev, name: "#{selling_ev.title} Pass #{idx + 1}",
+            price_cents: 5000, quantity_available: 10, is_pass: true)
+          TicketTypeIncludedEvent.insert_all!(
+            nights.map { |night| { ticket_type_id: pass_tt.id, included_event_id: night.id, created_at: now, updated_at: now } }
+          )
+          hold = pass_tt.inventory_allocations.create!(
+            name: "Hold #{selling_ev.id}-#{idx + 1}", quantity: 2, purpose: "sponsor",
+            sponsor_package: pkg, auto_release_at: pkg.claim_deadline_at
+          )
+          pkg.lines.create!(event_id: selling_ev.id, ticket_type_id: pass_tt.id, inventory_allocation: hold)
+          hold
+        end
+      end
+      pkg.update!(state: :open)
+      link = Sponsors::ClaimLinkManager.create!(SponsorPackage.find(pkg.id), actor: actor)
+
+      allow(AgeRestrictions::Resolver).to receive(:enforcement_enabled?).and_return(true)
+
+      lookup_result = described_class.lookup(link.raw_token)
+      expect(lookup_result.age_requirements.size).to eq(2600)
+
+      claim_ack = {
+        confirmed: true,
+        scope: lookup_result.age_requirements.map do |entry|
+          entry.slice("selling_ticket_type_id", "admission_event_id", "min_age", "rule_version", "disclosure_version")
+        end
+      }
+      slices_ev1 = holds_by_event[0].each_slice(4).to_a
+      slices_ev2 = holds_by_event[1].each_slice(4).to_a
+      recipients_payload = slices_ev1.zip(slices_ev2).each_with_index.map do |(slice1, slice2), idx|
+        recipient("Series Guest #{idx + 1}", "seriesguest#{idx + 1}@test.com",
+          *(slice1 + slice2).map { |h| [h, 1] })
+      end
+
+      result = described_class.claim(
+        raw_token: link.raw_token, idempotency_key: "age-union-multi-selling-over-2500",
+        recipients: recipients_payload, lines: [], age_acknowledgement: claim_ack
+      )
+      expect(result.replayed).to be(false)
+      orders = Order.where(source: "sponsor_claim")
+      expect(orders.count).to eq(26)
+      orders.each do |order|
+        expect(order.age_acknowledgement_scope.size).to eq(AgeRestrictions::Acknowledgement::MAX_SCOPE_ENTRIES)
+      end
+
+      # Still enforces MAX_SCOPE_ENTRIES (100) per individual (recipient, selling_event) order:
+      # 5 pass types * 25 nights = 125 entries in a single order must be rejected.
+      over_limit_holds = holds_by_event[0].first(5)
+      over_limit_type_ids = over_limit_holds.map(&:ticket_type_id)
+      over_limit_scope = claim_ack[:scope].select { |e| over_limit_type_ids.include?(e["selling_ticket_type_id"]) }
+      expect(over_limit_scope.size).to eq(125)
+
+      expect {
+        described_class.claim(
+          raw_token: link.raw_token, idempotency_key: "age-single-order-over-100",
+          recipients: [recipient("Over Cap", "overcap@test.com", *over_limit_holds.map { |h| [h, 1] })],
+          lines: [],
+          age_acknowledgement: { confirmed: true, scope: over_limit_scope }
+        )
+      }.to raise_error(Commerce::OrderCreator::CheckoutError, /maximum number of entries/)
+    end
   end
 
   describe "persisted recipient details" do

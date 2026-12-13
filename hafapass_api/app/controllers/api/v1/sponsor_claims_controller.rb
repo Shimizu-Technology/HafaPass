@@ -43,8 +43,13 @@ module Api
         render json: { error: e.message, code: "claim_in_progress" }, status: :conflict
       rescue Sponsors::PackageManager::Invalid => e
         payload = { error: e.message }
-        payload[:attempt_not_issued] = true if e.respond_to?(:attempt_not_issued?) && e.attempt_not_issued?
+        if e.respond_to?(:attempt_not_issued?) && e.attempt_not_issued?
+          payload[:attempt_not_issued] = true
+          payload[:code] = e.code if e.respond_to?(:code) && e.code.present?
+        end
         render json: payload, status: :unprocessable_entity
+      rescue Commerce::OrderCreator::TransientCheckoutError => e
+        render json: { error: e.message }, status: :unprocessable_entity
       rescue Commerce::OrderCreator::AgeConfirmationRefreshRequired
         render json: {
           error: "Please refresh to confirm age",
@@ -52,7 +57,12 @@ module Api
           attempt_not_issued: true
         }, status: :unprocessable_entity
       rescue Commerce::OrderCreator::CheckoutError => e
-        render json: { error: e.message, attempt_not_issued: true }, status: :unprocessable_entity
+        payload = { error: e.message }
+        unless e.respond_to?(:retryable?) && e.retryable?
+          payload[:attempt_not_issued] = true
+          payload[:code] = "availability_changed" if e.is_a?(Commerce::OrderCreator::StockUnavailable)
+        end
+        render json: payload, status: :unprocessable_entity
       end
 
       private
