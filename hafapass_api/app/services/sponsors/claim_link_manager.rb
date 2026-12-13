@@ -77,6 +77,9 @@ module Sponsors
       manager = PackageManager.new(package, actor: actor)
       manager.send(:with_context, candidate: nil) do
         manager.send(:authorize_inventory!)
+        unless ClaimService.policy_enabled?(package.organization_id)
+          raise PackageManager::Invalid, "Public sponsor claims are currently disabled."
+        end
 
         link = package.sponsor_claim_links.active.first
         raise PackageManager::Invalid, "There is no active claim link." unless link

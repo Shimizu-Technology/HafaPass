@@ -1501,10 +1501,10 @@
       "context": "Warning banner shown while a previous claim attempt has an unknown outcome and edits are locked until retried."
     },
     "reloadGuardNotice": {
-      "context": "Warning banner shown after a page reload when a prior claim submission in the same tab had an unknown outcome."
+      "context": "Warning banner shown after a page reload when a prior claim submission in the same tab may still be processing or had an unresolved outcome."
     },
-    "reloadGuardConfirm": {
-      "context": "Confirmation button that clears the reload warning banner after the claimant checks their email."
+    "checkPreviousStatus": {
+      "context": "Button that re-checks the server status of a prior claim submission in the same tab after a reload."
     },
     "retryRefresh": {
       "context": "Button shown when refreshing claim details after an age-confirmation refresh error fails."

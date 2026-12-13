@@ -6,9 +6,9 @@ module Api
       skip_before_action :authenticate_user!, only: %i[lookup create]
 
       def lookup
-        result = Sponsors::ClaimService.lookup(token_param)
+        result = Sponsors::ClaimService.lookup(token_param, idempotency_key: params[:idempotency_key])
         set_claim_response_headers
-        render json: {
+        payload = {
           package: result.package,
           lines: result.lines,
           deadline: result.deadline,
@@ -16,6 +16,8 @@ module Api
           age_requirements: result.age_requirements,
           waiver_requirements: result.waiver_requirements
         }
+        payload[:pending_attempt] = result.pending_attempt if result.pending_attempt
+        render json: payload
       rescue Sponsors::PackageManager::Invalid => e
         render json: { error: e.message }, status: :unprocessable_entity
       end
@@ -70,13 +72,13 @@ module Api
 
         raw_recipients.each do |entry|
           unless entry.is_a?(ActionController::Parameters)
-            raise Sponsors::ClaimService::NotIssuedInvalid, "Each recipient must be an object."
+            raise Sponsors::PackageManager::Invalid, "Each recipient must be an object."
           end
           next unless entry[:lines].is_a?(Array)
 
           entry[:lines].each do |line|
             unless line.is_a?(ActionController::Parameters)
-              raise Sponsors::ClaimService::NotIssuedInvalid, "Each ticket line must be an object."
+              raise Sponsors::PackageManager::Invalid, "Each ticket line must be an object."
             end
           end
         end
@@ -89,8 +91,7 @@ module Api
         unless raw_age.is_a?(ActionController::Parameters) || raw_age.is_a?(Hash)
           render json: {
             error: "Age acknowledgement must be an object.",
-            code: "invalid_age_acknowledgement",
-            attempt_not_issued: true
+            code: "invalid_age_acknowledgement"
           }, status: :unprocessable_entity
           return nil
         end
@@ -103,8 +104,7 @@ module Api
         else
           render json: {
             error: "Age acknowledgement must be an object.",
-            code: "invalid_age_acknowledgement",
-            attempt_not_issued: true
+            code: "invalid_age_acknowledgement"
           }, status: :unprocessable_entity
           nil
         end

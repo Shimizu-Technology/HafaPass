@@ -22,21 +22,25 @@ async function hashClaimToken(rawToken) {
 }
 
 function readPendingMarker(storageKey) {
-  if (!storageKey) return false
+  if (!storageKey) return null
   try {
     const raw = window.sessionStorage.getItem(storageKey)
-    if (!raw) return false
+    if (!raw) return null
     const parsed = JSON.parse(raw)
-    return parsed?.pending === true
+    if (parsed?.pending !== true) return null
+    return {
+      pending: true,
+      key: typeof parsed.key === 'string' && parsed.key.length > 0 ? parsed.key : null,
+    }
   } catch {
-    return false
+    return null
   }
 }
 
-function writePendingMarker(storageKey) {
+function writePendingMarker(storageKey, idempotencyKey) {
   if (!storageKey) return
   try {
-    window.sessionStorage.setItem(storageKey, JSON.stringify({ pending: true }))
+    window.sessionStorage.setItem(storageKey, JSON.stringify({ pending: true, key: idempotencyKey }))
   } catch {
     // Ignore storage quota / private-browsing errors
   }
@@ -84,11 +88,13 @@ function buildAgeSignature(activeAgeRequirements, recipients, ticketTypeByAlloca
 
   const covered = []
   recipients.forEach(r => {
+    const normalizedName = (r.name || '').trim()
+    const normalizedEmail = (r.email || '').trim().toLowerCase()
     r.lines.forEach(l => {
       if (l.quantity <= 0) return
       const typeId = ticketTypeByAllocation.get(l.allocation_id)
       if (hasWildcard || restrictedTypeIds.has(typeId)) {
-        covered.push([r.id, l.allocation_id, true])
+        covered.push([r.id, l.allocation_id, normalizedName, normalizedEmail, true])
       }
     })
   })
@@ -113,6 +119,7 @@ export default function SponsorClaimPage() {
   const [replayed, setReplayed] = useState(false)
   const [unresolvedAttempt, setUnresolvedAttempt] = useState(null)
   const [reloadGuardActive, setReloadGuardActive] = useState(false)
+  const [checkingPending, setCheckingPending] = useState(false)
   const [refreshFailed, setRefreshFailed] = useState(false)
 
   const idempotencyKeyRef = useRef(generateKey())
@@ -122,6 +129,7 @@ export default function SponsorClaimPage() {
   const activeRef = useRef(true)
   const unresolvedAttemptRef = useRef(null)
   const storageKeyRef = useRef(null)
+  const pendingReloadKeyRef = useRef(null)
 
   const createRecipient = useCallback((availableLines) => ({
     id: nextRecipientIdRef.current++,
@@ -142,17 +150,38 @@ export default function SponsorClaimPage() {
     clearPendingMarker(storageKeyRef.current)
   }, [])
 
-  const lookup = useCallback(async ({ preserveRecipients = false } = {}) => {
+  const lookup = useCallback(async ({ preserveRecipients = false, pendingKey = null } = {}) => {
     const requestId = ++lookupRequestIdRef.current
     try {
       if (!preserveRecipients) {
         setLoading(true)
         setError(null)
       }
-      const { data } = await apiClient.post('/sponsor_claims/lookup', { token }, {
+      const body = pendingKey ? { token, idempotency_key: pendingKey } : { token }
+      const { data } = await apiClient.post('/sponsor_claims/lookup', body, {
         headers: { 'Cache-Control': 'no-store' },
       })
       if (!activeRef.current || lookupRequestIdRef.current !== requestId) return false
+
+      if (pendingKey) {
+        const pendingStatus = data.pending_attempt?.status
+        if (pendingStatus === 'completed' && Array.isArray(data.pending_attempt?.receipt)) {
+          clearPendingMarker(storageKeyRef.current)
+          pendingReloadKeyRef.current = null
+          setReloadGuardActive(false)
+          setReceipt(data.pending_attempt.receipt)
+          setReplayed(true)
+          return true
+        }
+        if (pendingStatus === 'not_issued') {
+          clearPendingMarker(storageKeyRef.current)
+          pendingReloadKeyRef.current = null
+          setReloadGuardActive(false)
+          idempotencyKeyRef.current = generateKey()
+        } else {
+          setReloadGuardActive(true)
+        }
+      }
 
       const nextLines = data.lines || []
       setPackageInfo(data.package)
@@ -179,6 +208,9 @@ export default function SponsorClaimPage() {
       return true
     } catch (err) {
       if (!activeRef.current || lookupRequestIdRef.current !== requestId) return false
+      if (pendingKey) {
+        setReloadGuardActive(true)
+      }
       setError(err.response?.data?.error || t('sponsorClaim.lookupFailed', 'Unable to load claim details.'))
       return false
     } finally {
@@ -195,15 +227,26 @@ export default function SponsorClaimPage() {
       setLoading(false)
       return undefined
     }
-    hashClaimToken(token).then((key) => {
-      if (!activeRef.current) return
-      storageKeyRef.current = key
-      if (readPendingMarker(key)) {
+    let cancelled = false
+    ;(async () => {
+      const storageKey = await hashClaimToken(token)
+      if (cancelled || !activeRef.current) return
+      storageKeyRef.current = storageKey
+      const marker = readPendingMarker(storageKey)
+      if (marker?.pending) {
         setReloadGuardActive(true)
+        if (marker.key) {
+          pendingReloadKeyRef.current = marker.key
+          await lookup({ preserveRecipients: false, pendingKey: marker.key })
+        } else {
+          await lookup({ preserveRecipients: false })
+        }
+      } else {
+        await lookup({ preserveRecipients: false })
       }
-    })
-    lookup({ preserveRecipients: false })
+    })()
     return () => {
+      cancelled = true
       activeRef.current = false
       lookupRequestIdRef.current += 1
     }
@@ -265,9 +308,16 @@ export default function SponsorClaimPage() {
   const currentAgeSignature = buildAgeSignature(activeAgeRequirements, recipients, ticketTypeByAllocation)
   const ageConfirmed = Boolean(currentAgeSignature) && confirmedAgeSignature === currentAgeSignature
 
-  const acknowledgeReloadGuard = () => {
-    clearPendingMarker(storageKeyRef.current)
-    setReloadGuardActive(false)
+  const handleCheckPendingStatus = async () => {
+    const pendingKey = pendingReloadKeyRef.current
+    if (!pendingKey) return
+    setCheckingPending(true)
+    setError(null)
+    try {
+      await lookup({ preserveRecipients: false, pendingKey })
+    } finally {
+      if (activeRef.current) setCheckingPending(false)
+    }
   }
 
   const handleRetryRefresh = async () => {
@@ -287,10 +337,11 @@ export default function SponsorClaimPage() {
     setError(null)
 
     const wasPending = Boolean(unresolvedAttemptRef.current)
+    const attemptKey = wasPending ? unresolvedAttemptRef.current.key : idempotencyKeyRef.current
     if (!storageKeyRef.current && token) {
       storageKeyRef.current = await hashClaimToken(token)
     }
-    writePendingMarker(storageKeyRef.current)
+    writePendingMarker(storageKeyRef.current, attemptKey)
 
     let payload
     if (wasPending) {
@@ -421,8 +472,21 @@ export default function SponsorClaimPage() {
   if (error && !packageInfo) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900 px-4">
-        <div className="max-w-md w-full bg-white dark:bg-gray-800 rounded-lg shadow p-6 text-center">
+        <div className="max-w-md w-full bg-white dark:bg-gray-800 rounded-lg shadow p-6 text-center space-y-4">
           <p className="text-red-600 dark:text-red-400">{error}</p>
+          {reloadGuardActive && pendingReloadKeyRef.current && (
+            <div role="alert" className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded p-3 text-sm text-amber-900 dark:text-amber-200 space-y-2 text-left">
+              <p>{t('sponsorClaim.reloadGuardNotice', 'A previous claim submission in this tab may still be processing. Check its status before starting a new claim.')}</p>
+              <button
+                type="button"
+                disabled={checkingPending}
+                onClick={handleCheckPendingStatus}
+                className="inline-flex items-center px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-medium"
+              >
+                {t('sponsorClaim.checkPreviousStatus', 'Check previous claim status')}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     )
@@ -467,14 +531,17 @@ export default function SponsorClaimPage() {
 
           {reloadGuardActive && (
             <div role="alert" className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded p-3 mb-4 text-sm text-amber-900 dark:text-amber-200 space-y-2">
-              <p>{t('sponsorClaim.reloadGuardNotice', 'A previous claim submission in this tab had an unknown outcome. Check your email for a confirmation before starting a new claim.')}</p>
-              <button
-                type="button"
-                onClick={acknowledgeReloadGuard}
-                className="inline-flex items-center px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium"
-              >
-                {t('sponsorClaim.reloadGuardConfirm', 'I checked my email — start a new claim')}
-              </button>
+              <p>{t('sponsorClaim.reloadGuardNotice', 'A previous claim submission in this tab may still be processing. Check its status before starting a new claim.')}</p>
+              {pendingReloadKeyRef.current && (
+                <button
+                  type="button"
+                  disabled={checkingPending}
+                  onClick={handleCheckPendingStatus}
+                  className="inline-flex items-center px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-medium"
+                >
+                  {t('sponsorClaim.checkPreviousStatus', 'Check previous claim status')}
+                </button>
+              )}
             </div>
           )}
 

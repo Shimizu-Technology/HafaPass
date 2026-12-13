@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -676,6 +676,83 @@ describe('Sponsors workspace', () => {
         expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull()
         expect(writeText).not.toHaveBeenCalled()
       } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('refuses copy and clears revealed URL when wall clock passes claim_deadline_at before timer fires', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        const baseNow = new Date('2027-06-01T12:00:00Z')
+        vi.setSystemTime(baseNow)
+        const writeText = vi.fn()
+        Object.defineProperty(navigator, 'clipboard', {
+          value: { writeText },
+          configurable: true,
+        })
+
+        openWithClaimLink({
+          claim_link_active: true,
+          cutoff: false,
+          claim_deadline_at: new Date(baseNow.getTime() + 60_000).toISOString(),
+        })
+        apiClient.request.mockResolvedValueOnce({ data: { claim_url: 'https://app.test/claim#token=guard123' } })
+        mount()
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Reveal link' })).toBeTruthy())
+        fireEvent.click(screen.getByRole('button', { name: 'Reveal link' }))
+        expect(await screen.findByLabelText('Claim URL')).toHaveValue('https://app.test/claim#token=guard123')
+
+        // Move wall clock past deadline WITHOUT firing the 60s timer
+        vi.setSystemTime(new Date(baseNow.getTime() + 61_000))
+
+        // Clicking Copy before timer runs must refuse copy and switch to expired state
+        fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+        expect(writeText).not.toHaveBeenCalled()
+        await waitFor(() => expect(screen.getByText(/expired.*Extend the package deadline/i)).toBeTruthy())
+        expect(screen.queryByLabelText('Claim URL')).toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('cancels the deadline timer on deadline change and unmount without stale timer firing', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout')
+      try {
+        const baseNow = new Date('2027-06-01T12:00:00Z')
+        vi.setSystemTime(baseNow)
+
+        openWithClaimLink({
+          claim_link_active: true,
+          cutoff: false,
+          claim_deadline_at: new Date(baseNow.getTime() + 60_000).toISOString(),
+        })
+        const view = mount()
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Reveal link' })).toBeTruthy())
+
+        // Extend deadline via API refresh -> old timer must be cleared
+        const extendedDeadline = new Date(baseNow.getTime() + 300_000).toISOString()
+        apiClient.request.mockResolvedValueOnce({ data: { id: 1 } })
+        openWithClaimLink({
+          claim_link_active: true,
+          cutoff: false,
+          claim_deadline_at: extendedDeadline,
+        })
+        const callsBeforeChange = clearTimeoutSpy.mock.calls.length
+        fireEvent.submit(screen.getByRole('button', { name: 'Extend deadline' }).closest('form'))
+        await waitFor(() => expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(callsBeforeChange))
+
+        // Advancing past original 60s deadline must NOT expire the panel
+        await vi.advanceTimersByTimeAsync(65_000)
+        expect(screen.getByRole('button', { name: 'Reveal link' })).toBeTruthy()
+
+        // Unmounting must clear the active timer
+        const callsBeforeUnmount = clearTimeoutSpy.mock.calls.length
+        view.unmount()
+        expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(callsBeforeUnmount)
+      } finally {
+        clearTimeoutSpy.mockRestore()
         vi.useRealTimers()
       }
     })

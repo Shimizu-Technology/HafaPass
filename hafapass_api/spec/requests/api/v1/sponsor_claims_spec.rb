@@ -238,7 +238,60 @@ RSpec.describe "Sponsor Claims API", type: :request do
       }, as: :json
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("invalid_age_acknowledgement")
-      expect(response.parsed_body["attempt_not_issued"]).to be(true)
+      expect(response.parsed_body["attempt_not_issued"]).to be_nil
+    end
+
+    it "resolves a committed claim on reload via lookup with idempotency_key and fences unseen keys" do
+      hold, link = setup_package!
+
+      # 1. Claim commits (no email sent to sponsor submitter)
+      post "/api/v1/sponsor_claims", params: {
+        token: link.raw_token,
+        idempotency_key: "reload-committed-key",
+        recipients: [{ name: "Ana Cruz", email: "ana@test.com", lines: [{ allocation_id: hold.id, quantity: 2 }] }]
+      }, as: :json
+      expect(response).to have_http_status(:created)
+      original_receipt = response.parsed_body["receipt"]
+
+      # Reload calls lookup with non-PII idempotency_key -> resolves blind receipt directly
+      post "/api/v1/sponsor_claims/lookup", params: {
+        token: link.raw_token,
+        idempotency_key: "reload-committed-key"
+      }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["pending_attempt"]).to eq({
+        "status" => "completed",
+        "receipt" => original_receipt
+      })
+      expect(response.body).not_to include("Ana Cruz")
+      expect(response.body).not_to include("ana@test.com")
+
+      # 2. Reload for an unseen key inserts a rejected tombstone -> delayed original request is fenced
+      post "/api/v1/sponsor_claims/lookup", params: {
+        token: link.raw_token,
+        idempotency_key: "reload-unseen-key"
+      }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["pending_attempt"]).to eq({ "status" => "not_issued" })
+
+      post "/api/v1/sponsor_claims", params: {
+        token: link.raw_token,
+        idempotency_key: "reload-unseen-key",
+        recipients: [{ name: "Ben", email: "ben@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+      }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(Order.where(source: "sponsor_claim").count).to eq(1)
+    end
+
+    it "rejects organizer reveal_claim_link when sponsor_public_claims policy is switched off" do
+      _hold, _link = setup_package!
+      manager_headers = auth_headers(actor).merge("X-Organization-Id" => organization.id.to_s)
+
+      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(false)
+
+      get "/api/v1/organizer/sponsor_packages/#{package.id}/claim_link", headers: manager_headers
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("Public sponsor claims are currently disabled")
     end
 
     it "omits attempt_not_issued on policy-off or expired-link replay after commit, and replays once restored" do

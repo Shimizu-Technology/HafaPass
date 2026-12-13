@@ -403,13 +403,18 @@ describe('SponsorClaimPage', () => {
     expect(apiClient.post.mock.calls[3][1]).toEqual(firstPayload)
   })
 
-  it('stores only a non-PII hashed marker in sessionStorage during an unresolved submit and guards page reload', async () => {
+  it('stores only a non-PII hashed marker with idempotency key in sessionStorage and resolves committed claim on reload without starting a new claim', async () => {
     const rawToken = 'secret-raw-claim-token-xyz'
     window.location.hash = `#token=${rawToken}`
     apiClient.post
       .mockResolvedValueOnce({ data: lookupResponse })
       .mockRejectedValueOnce(new Error('Network Timeout'))
-      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockResolvedValueOnce({
+        data: {
+          ...lookupResponse,
+          pending_attempt: { status: 'completed', receipt: receiptResponse.receipt },
+        },
+      })
 
     const firstMount = mount()
     const user = userEvent.setup()
@@ -422,6 +427,8 @@ describe('SponsorClaimPage', () => {
 
     await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
 
+    const submittedKey = apiClient.post.mock.calls[1][1].idempotency_key
+
     // Verify sessionStorage has a marker with ZERO PII and ZERO raw token
     expect(window.sessionStorage.length).toBe(1)
     const storedKey = window.sessionStorage.key(0)
@@ -432,20 +439,105 @@ describe('SponsorClaimPage', () => {
     expect(storedVal).not.toContain('Ana Secret')
     expect(storedVal).not.toContain('ana-secret@test.com')
     expect(storedVal).not.toContain('671-555-9999')
-    expect(JSON.parse(storedVal)).toEqual({ pending: true })
+    expect(JSON.parse(storedVal)).toEqual({ pending: true, key: submittedKey })
 
     // Simulate reload: unmount and remount with the same token
+    // Lookup sends the non-PII idempotency_key and resolves the blind receipt directly!
+    firstMount.unmount()
+    mount()
+
+    await waitFor(() => expect(screen.getByText('Tickets already claimed')).toBeTruthy())
+    expect(apiClient.post.mock.calls[2][0]).toBe('/sponsor_claims/lookup')
+    expect(apiClient.post.mock.calls[2][1]).toEqual({ token: rawToken, idempotency_key: submittedKey })
+    expect(window.sessionStorage.length).toBe(0)
+  })
+
+  it('keeps form blocked with Check previous claim status when reload lookup reports processing and unlocks only on not_issued', async () => {
+    const rawToken = 'secret-raw-claim-token-proc'
+    window.location.hash = `#token=${rawToken}`
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce(new Error('Network Timeout'))
+      .mockResolvedValueOnce({
+        data: {
+          ...lookupResponse,
+          pending_attempt: { status: 'processing' },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          ...lookupResponse,
+          pending_attempt: { status: 'not_issued' },
+        },
+      })
+
+    const firstMount = mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
+    const submittedKey = apiClient.post.mock.calls[1][1].idempotency_key
+
+    // Simulate reload while attempt is still processing
     firstMount.unmount()
     mount()
 
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
-    expect(screen.getByText(/previous claim submission in this tab had an unknown outcome/i)).toBeTruthy()
+    expect(screen.getByText('Claim Tickets').disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: /I checked my email/i })).toBeNull()
+
+    // Click "Check previous claim status" -> re-queries lookup with same key -> server confirms not_issued
+    await user.click(screen.getByRole('button', { name: 'Check previous claim status' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(apiClient.post.mock.calls[3][1]).toEqual({ token: rawToken, idempotency_key: submittedKey })
+    expect(window.sessionStorage.length).toBe(0)
+    expect(screen.getByText('Claim Tickets').disabled).toBe(false)
+  })
+
+  it('invalidates age confirmation immediately when replacing a restricted recipient name or email in place', async () => {
+    window.location.hash = '#token=test-token-123'
+    const restrictedLookup = {
+      ...lookupResponse,
+      age_requirements: [
+        { selling_ticket_type_id: 1, admission_event_id: 1, min_age: 21, rule_version: 1, disclosure_version: 'age-photo-id-v1' },
+      ],
+    }
+    apiClient.post.mockResolvedValueOnce({ data: restrictedLookup })
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    const nameInput = screen.getByPlaceholderText('Full name')
+    const emailInput = screen.getByPlaceholderText('Email address')
+    await user.type(nameInput, 'Alice')
+    await user.type(emailInput, 'alice@example.invalid')
+
+    const checkbox = screen.getByRole('checkbox')
+    await user.click(checkbox)
+    expect(checkbox.checked).toBe(true)
+    expect(screen.getByText('Claim Tickets').disabled).toBe(false)
+
+    // Replace name in place -> checkbox must immediately uncheck and disable submit
+    await user.clear(nameInput)
+    await user.type(nameInput, 'Bob')
+    expect(checkbox.checked).toBe(false)
     expect(screen.getByText('Claim Tickets').disabled).toBe(true)
 
-    // Explicit confirmation clears reload guard and marker
-    await user.click(screen.getByRole('button', { name: /I checked my email/i }))
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(window.sessionStorage.length).toBe(0)
+    // Re-check for Bob with old email, then replace email in place -> must uncheck again
+    await user.click(checkbox)
+    expect(checkbox.checked).toBe(true)
+    await user.clear(emailInput)
+    await user.type(emailInput, 'bob@example.invalid')
+    expect(checkbox.checked).toBe(false)
+    expect(screen.getByText('Claim Tickets').disabled).toBe(true)
+
+    // Re-checking re-enables submit
+    await user.click(checkbox)
+    expect(checkbox.checked).toBe(true)
     expect(screen.getByText('Claim Tickets').disabled).toBe(false)
   })
 

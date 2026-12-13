@@ -3029,8 +3029,8 @@
     "claimConflict": "This claim key was already used. Review your details and try again.",
     "claimInProgress": "This claim is being processed. Please wait a moment and try again.",
     "pendingRecovery": "Your previous claim attempt may still be processing. Retry now to recover its status before making any edits.",
-    "reloadGuardNotice": "A previous claim submission in this tab had an unknown outcome. Check your email for a confirmation before starting a new claim.",
-    "reloadGuardConfirm": "I checked my email — start a new claim",
+    "reloadGuardNotice": "A previous claim submission in this tab may still be processing. Check its status before starting a new claim.",
+    "checkPreviousStatus": "Check previous claim status",
     "retryRefresh": "Retry refresh",
     "quantityLabel": "{{ticketType}} quantity for {{recipient}}",
     "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}"

@@ -6,11 +6,11 @@ module Sponsors
     MAX_LINES_PER_RECIPIENT = 20
     MAX_TICKETS_PER_LINE = 10
     MAX_KEY_BYTES = 255
-    MAX_CLAIM_AGE_SCOPE_ENTRIES = 500
+    MAX_CLAIM_AGE_SCOPE_ENTRIES = MAX_RECIPIENTS * AgeRestrictions::Acknowledgement::MAX_SCOPE_ENTRIES
     CONTROL_CHARACTERS = /[[:cntrl:]]/
     SPONSOR_CLAIM_SOURCE = "sponsor_claim"
 
-    LookupResult = Data.define(:package, :lines, :deadline, :caps, :age_requirements, :waiver_requirements)
+    LookupResult = Data.define(:package, :lines, :deadline, :caps, :age_requirements, :waiver_requirements, :pending_attempt)
     ClaimResult = Data.define(:blind_receipt, :replayed)
 
     class ClaimConflict < StandardError; end
@@ -22,7 +22,7 @@ module Sponsors
     end
 
     class << self
-      def lookup(raw_token)
+      def lookup(raw_token, idempotency_key: nil)
         link = SponsorClaimLink.find_by_token(raw_token)
         raise PackageManager::Invalid, "This claim link is not valid." unless link
         raise PackageManager::Invalid, "This claim link has expired." if link.expired?
@@ -36,7 +36,17 @@ module Sponsors
           raise PackageManager::Invalid, "Public claims are not available for this organization."
         end
 
-        build_lookup_result(package)
+        pending_attempt = resolve_pending_attempt(package, link, idempotency_key)
+        build_lookup_result(package, pending_attempt: pending_attempt)
+      end
+
+      def claim_key_digest_for(package, idempotency_key)
+        OpenSSL::HMAC.hexdigest("SHA256", claim_secret,
+          "sponsor-claim-attempt/#{package.id}/#{idempotency_key}")
+      end
+
+      def claim_secret
+        Rails.application.key_generator.generate_key("sponsor-claim-issuance", 32)
       end
 
       def claim(raw_token:, idempotency_key:, recipients:, lines:, age_acknowledgement: nil)
@@ -69,7 +79,42 @@ module Sponsors
 
       private
 
-      def build_lookup_result(package)
+      def resolve_pending_attempt(package, link, raw_key)
+        key = raw_key.to_s
+        return nil if key.blank?
+        return { "status" => "unknown" } if key.bytesize > MAX_KEY_BYTES
+
+        key_digest = claim_key_digest_for(package, key)
+        claim = SponsorClaim.find_by(sponsor_package_id: package.id, claim_key_digest: key_digest)
+
+        if claim.nil?
+          begin
+            SponsorClaim.create!(
+              sponsor_package: package,
+              sponsor_claim_link: link,
+              claim_key_digest: key_digest,
+              request_digest: Digest::SHA256.hexdigest("tombstone/#{package.id}/#{key_digest}"),
+              status: :rejected,
+              recipient_count: 0
+            )
+            return { "status" => "not_issued" }
+          rescue ActiveRecord::RecordNotUnique
+            claim = SponsorClaim.find_by!(sponsor_package_id: package.id, claim_key_digest: key_digest)
+          end
+        end
+
+        if claim.status_completed?
+          return { "status" => "unknown" } unless claim.sponsor_claim_link_id == link.id
+
+          { "status" => "completed", "receipt" => claim.blind_receipt }
+        elsif claim.status_rejected?
+          claim.orders.none? ? { "status" => "not_issued" } : { "status" => "unknown" }
+        else
+          { "status" => "processing" }
+        end
+      end
+
+      def build_lookup_result(package, pending_attempt: nil)
         lines_data = package.lines.includes(inventory_allocation: { ticket_type: :event }).map do |line|
           allocation = line.inventory_allocation
           tt = allocation.ticket_type
@@ -91,7 +136,8 @@ module Sponsors
           deadline: package.claim_deadline_at.iso8601,
           caps: { per_claim: package.per_claim_cap },
           age_requirements: age_reqs,
-          waiver_requirements: waiver_reqs
+          waiver_requirements: waiver_reqs,
+          pending_attempt: pending_attempt
         )
       end
 
@@ -142,13 +188,29 @@ module Sponsors
 
       SiteSetting.instance
       issue!(claim, package, link, entries, line_requests, key_digest, request_digest)
-    rescue PackageManager::Invalid, PackageManager::Forbidden, Commerce::OrderCreator::CheckoutError
-      release_or_reject_lease(claim, reject: false)
+    rescue NotIssuedInvalid => e
+      if @claim&.status_rejected? && @claim.orders.none?
+        raise
+      elsif fence_as_rejected!(@claim)
+        raise
+      else
+        release_or_reject_lease(@claim, reject: false)
+        raise PackageManager::Invalid, e.message
+      end
+    rescue Commerce::OrderCreator::AgeConfirmationRefreshRequired, Commerce::OrderCreator::CheckoutError => e
+      if fence_as_rejected!(@claim)
+        raise
+      else
+        release_or_reject_lease(@claim, reject: false)
+        raise PackageManager::Invalid, e.message
+      end
+    rescue PackageManager::Invalid, PackageManager::Forbidden
+      release_or_reject_lease(@claim, reject: false)
       raise
     rescue ClaimConflict, ClaimInProgress
       raise
     rescue StandardError
-      release_or_reject_lease(claim, reject: false)
+      release_or_reject_lease(@claim, reject: false)
       raise
     end
 
@@ -166,13 +228,12 @@ module Sponsors
     end
 
     def validate_inputs!
-      raise NotIssuedInvalid, "A claim key is required." if @idempotency_key.blank?
-      raise NotIssuedInvalid, "The claim key is too long." if @idempotency_key.bytesize > MAX_KEY_BYTES
+      raise PackageManager::Invalid, "A claim key is required." if @idempotency_key.blank?
+      raise PackageManager::Invalid, "The claim key is too long." if @idempotency_key.bytesize > MAX_KEY_BYTES
     end
 
     def claim_key_digest(package)
-      OpenSSL::HMAC.hexdigest("SHA256", claim_secret,
-        "sponsor-claim-attempt/#{package.id}/#{@idempotency_key}")
+      self.class.claim_key_digest_for(package, @idempotency_key)
     end
 
     def order_key_digest(key_digest, ordinal, event_id)
@@ -181,7 +242,7 @@ module Sponsors
     end
 
     def claim_secret
-      @claim_secret ||= Rails.application.key_generator.generate_key("sponsor-claim-issuance", 32)
+      @claim_secret ||= self.class.claim_secret
     end
 
     def compute_request_digest(package, entries, line_requests)
@@ -205,6 +266,7 @@ module Sponsors
       rescue ActiveRecord::RecordNotUnique
         SponsorClaim.find_by!(sponsor_package_id: package.id, claim_key_digest: key_digest)
       end
+      @claim = claim
 
       unless claim.request_digest == request_digest
         raise ClaimConflict, "This claim key was used with different details. Use a new key."
@@ -332,7 +394,11 @@ module Sponsors
           raise PackageManager::Invalid, "Claim lease expired." unless claim.owns_lease?(@lease_owner_digest)
 
           package.organization.lock!("FOR KEY SHARE")
-          events, types, holds = manager.lock_context_for_claim!(allocation_ids)
+          events, types, holds = begin
+            manager.lock_context_for_claim!(allocation_ids)
+          rescue PackageManager::Invalid => e
+            raise NotIssuedInvalid, e.message
+          end
 
           link.reload.lock!
           package.reload
@@ -427,6 +493,25 @@ module Sponsors
       { "confirmed" => true, "scope" => projected_scope }
     end
 
+    def fence_as_rejected!(claim)
+      return false unless claim && @lease_owner_digest
+
+      fenced = false
+      Passes::Locking.with_lock_retry do
+        claim.with_lock do
+          if claim.status_processing? && claim.owns_lease?(@lease_owner_digest) && claim.orders.none?
+            claim.reject!
+            fenced = true
+          elsif claim.status_rejected? && claim.orders.none?
+            fenced = true
+          end
+        end
+      end
+      fenced
+    rescue StandardError
+      false
+    end
+
     def release_or_reject_lease(claim, reject:)
       claim&.reload
       return unless @lease_owner_digest && claim&.status_processing?
@@ -443,17 +528,17 @@ module Sponsors
 
     def normalized_recipients
       unless @recipients_input.is_a?(Array) && @recipients_input.size.between?(1, MAX_RECIPIENTS)
-        raise NotIssuedInvalid, "Add between 1 and #{MAX_RECIPIENTS} recipients."
+        raise PackageManager::Invalid, "Add between 1 and #{MAX_RECIPIENTS} recipients."
       end
 
       @recipients_input.each_with_index.map do |raw, ordinal|
-        raise NotIssuedInvalid, "Each recipient must be an object." unless raw.respond_to?(:key?)
+        raise PackageManager::Invalid, "Each recipient must be an object." unless raw.respond_to?(:key?)
 
         label = "Recipient #{ordinal + 1}"
         name = text(raw, :name, 160, label, required: true)
         email = text(raw, :email, 255, label, required: true).downcase
         unless URI::MailTo::EMAIL_REGEXP.match?(email) && !MessageDelivery.placeholder_email?(email)
-          raise NotIssuedInvalid, "#{label} needs a valid email address."
+          raise PackageManager::Invalid, "#{label} needs a valid email address."
         end
 
         recipient_lines = match_lines_to_recipient(raw, ordinal, label)
@@ -465,24 +550,24 @@ module Sponsors
     def match_lines_to_recipient(raw, _ordinal, label)
       lines = param(raw, :lines)
       unless lines.is_a?(Array) && lines.size.between?(1, MAX_LINES_PER_RECIPIENT)
-        raise NotIssuedInvalid, "#{label} needs between 1 and #{MAX_LINES_PER_RECIPIENT} ticket lines."
+        raise PackageManager::Invalid, "#{label} needs between 1 and #{MAX_LINES_PER_RECIPIENT} ticket lines."
       end
 
       normalized = lines.map do |line|
-        raise NotIssuedInvalid, "#{label} has an invalid ticket line." unless line.respond_to?(:key?)
+        raise PackageManager::Invalid, "#{label} has an invalid ticket line." unless line.respond_to?(:key?)
 
         allocation_id = Integer(param(line, :allocation_id).to_s, 10, exception: false)
         quantity = Integer(param(line, :quantity).to_s, 10, exception: false)
-        raise NotIssuedInvalid, "#{label} has an invalid hold." unless allocation_id&.positive?
+        raise PackageManager::Invalid, "#{label} has an invalid hold." unless allocation_id&.positive?
         unless quantity&.between?(1, MAX_TICKETS_PER_LINE)
-          raise NotIssuedInvalid, "Enter a whole number of tickets between 1 and #{MAX_TICKETS_PER_LINE}."
+          raise PackageManager::Invalid, "Enter a whole number of tickets between 1 and #{MAX_TICKETS_PER_LINE}."
         end
 
         [allocation_id, quantity]
       end
 
       if normalized.map(&:first).uniq.size != normalized.size
-        raise NotIssuedInvalid, "#{label} lists the same hold more than once."
+        raise PackageManager::Invalid, "#{label} lists the same hold more than once."
       end
 
       normalized.sort
@@ -504,12 +589,12 @@ module Sponsors
 
     def text(raw, key, limit, label, required:)
       value = param(raw, key)
-      raise NotIssuedInvalid, "#{label} has an invalid #{key}." unless value.nil? || value.is_a?(String)
+      raise PackageManager::Invalid, "#{label} has an invalid #{key}." unless value.nil? || value.is_a?(String)
 
       value = value.to_s.strip
-      raise NotIssuedInvalid, "#{label} needs a #{key}." if required && value.empty?
+      raise PackageManager::Invalid, "#{label} needs a #{key}." if required && value.empty?
       if value.length > limit || CONTROL_CHARACTERS.match?(value)
-        raise NotIssuedInvalid, "#{label} has an invalid #{key}."
+        raise PackageManager::Invalid, "#{label} has an invalid #{key}."
       end
 
       value.presence
