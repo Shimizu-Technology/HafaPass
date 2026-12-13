@@ -1530,5 +1530,85 @@
     "recipientEmailRequired": {
       "context": "Inline validation error shown when a recipient email is blank or whitespace-only before submitting a sponsor claim. {{n}} is the 1-based recipient ordinal."
     }
+  },
+  "sponsorReport": {
+    "title": {
+      "context": "Section heading for the organizer sponsor package reconciliation report."
+    },
+    "loadButton": {
+      "context": "Button to fetch and open the sponsor package reconciliation report on demand."
+    },
+    "refreshButton": {
+      "context": "Button to reload the sponsor package reconciliation report with current counts."
+    },
+    "loading": {
+      "context": "Status text shown while the sponsor reconciliation report is loading."
+    },
+    "loadError": {
+      "context": "Fallback error message when the sponsor reconciliation report request fails."
+    },
+    "retry": {
+      "context": "Button to retry loading the sponsor reconciliation report after an error."
+    },
+    "held": {
+      "context": "Counter label for the total tickets reserved in the sponsor hold."
+    },
+    "assigned": {
+      "context": "Counter label for tickets assigned to named guests on the sponsor hold."
+    },
+    "claimed": {
+      "context": "Counter label for tickets issued through committed public sponsor claims."
+    },
+    "grossIssued": {
+      "context": "Counter label for total tickets issued including same-slot comp replacements."
+    },
+    "corrections": {
+      "context": "Counter label for same-slot sponsor comp corrections performed."
+    },
+    "returned": {
+      "context": "Counter label for cancelled tickets returned to the hold excluding same-slot corrections."
+    },
+    "netIssued": {
+      "context": "Counter label for active issued slots after subtracting returned cancellations."
+    },
+    "unclaimed": {
+      "context": "Counter label for remaining unreserved and unissued tickets in the sponsor hold."
+    },
+    "released": {
+      "context": "Counter label for unused tickets released back to general sale."
+    },
+    "faceValue": {
+      "context": "Label for the combined ticket face value of active issued sponsor tickets."
+    },
+    "faceValueNote": {
+      "context": "Explanatory note clarifying that face value is separate from $0 charges, payouts, and accounting."
+    },
+    "admissionsByNight": {
+      "context": "Subheading for the per-night admission reconciliation table across the package."
+    },
+    "night": {
+      "context": "Column header for the event night name in the admissions table."
+    },
+    "scannable": {
+      "context": "Column header for the count of active scannable tickets for that night."
+    },
+    "checkedIn": {
+      "context": "Column header for the count of tickets admitted at the door for that night."
+    },
+    "noShow": {
+      "context": "Column header for the count of scannable tickets not admitted for that night."
+    },
+    "recipients": {
+      "context": "Subheading for the permission-gated list of active ticket recipients on a stock line."
+    },
+    "namedComp": {
+      "context": "Source badge indicating a ticket was issued directly as an organizer named comp."
+    },
+    "claim": {
+      "context": "Source badge indicating a ticket was issued via a public sponsor claim link."
+    },
+    "sponsorSummary": {
+      "context": "Button in the sponsor directory to load aggregated reconciliation totals across a sponsor's packages."
+    }
   }
 }

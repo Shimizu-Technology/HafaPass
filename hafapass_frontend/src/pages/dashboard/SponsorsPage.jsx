@@ -456,24 +456,35 @@ function formatCents(cents) {
   return `$${(cents / 100).toFixed(2)}`
 }
 
-function ReconciliationReport({ packageId }) {
+function ReconciliationReport({ packageId, beginRequest }) {
   const { t } = useTranslation()
   const [report, setReport] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const requestId = useRef(0)
+  const activeController = useRef(null)
 
   const loadReport = useCallback(() => {
+    const request = beginRequest()
+    if (!request) return
+    activeController.current?.abort()
+    activeController.current = request.controller
     const id = ++requestId.current
     setLoading(true)
     setError('')
-    apiClient.get(`${PACKAGES}/${packageId}/report`)
-      .then(response => { if (requestId.current === id) setReport(response.data) })
-      .catch(err => { if (requestId.current === id) setError(err.response?.data?.error || t('sponsorReport.loadError')) })
-      .finally(() => { if (requestId.current === id) setLoading(false) })
-  }, [packageId, t])
+    apiClient.get(`${PACKAGES}/${packageId}/report`, request.config)
+      .then(response => { if (request.current() && requestId.current === id) setReport(response.data) })
+      .catch(err => { if (request.current() && requestId.current === id) setError(err.response?.data?.error || t('sponsorReport.loadError')) })
+      .finally(() => {
+        if (request.current() && requestId.current === id) setLoading(false)
+        request.release()
+      })
+  }, [beginRequest, packageId, t])
 
-  useEffect(() => () => { requestId.current++ }, [packageId])
+  useEffect(() => () => {
+    requestId.current++
+    activeController.current?.abort()
+  }, [packageId])
 
   if (!report && !loading && !error) {
     return <section className="card p-4 sm:p-5">
@@ -567,24 +578,35 @@ function ReconciliationReport({ packageId }) {
   </section>
 }
 
-function SponsorReportSummary({ sponsorId }) {
+function SponsorReportSummary({ sponsorId, beginRequest }) {
   const { t } = useTranslation()
   const [report, setReport] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const requestId = useRef(0)
+  const activeController = useRef(null)
 
   const load = useCallback(() => {
+    const request = beginRequest()
+    if (!request) return
+    activeController.current?.abort()
+    activeController.current = request.controller
     const id = ++requestId.current
     setLoading(true)
     setError('')
-    apiClient.get(`${SPONSORS}/${sponsorId}/report`)
-      .then(response => { if (requestId.current === id) setReport(response.data) })
-      .catch(err => { if (requestId.current === id) setError(err.response?.data?.error || t('sponsorReport.loadError')) })
-      .finally(() => { if (requestId.current === id) setLoading(false) })
-  }, [sponsorId, t])
+    apiClient.get(`${SPONSORS}/${sponsorId}/report`, request.config)
+      .then(response => { if (request.current() && requestId.current === id) setReport(response.data) })
+      .catch(err => { if (request.current() && requestId.current === id) setError(err.response?.data?.error || t('sponsorReport.loadError')) })
+      .finally(() => {
+        if (request.current() && requestId.current === id) setLoading(false)
+        request.release()
+      })
+  }, [beginRequest, sponsorId, t])
 
-  useEffect(() => () => { requestId.current++ }, [sponsorId])
+  useEffect(() => () => {
+    requestId.current++
+    activeController.current?.abort()
+  }, [sponsorId])
 
   if (!report && !loading && !error) {
     return <button className="btn-secondary text-xs" type="button" onClick={load}>{t('sponsorReport.sponsorSummary')}</button>
@@ -598,7 +620,7 @@ function SponsorReportSummary({ sponsorId }) {
   </span>
 }
 
-function PackageDetails({ item, dashboard, busy, mutate, unresolvedComps, onUnresolvedComps }) {
+function PackageDetails({ item, dashboard, busy, mutate, beginRequest, unresolvedComps, onUnresolvedComps }) {
   const path = `${PACKAGES}/${item.id}`
   const sponsor = dashboard.sponsors.find(sponsor => sponsor.id === item.sponsor_id)
   const scope = (item.event_id ? dashboard.events : dashboard.series)
@@ -678,7 +700,7 @@ function PackageDetails({ item, dashboard, busy, mutate, unresolvedComps, onUnre
         </li>)}
       </ul>
     </section>}
-    <ReconciliationReport key={item.id} packageId={item.id} />
+    <ReconciliationReport key={item.id} packageId={item.id} beginRequest={beginRequest} />
     {item.lines.map(line => <StockLine key={line.id} line={line} packageData={item} busy={busy} mutate={mutate}
       unresolvedComps={unresolvedComps} onUnresolvedComps={onUnresolvedComps} />)}
   </div>
@@ -797,7 +819,7 @@ function SponsorsSession({ identity }) {
           {dashboard.sponsors.map(sponsor => <li key={sponsor.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
             <span className="min-w-0 break-words">{sponsor.name}</span>
             <span className="flex flex-wrap items-center gap-2">
-              <SponsorReportSummary key={sponsor.id} sponsorId={sponsor.id} />
+              <SponsorReportSummary key={sponsor.id} sponsorId={sponsor.id} beginRequest={beginRequest} />
               {linkingEnabled && <button className="btn-secondary" type="button" disabled={busy}
                 onClick={() => setEditor({ type: 'sponsor', sponsor })}>Edit sponsor</button>}
             </span>
@@ -818,7 +840,7 @@ function SponsorsSession({ identity }) {
       )}
       {packageId && !current && !error && <p role="status">Loading package…</p>}
       {current && <PackageDetails key={current.id} item={current} dashboard={dashboard} busy={busy} mutate={mutate}
-        unresolvedComps={unresolvedComps} onUnresolvedComps={rememberUnresolvedComps} />}
+        beginRequest={beginRequest} unresolvedComps={unresolvedComps} onUnresolvedComps={rememberUnresolvedComps} />}
     </div>}
   </WorkspacePage>
 }

@@ -197,6 +197,132 @@ RSpec.describe "Organizer sponsor package report", type: :request do
       expect(line["net_issued"]).to eq(1)
     end
 
+    it "ignores rejected tombstone and processing SponsorClaim rows" do
+      package = package_for(event: event)
+      hold = hold_for(type, quantity: 10)
+      link_and_open!(package, hold)
+      allow(Sponsors::ClaimService).to receive(:policy_enabled?).and_return(true)
+
+      claim_link = Sponsors::ClaimLinkManager.create!(package.reload, actor: user)
+      # Rejected tombstone created by lookup recovery or post-rollback fencing (0 orders)
+      SponsorClaim.create!(
+        sponsor_package: package, sponsor_claim_link: claim_link,
+        claim_key_digest: SecureRandom.hex(32), request_digest: SecureRandom.hex(32),
+        status: :rejected, recipient_count: 0
+      )
+      # Processing claim (in-flight or stale lease)
+      processing_claim = SponsorClaim.create!(
+        sponsor_package: package, sponsor_claim_link: claim_link,
+        claim_key_digest: SecureRandom.hex(32), request_digest: SecureRandom.hex(32),
+        status: :processing, recipient_count: 0
+      )
+      # Even if an uncommitted/orphaned order were attached to a non-completed claim, ignore it
+      processing_order = Order.create!(
+        event: event, buyer_name: "In Flight", buyer_email: "inflight@example.test",
+        status: :pending, source: "sponsor_claim",
+        sponsor_claim: processing_claim, sponsor_claim_recipient_ordinal: 1
+      )
+      Ticket.create!(order: processing_order, event: event, ticket_type: type, inventory_allocation: hold, status: :issued, face_value_cents: 5000)
+
+      get report_url(package), headers: owner_headers
+      expect(response).to have_http_status(:ok)
+      line = response.parsed_body["lines"].first
+      expect(line["claimed"]).to eq(0)
+      expect(line["gross_issued"]).to eq(0)
+      expect(line["net_issued"]).to eq(0)
+      expect(line["unclaimed"]).to eq(10)
+      expect(line["face_value_cents"]).to eq(0)
+      expect(line["recipients"]).to eq([])
+      expect(line["nights"]).to eq([])
+    end
+
+    it "reconciles a corrected multi-night family pass with an archived included night and cancelled numbered slot" do
+      night_a = create(:event, :published, organizer_profile: profile, max_capacity: 10, title: "Archived Night",
+        starts_at: 2.days.ago, ends_at: 2.days.ago + 3.hours)
+      night_b = create(:event, :published, organizer_profile: profile, max_capacity: 10, title: "Upcoming Night",
+        starts_at: 2.days.from_now, ends_at: 2.days.from_now + 3.hours)
+      pass_type = create(:ticket_type, :free, event: event, quantity_available: 10, is_pass: true, admissions_per_night: 2)
+      pass_type.ticket_type_included_events.create!(included_event: night_a, position: 0)
+      pass_type.ticket_type_included_events.create!(included_event: night_b, position: 1)
+
+      package = package_for(event: event)
+      hold = hold_for(pass_type, quantity: 2)
+      link_and_open!(package, hold)
+
+      issued = issue_comp(package, hold, name: "Original Family")
+      root = issued.orders.first.tickets.where(parent_ticket_id: nil).sole
+      root.update_column(:face_value_cents, 12_000)
+      root.child_tickets.find_by!(event_id: night_a.id, pass_admission_number: 1)
+        .update!(status: :cancelled, cancelled_at: 1.hour.ago, cancellation_reason: "guest_cancelled")
+
+      EventLifecycle.call(event: night_a, action: :complete, actor: user)
+      Settlements::Finalizer.call(event: night_a.reload, actor: user)
+      EventLifecycle.call(event: night_a.reload, action: :archive, actor: user)
+
+      post "/api/v1/organizer/sponsor_packages/#{package.id}/comps/#{root.id}/correct",
+        headers: owner_headers.merge("Idempotency-Key" => "archived-family-report-correct"),
+        params: { name: "Replacement Family", email: "repfam@example.test" }, as: :json
+      expect(response).to have_http_status(:created)
+
+      get report_url(package), headers: owner_headers
+      expect(response).to have_http_status(:ok)
+      line = response.parsed_body["lines"].first
+
+      expect(line["gross_issued"]).to eq(2)
+      expect(line["corrections"]).to eq(1)
+      expect(line["returned"]).to eq(0)
+      expect(line["net_issued"]).to eq(1)
+      expect(line["recipients"].map { |r| r["name"] }).to eq(["Replacement Family"])
+
+      night_a_data = line["nights"].find { |n| n["event_id"] == night_a.id }
+      night_b_data = line["nights"].find { |n| n["event_id"] == night_b.id }
+      expect(night_a_data["scannable_count"]).to eq(1)
+      expect(night_b_data["scannable_count"]).to eq(2)
+    end
+
+    it "never counts a pass parent as scannable when all included nights are cancelled" do
+      night1 = create(:event, :published, organizer_profile: profile, max_capacity: 100, title: "Cancelled Night")
+      pass_type = create(:ticket_type, :free, event: event, quantity_available: 100, is_pass: true)
+      pass_type.ticket_type_included_events.create!(included_event: night1, position: 0)
+
+      package = package_for(event: event)
+      hold = hold_for(pass_type, quantity: 2)
+      link_and_open!(package, hold)
+
+      issued = issue_comp(package, hold, name: "All Cancelled Pass")
+      parent = issued.orders.first.tickets.where(parent_ticket_id: nil).sole
+      parent.child_tickets.update_all(status: :cancelled, cancelled_at: Time.current, cancellation_reason: "event_cancelled")
+
+      get report_url(package), headers: owner_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["lines"].first["nights"]).to eq([])
+    end
+
+    it "counts a subsequent real cancellation of a corrected replacement as returned without counting the corrected slot" do
+      package = package_for(event: event)
+      hold = hold_for(type, quantity: 2)
+      link_and_open!(package, hold)
+
+      issued = issue_comp(package, hold, name: "Original Guest")
+      original_ticket = issued.orders.first.tickets.where(parent_ticket_id: nil).sole
+
+      post "/api/v1/organizer/sponsor_packages/#{package.id}/comps/#{original_ticket.id}/correct",
+        headers: owner_headers.merge("Idempotency-Key" => "correct-then-return"),
+        params: { name: "Replacement Guest", email: "rep@example.test" }, as: :json
+      expect(response).to have_http_status(:created)
+
+      replacement_ticket = SponsorCompCorrection.find_by!(old_ticket_id: original_ticket.id).replacement_ticket
+      replacement_ticket.update!(status: :cancelled, cancelled_at: Time.current, cancellation_reason: "buyer_cancelled")
+
+      get report_url(package), headers: owner_headers
+      line = response.parsed_body["lines"].first
+      expect(line["gross_issued"]).to eq(2)
+      expect(line["corrections"]).to eq(1)
+      expect(line["returned"]).to eq(1)
+      expect(line["net_issued"]).to eq(0)
+      expect(line["recipients"]).to eq([])
+    end
+
     it "counts pass parents once for stock and children per night for admissions" do
       night1 = create(:event, :published, organizer_profile: profile, max_capacity: 100, title: "Night 1")
       night2 = create(:event, :published, organizer_profile: profile, max_capacity: 100, title: "Night 2")
