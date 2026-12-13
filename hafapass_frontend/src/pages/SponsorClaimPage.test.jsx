@@ -2139,4 +2139,86 @@ describe('SponsorClaimPage', () => {
       getItemSpy.mockRestore()
     }
   })
+
+  it('keeps form locked and preserves both markers when same-link reload finds corrupt package JSON despite not_issued lookup', async () => {
+    const { createHash } = await import('node:crypto')
+    const token = 'reload-corrupt-pkg-token'
+    window.location.hash = `#token=${token}`
+    const tokenStorageKey = `sponsor_claim_pending_${createHash('sha256').update(`sponsor-claim-pending:${token}`).digest('hex')}`
+    const pkgStorageKey = `sponsor_claim_pkg_${createHash('sha256').update(`pkg:${lookupResponse.package.id}`).digest('hex')}`
+    const originalTokenEntry = JSON.stringify({ pending: true, key: 'claim-reload-corrupt-1' })
+    const corruptPkgEntry = '{corrupt-pkg-on-reload'
+    window.sessionStorage.setItem(tokenStorageKey, originalTokenEntry)
+    window.sessionStorage.setItem(pkgStorageKey, corruptPkgEntry)
+
+    apiClient.post.mockResolvedValueOnce({
+      data: {
+        ...lookupResponse,
+        pending_attempt: { status: 'not_issued' },
+      },
+    })
+
+    mount()
+
+    await waitFor(() => {
+      expect(screen.getByText(/cannot verify the status of a previous claim attempt/i)).toBeTruthy()
+    })
+    expect(screen.queryByRole('button', { name: 'Check previous claim status' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry refresh' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Claim Tickets' })).toBeNull()
+    expect(window.sessionStorage.getItem(tokenStorageKey)).toBe(originalTokenEntry)
+    expect(window.sessionStorage.getItem(pkgStorageKey)).toBe(corruptPkgEntry)
+  })
+
+  it('keeps form locked and preserves both markers when package marker corrupts while mounted status check is in flight', async () => {
+    const { createHash } = await import('node:crypto')
+    const token = 'inflight-status-corrupt-pkg'
+    window.location.hash = `#token=${token}`
+    const tokenStorageKey = `sponsor_claim_pending_${createHash('sha256').update(`sponsor-claim-pending:${token}`).digest('hex')}`
+    const pkgStorageKey = `sponsor_claim_pkg_${createHash('sha256').update(`pkg:${lookupResponse.package.id}`).digest('hex')}`
+
+    let resolveStatusCheck
+    const statusPromise = new Promise(resolve => {
+      resolveStatusCheck = resolve
+    })
+
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce(new Error('Network Error'))
+      .mockReturnValueOnce(statusPromise)
+
+    mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Check previous claim status' })).toBeTruthy())
+    const originalTokenEntry = window.sessionStorage.getItem(tokenStorageKey)
+    expect(originalTokenEntry).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: 'Check previous claim status' }))
+
+    // Corrupt package marker while the status lookup is in flight
+    window.sessionStorage.setItem(pkgStorageKey, '{corrupt-inflight')
+    resolveStatusCheck({
+      data: {
+        ...lookupResponse,
+        pending_attempt: { status: 'not_issued' },
+      },
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText(/cannot verify the status of a previous claim attempt/i)).toBeTruthy()
+    })
+    expect(screen.queryByRole('button', { name: 'Check previous claim status' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry refresh' })).toBeNull()
+    expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Claim Tickets' }).disabled).toBe(true)
+    expect(window.sessionStorage.getItem(tokenStorageKey)).toBe(originalTokenEntry)
+    expect(window.sessionStorage.getItem(pkgStorageKey)).toBe('{corrupt-inflight')
+  })
 })

@@ -528,6 +528,52 @@ function SponsorClaimSession({ token }) {
       }
 
       if (effectivePendingKey) {
+        const postTokenMarker = activeStorageKey
+          ? readPendingMarker(activeStorageKey)
+          : { status: 'ok', marker: null }
+        if (postTokenMarker.status === 'corrupt') {
+          markerCorruptRef.current = true
+          setMarkerCorrupt(true)
+          setRefreshFailed(false)
+          setError(t(
+            'sponsorClaim.corruptMarker',
+            'We cannot verify the status of a previous claim attempt in this tab. Please contact the organizer to confirm whether tickets were already issued before trying again.'
+          ))
+          return false
+        }
+        if (postTokenMarker.status === 'unreadable') {
+          setStorageBlocked(true)
+          setError(t(
+            'sponsorClaim.storageRequired',
+            'Browser session storage is required to safely claim tickets without duplicate issuance. Enable session storage or allow site storage and try again.'
+          ))
+          return false
+        }
+
+        const postPkgMarker = pkgStorageKey
+          ? readPendingMarker(pkgStorageKey)
+          : { status: 'ok', marker: null }
+        if (postPkgMarker.status === 'corrupt') {
+          markerCorruptRef.current = true
+          setMarkerCorrupt(true)
+          setRefreshFailed(false)
+          setError(t(
+            'sponsorClaim.corruptMarker',
+            'We cannot verify the status of a previous claim attempt in this tab. Please contact the organizer to confirm whether tickets were already issued before trying again.'
+          ))
+          return false
+        }
+        if (postPkgMarker.status === 'unreadable') {
+          setStorageBlocked(true)
+          setError(t(
+            'sponsorClaim.storageRequired',
+            'Browser session storage is required to safely claim tickets without duplicate issuance. Enable session storage or allow site storage and try again.'
+          ))
+          return false
+        }
+
+        setStorageBlocked(false)
+
         const pendingStatus = effectiveData.pending_attempt?.status
         if (pendingStatus === 'completed' && Array.isArray(effectiveData.pending_attempt?.receipt)) {
           attemptEpochRef.current += 1
