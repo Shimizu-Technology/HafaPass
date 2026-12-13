@@ -678,6 +678,72 @@ RSpec.describe "Sponsor Claims API", type: :request do
         expect(Order.where(source: "sponsor_claim").count).to eq(1)
       end
     end
+
+    it "applies JSON object validation, zero-byte 400 rejection, and per-token throttling across all Rails JSON MIME aliases" do
+      hold, link = setup_package!
+      raw_token = link.raw_token
+
+      with_env(
+        "RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_IP_10M" => "100",
+        "RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_TOKEN_10M" => "1",
+        "RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_IP_10M" => "100",
+        "RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_TOKEN_10M" => "1"
+      ) do
+        # 1. Zero-byte JSON bodies return 400 Bad Request before controller / tombstone writes
+        post "/api/v1/sponsor_claims/lookup",
+          params: "",
+          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.60" }
+        expect(response).to have_http_status(:bad_request)
+        expect(SponsorClaim.count).to eq(0)
+
+        post "/api/v1/sponsor_claims",
+          params: "",
+          headers: { "CONTENT_TYPE" => "application/problem+json", "REMOTE_ADDR" => "198.51.100.61" }
+        expect(response).to have_http_status(:bad_request)
+        expect(SponsorClaim.count).to eq(0)
+
+        # 2. Non-object JSON under Rails JSON alias (application/problem+json) returns 400 before controller
+        post "/api/v1/sponsor_claims/lookup",
+          params: '["not-an-object"]',
+          headers: { "CONTENT_TYPE" => "application/problem+json", "REMOTE_ADDR" => "198.51.100.62" }
+        expect(response).to have_http_status(:bad_request)
+        expect(SponsorClaim.count).to eq(0)
+
+        # 3. Valid JSON under application/problem+json consumes the per-token lookup budget (no alias bypass)
+        post "/api/v1/sponsor_claims/lookup",
+          params: { token: raw_token, idempotency_key: "problem-json-1" }.to_json,
+          headers: { "CONTENT_TYPE" => "application/problem+json", "REMOTE_ADDR" => "198.51.100.63" }
+        expect(response).to have_http_status(:ok)
+        expect(SponsorClaim.count).to eq(1)
+
+        post "/api/v1/sponsor_claims/lookup",
+          params: { token: raw_token, idempotency_key: "problem-json-2" }.to_json,
+          headers: { "CONTENT_TYPE" => "application/problem+json", "REMOTE_ADDR" => "198.51.100.64" }
+        expect(response).to have_http_status(:too_many_requests)
+        expect(SponsorClaim.count).to eq(1)
+
+        # 4. Valid JSON submit under application/problem+json also consumes the per-token submit budget
+        post "/api/v1/sponsor_claims",
+          params: {
+            token: raw_token,
+            idempotency_key: "problem-submit-1",
+            recipients: [{ name: "Ana", email: "ana@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+          }.to_json,
+          headers: { "CONTENT_TYPE" => "application/problem+json", "REMOTE_ADDR" => "198.51.100.65" }
+        expect(response).to have_http_status(:created)
+        expect(Order.where(source: "sponsor_claim").count).to eq(1)
+
+        post "/api/v1/sponsor_claims",
+          params: {
+            token: raw_token,
+            idempotency_key: "problem-submit-2",
+            recipients: [{ name: "Ben", email: "ben@test.com", lines: [{ allocation_id: hold.id, quantity: 1 }] }]
+          }.to_json,
+          headers: { "CONTENT_TYPE" => "application/problem+json", "REMOTE_ADDR" => "198.51.100.66" }
+        expect(response).to have_http_status(:too_many_requests)
+        expect(Order.where(source: "sponsor_claim").count).to eq(1)
+      end
+    end
   end
 
   describe "organizer attendee detail authorization for sponsor-claim orders" do

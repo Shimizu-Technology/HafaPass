@@ -17,7 +17,7 @@ class SponsorClaimBodyLimit
 
   LOOKUP_PATH_PATTERN = %r{\A/+api/+v1/+sponsor_claims/+lookup(?:\.[^/]+)?/*\z}
   SUBMIT_PATH_PATTERN = %r{\A/+api/+v1/+sponsor_claims(?:\.[^/]+)?/*\z}
-  JSON_MEDIA_TYPES = %w[application/json text/x-json application/jsonrequest].freeze
+  JSON_MEDIA_TYPES = %w[application/json text/x-json application/jsonrequest application/problem+json].freeze
   BODY_TOKEN_ENV_KEY = "hafapass.sponsor_claim_body_token"
 
   def self.lookup_match?(request_or_env)
@@ -41,7 +41,15 @@ class SponsorClaimBodyLimit
   end
 
   def self.json_media_type?(media_type)
-    JSON_MEDIA_TYPES.include?(media_type.to_s.downcase)
+    normalized = media_type.to_s.downcase
+    return false if normalized.empty?
+
+    if defined?(Mime::LOOKUP)
+      mime = Mime::LOOKUP[normalized]
+      return true if mime&.symbol == :json
+    end
+
+    JSON_MEDIA_TYPES.include?(normalized)
   end
 
   def self.content_length_too_large?(env, max_bytes:)
@@ -88,7 +96,7 @@ class SponsorClaimBodyLimit
     else
       ""
     end
-  rescue JSON::ParserError, IOError, EOFError, ActionController::BadRequest,
+  rescue JSON::ParserError, IOError, EOFError, RangeError, ActionController::BadRequest,
          Rack::QueryParser::ParserError, Rack::QueryParser::ParameterTypeError,
          Rack::QueryParser::InvalidParameterError, Rack::Multipart::Error
     ""
@@ -156,7 +164,7 @@ class SponsorClaimBodyLimit
 
   def parse_and_extract_token(req, chunk)
     if self.class.json_media_type?(req.media_type)
-      return "" if chunk.empty?
+      return nil if chunk.strip.empty?
 
       parsed = JSON.parse(chunk)
       return nil unless parsed.is_a?(Hash)
@@ -172,7 +180,7 @@ class SponsorClaimBodyLimit
     else
       ""
     end
-  rescue JSON::ParserError, IOError, EOFError, Rack::QueryParser::ParserError,
+  rescue JSON::ParserError, IOError, EOFError, RangeError, Rack::QueryParser::ParserError,
          Rack::QueryParser::ParameterTypeError, Rack::QueryParser::InvalidParameterError,
          Rack::Multipart::Error
     nil
