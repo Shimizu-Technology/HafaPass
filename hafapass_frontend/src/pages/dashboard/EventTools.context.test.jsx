@@ -549,17 +549,31 @@ it('adds one-click starter templates, scoping alumni door verification to the ch
     { template: 'alumni_door_verification', ticket_type_id: 18 }, expect.anything()))
   await screen.findByText(/Alumni Door Verification template confirmed \(added 1 question\)\. Hold & Verify is now on for "Free Alumni"\./)
 
-  // Already-verify ticket type with all prompts skipped: reports no changes needed.
+  // Already-verify ticket type with all prompts skipped and attendee_info_mode unchanged: reports no changes needed.
   apiClient.post.mockResolvedValueOnce({
     data: {
       registration_questions: [],
       updated_questions: [],
       skipped_prompts: ['Graduation Year'],
-      ticket_type: { id: 18, attendee_info_mode: 'name_only', door_check_mode: 'verify', door_alert_label: 'FREE ALUMNI — CHECK ID', door_check_mode_changed: false },
+      ticket_type: { id: 18, attendee_info_mode: 'name_only', attendee_info_mode_changed: false, door_check_mode: 'verify', door_alert_label: 'FREE ALUMNI — CHECK ID', door_check_mode_changed: false },
     },
   })
   await user.click(screen.getByRole('button', { name: 'Add Alumni Door Verification template' }))
   await screen.findByText(/No changes needed for "Free Alumni": the template question was already set up and Hold & Verify was already on\./)
+
+  // Already-verify ticket type with existing Graduation Year question where attendee_info_mode upgraded from none -> name_only:
+  // must report attendee name collection enabled, NEVER "No changes needed".
+  apiClient.post.mockResolvedValueOnce({
+    data: {
+      registration_questions: [],
+      updated_questions: [],
+      skipped_prompts: ['Graduation Year'],
+      ticket_type: { id: 18, attendee_info_mode: 'name_only', attendee_info_mode_changed: true, door_check_mode: 'verify', door_alert_label: 'FREE ALUMNI — CHECK ID', door_check_mode_changed: false },
+    },
+  })
+  await user.click(screen.getByRole('button', { name: 'Add Alumni Door Verification template' }))
+  const attendeeInfoNotice = await screen.findByText(/Attendee name collection is now on for "Free Alumni" \(Hold & Verify was already on; existing template question kept\)\./)
+  expect(attendeeInfoNotice).not.toHaveTextContent(/No changes needed/)
 
   // Missing or non-verify ticket_type fallback: never claims Hold & Verify is on.
   apiClient.post.mockResolvedValueOnce({

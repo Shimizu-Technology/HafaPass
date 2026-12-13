@@ -240,6 +240,23 @@ const SYNC_REJECTION_MESSAGES = {
   scan_time_invalid: 'Device clock out of sync',
 }
 
+function trustedLocalPriorScanAt(state) {
+  if (!state) return null
+  if (['conflict', 'rejected'].includes(state.status) || state.reason_code === 'already_admitted') {
+    return state.prior_time_authoritative === true ? (state.last_entry_at || state.occurred_at || null) : null
+  }
+  return state.last_entry_at || state.occurred_at || null
+}
+
+function authoritativePriorScanAt(state, ticket) {
+  const manifestTime = ticket?.checked_in_at || ticket?.last_entry_at || null
+  const localTime = trustedLocalPriorScanAt(state)
+  if (['conflict', 'rejected'].includes(state?.status) || state?.reason_code === 'already_admitted') {
+    return manifestTime || localTime || null
+  }
+  return localTime || manifestTime || null
+}
+
 function admissionAcknowledgement(current, receipt, timezone = DEFAULT_EVENT_TIME_ZONE) {
   const result = receipt.result || receipt.status
   const { buyer_name: _cachedBuyer, ...priorTicket } = current.ticket || {}
@@ -1605,7 +1622,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
 
     if (reEntryMode === 'off' && ['pending', 'accepted', 'conflict', 'pending_reverse'].includes(localState?.status)) {
       showResult({ type: 'warning', message: 'Already scanned on this device', detail: 'This ticket is already admitted or waiting to sync.', ticket,
-        priorScanAt: localState.last_entry_at || localState.occurred_at || ticket.checked_in_at || ticket.last_entry_at || null,
+        priorScanAt: authoritativePriorScanAt(localState, ticket),
         ...(localState.status === 'pending' ? { actionUuid: localState.action_uuid, actionKind: 'admit', deviceId: device.id } : {}),
         latency: performance.now() - startedAt })
       return
@@ -1686,7 +1703,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
           transferred: 'Transferred ticket', payment_blocked: 'Payment blocked', refund_pending: 'Refund pending — do not admit' }
         const rejectedTicket = preview.ticket || ticket
         const priorScanAt = reason === 'already_admitted'
-          ? (preview.details?.prior_entry_at || preview.checked_in_at || rejectedTicket?.checked_in_at || rejectedTicket?.last_entry_at || localState?.last_entry_at || localState?.occurred_at || null)
+          ? (preview.details?.prior_entry_at || preview.checked_in_at || authoritativePriorScanAt(localState, rejectedTicket))
           : null
         showResult({ type: reason === 'already_admitted' ? 'warning' : 'error', message: labels[reason] || 'Invalid ticket',
           detail: 'Ask a door manager to check the ticket before admitting.', ticket: rejectedTicket, priorScanAt, latency: performance.now() - startedAt })
@@ -1715,7 +1732,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         if (ticket.state !== 'valid') {
           const labels = { admitted: 'Already admitted', cancelled: 'Cancelled ticket', transferred: 'Transferred ticket', payment_blocked: 'Payment blocked', refund_pending: 'Refund pending — do not admit' }
           const priorScanAt = ticket.state === 'admitted'
-            ? (localState?.last_entry_at || localState?.occurred_at || ticket.checked_in_at || ticket.last_entry_at || null)
+            ? authoritativePriorScanAt(localState, ticket)
             : null
           showResult({ type: ticket.state === 'admitted' ? 'warning' : 'error', message: labels[ticket.state] || 'Ticket is not valid',
             detail: 'Sync the latest ticket list or ask a door manager for help.', ticket, priorScanAt, latency: performance.now() - startedAt })
@@ -1861,7 +1878,7 @@ export default function ScannerPage({ offlineOnly = false, offlineEventId = null
         message: 'Already scanned on this device',
         detail: 'This ticket is already admitted or waiting to sync.',
         ticket,
-        priorScanAt: existingState?.last_entry_at || existingState?.occurred_at || ticket.checked_in_at || ticket.last_entry_at || null,
+        priorScanAt: authoritativePriorScanAt(existingState, ticket),
       })
       return
     }

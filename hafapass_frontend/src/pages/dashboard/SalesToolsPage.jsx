@@ -370,8 +370,25 @@ function SalesToolsSession({ eventId, identity }) {
         const verifyOn = ticketType?.door_check_mode === 'verify'
         const modeChanged = ticketType?.door_check_mode_changed === true
         const modeAlreadyOn = verifyOn && ticketType?.door_check_mode_changed === false
-        if (createdCount === 0 && updatedCount === 0 && skippedCount > 0 && modeAlreadyOn) {
+        const attendeeInfoModeChanged = ticketType?.attendee_info_mode_changed === true
+          || (ticketType?.attendee_info_mode_changed == null
+            && selectedTicketType?.attendee_info_mode === 'none'
+            && Boolean(ticketType?.attendee_info_mode)
+            && ticketType.attendee_info_mode !== 'none')
+        if (createdCount === 0 && updatedCount === 0 && skippedCount > 0 && modeAlreadyOn && !attendeeInfoModeChanged) {
           return `No changes needed for ${ticketName}: ${skippedCount === 1 ? 'the template question was already set up' : `all ${skippedCount} template questions were already set up`} and Hold & Verify was already on. Refreshing saved data.`
+        }
+        if (createdCount === 0 && updatedCount === 0 && !modeChanged && attendeeInfoModeChanged) {
+          const verifyPart = modeAlreadyOn
+            ? 'Hold & Verify was already on'
+            : verifyOn
+              ? 'Hold & Verify is on'
+              : null
+          const keptQuestions = skippedCount > 0
+            ? (skippedCount === 1 ? 'existing template question kept' : `all ${skippedCount} existing template questions kept`)
+            : null
+          const extras = [verifyPart, keptQuestions].filter(Boolean).join('; ')
+          return `Attendee name collection is now on for ${ticketName}${extras ? ` (${extras})` : ''}. Refreshing saved data.`
         }
         const questionSummary = questionParts.length ? ` (${questionParts.join(', ')})` : ''
         if (verifyOn) {

@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto'
+import { openDB } from 'idb'
 import { act, render as testingRender, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -556,6 +557,68 @@ describe('door scan feedback', () => {
     await enterCode(user, 'alumni-qr')
     await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
     expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+  })
+
+  it('prefers verified signed-manifest time over a legacy pre-upgrade already_admitted conflict in IndexedDB', async () => {
+    const admittedTicket = {
+      ...(await alumniTicket('instant')),
+      state: 'admitted',
+      checked_in_at: '2026-12-14T08:15:00.000000Z',
+      last_entry_at: '2026-12-14T08:15:00.000000Z',
+    }
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, [admittedTicket, ...await refusedTickets()], { schema_version: 2 }))
+    // Seed a legacy pre-upgrade already_admitted conflict directly (no prior_time_authoritative flag)
+    // to verify read precedence even before a fresh manifest download repairs IndexedDB.
+    const db = await openDB('hafapass-admissions')
+    await db.put('scan_states', {
+      event_id: eventId,
+      ticket_id: admittedTicket.ticket_id,
+      status: 'conflict',
+      reason_code: 'already_admitted',
+      action_uuid: 'legacy-pre-upgrade-conflict',
+      occurred_at: '2026-12-14T08:45:00.000Z',
+      last_entry_at: '2026-12-14T08:45:00.000Z',
+    })
+    db.close()
+
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    await enterCode(userEvent.setup(), 'alumni-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).toHaveTextContent('Prior scan · 6:15 PM')
+    expect(within(overlay()).getByTestId('scan-result-overlay-prior-time')).not.toHaveTextContent('6:45 PM')
+  })
+
+  it('suppresses an untrusted legacy pre-upgrade already_admitted conflict time when the signed manifest has no check-in time', async () => {
+    const admittedTicket = {
+      ...(await alumniTicket('instant')),
+      state: 'admitted',
+    }
+    await saveDevice(eventId, device)
+    await saveVerifiedManifest(await signedManifest(eventId, [admittedTicket, ...await refusedTickets()], { schema_version: 2 }))
+    const db = await openDB('hafapass-admissions')
+    await db.put('scan_states', {
+      event_id: eventId,
+      ticket_id: admittedTicket.ticket_id,
+      status: 'conflict',
+      reason_code: 'already_admitted',
+      action_uuid: 'legacy-pre-upgrade-no-manifest-time',
+      occurred_at: '2026-12-14T08:45:00.000Z',
+      last_entry_at: '2026-12-14T08:45:00.000Z',
+    })
+    db.close()
+
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    await enterCode(userEvent.setup(), 'alumni-qr')
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+    expect(within(overlay()).queryByTestId('scan-result-overlay-prior-time')).not.toBeInTheDocument()
+    expect(overlay()).not.toHaveTextContent('6:45 PM')
   })
 
   it('maps terminal sync rejection reason codes to human-readable messages and deduplicates repeated directives in the overlay', async () => {

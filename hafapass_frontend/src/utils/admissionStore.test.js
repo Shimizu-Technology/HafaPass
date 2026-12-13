@@ -1035,6 +1035,7 @@ describe('admissionStore', () => {
     const withAuthoritative = await localScanState(eventId, 31)
     expect(withAuthoritative.last_entry_at).toBe('2026-12-14T08:15:00.000000Z')
     expect(withAuthoritative.occurred_at).toBe('2026-12-14T08:15:00.000000Z')
+    expect(withAuthoritative.prior_time_authoritative).toBe(true)
 
     const losingSecond = await queueAdmission({
       eventId, deviceId: device.id, manifestVersion: 1,
@@ -1053,6 +1054,170 @@ describe('admissionStore', () => {
     const withoutAuthoritative = await localScanState(eventId, 32)
     expect(withoutAuthoritative.last_entry_at).toBeNull()
     expect(withoutAuthoritative.occurred_at).toBeNull()
+    expect(withoutAuthoritative.prior_time_authoritative).toBe(false)
+  })
+
+  it('repairs legacy unmarked already_admitted conflicts when saving a verified manifest', async () => {
+    const eventId = 91016
+    const device = { id: 53, identifier: 'upgrade-manifest-device', effective: true, authorization_expires_at: new Date(Date.now() + 60_000).toISOString() }
+    await clearEventAdmissionData(eventId)
+    await saveDevice(eventId, device)
+
+    const db = await openDB('hafapass-admissions')
+    await db.put('scan_states', {
+      event_id: eventId, ticket_id: 41, status: 'conflict', reason_code: 'already_admitted',
+      action_uuid: 'legacy-conflict-with-manifest-time',
+      occurred_at: '2026-12-14T08:45:00.000Z', last_entry_at: '2026-12-14T08:45:00.000Z',
+    })
+    await db.put('scan_states', {
+      event_id: eventId, ticket_id: 42, status: 'conflict', reason_code: 'already_admitted',
+      action_uuid: 'legacy-conflict-without-manifest-time',
+      occurred_at: '2026-12-14T08:45:00.000Z', last_entry_at: '2026-12-14T08:45:00.000Z',
+    })
+    db.close()
+
+    await saveVerifiedManifest(await signedManifest(eventId, [
+      {
+        ticket_id: 41, state: 'admitted', attendee_name: 'Maria Cruz', ticket_type: 'Alumni',
+        checked_in_at: '2026-12-14T08:15:00.000000Z', last_entry_at: '2026-12-14T08:15:00.000000Z',
+        credential_hash: 'a'.repeat(64),
+      },
+      {
+        ticket_id: 42, state: 'admitted', attendee_name: 'Jose Cruz', ticket_type: 'Alumni',
+        credential_hash: 'b'.repeat(64),
+      },
+    ], { version: 2, schema_version: 2 }))
+
+    expect(await localScanState(eventId, 41)).toMatchObject({
+      status: 'conflict',
+      reason_code: 'already_admitted',
+      last_entry_at: '2026-12-14T08:15:00.000000Z',
+      occurred_at: '2026-12-14T08:15:00.000000Z',
+      prior_time_authoritative: true,
+    })
+    expect(await localScanState(eventId, 42)).toMatchObject({
+      status: 'conflict',
+      reason_code: 'already_admitted',
+      last_entry_at: null,
+      occurred_at: null,
+      prior_time_authoritative: false,
+    })
+  })
+
+  it('reconciles losing offline cooldown_active conflict to winning entry time and gate while preserving winner_by_occurred_at', async () => {
+    const eventId = 91017
+    const device = { id: 54, name: 'Gate 2', identifier: 'cooldown-conflict-device', effective: true, authorization_expires_at: new Date(Date.now() + 60_000).toISOString() }
+    const eventMeta = { timezone: 'Pacific/Guam', re_entry_mode: 'cooldown', re_entry_cooldown_minutes: 15 }
+    await clearEventAdmissionData(eventId)
+    await saveDevice(eventId, device)
+
+    // Losing offline scan at 6:20 PM ChST (08:20Z) after Gate 1 won at 6:15 PM ChST (08:15Z).
+    const losingTicket = { ticket_id: 61, state: 'valid', attendee_name: 'Maria Cruz', ticket_type: 'General' }
+    const losingAction = await queueAdmission({
+      eventId, deviceId: device.id, manifestVersion: 1, ticket: losingTicket,
+      credentialHash: 'c'.repeat(64), source: 'offline', reEntryMode: 'cooldown', eventMeta,
+      scannedAt: Date.parse('2026-12-14T08:20:00.000Z'),
+    })
+    expect(await localScanState(eventId, 61)).toMatchObject({
+      last_entry_at: '2026-12-14T08:20:00.000Z',
+      last_entry_gate: 'Gate 2',
+    })
+
+    await applySyncResults(eventId, { ...device, last_sequence: losingAction.sequence }, [{
+      action_uuid: losingAction.action_uuid,
+      ticket_id: 61,
+      kind: 'admit',
+      source: 'offline',
+      result: 'conflict',
+      reason_code: 'cooldown_active',
+      occurred_at: '2026-12-14T08:20:00.000Z',
+      details: {
+        prior_entry_at: '2026-12-14T08:15:00.000000Z',
+        prior_gate_name: 'Gate 1',
+        cooldown_minutes: 15,
+        elapsed_minutes: 5,
+        remaining_minutes: 10,
+        retry_after_at: '2026-12-14T08:30:00.000000Z',
+        offline_conflict: true,
+      },
+    }])
+
+    const losingState = await localScanState(eventId, 61)
+    expect(losingState).toMatchObject({
+      status: 'conflict',
+      reason_code: 'cooldown_active',
+      last_entry_at: '2026-12-14T08:15:00.000000Z',
+      occurred_at: '2026-12-14T08:15:00.000000Z',
+      last_entry_gate: 'Gate 1',
+      prior_time_authoritative: true,
+    })
+    // Still blocked at 6:25 PM (08:25Z) using Gate 1's winning entry at 6:15 PM.
+    expect(evaluateLocalReEntry({
+      manifestTicket: losingTicket, localState: losingState, eventMeta, nowMs: Date.parse('2026-12-14T08:25:00.000Z'),
+    })).toMatchObject({
+      allowed: false,
+      reasonCode: 'cooldown_active',
+      details: {
+        prior_entry_at: '2026-12-14T08:15:00.000000Z',
+        prior_gate_name: 'Gate 1',
+        remaining_minutes: 5,
+      },
+    })
+    // Allowed at 6:31 PM (08:31Z): cooldown was NOT extended to 6:35 PM by the losing 6:20 PM scan.
+    expect(evaluateLocalReEntry({
+      manifestTicket: losingTicket, localState: losingState, eventMeta, nowMs: Date.parse('2026-12-14T08:31:00.000Z'),
+    })).toMatchObject({ allowed: true, isReEntry: true, reEntryNumber: 1 })
+
+    // Winner-by-occurred-at: this phone (Gate 2) scanned earlier at 6:15 PM, Gate 1 synced 6:20 PM first.
+    const winningTicket = { ticket_id: 62, state: 'valid', attendee_name: 'Jose Cruz', ticket_type: 'General' }
+    const winningAction = await queueAdmission({
+      eventId, deviceId: device.id, manifestVersion: 1, ticket: winningTicket,
+      credentialHash: 'd'.repeat(64), source: 'offline', reEntryMode: 'cooldown', eventMeta,
+      scannedAt: Date.parse('2026-12-14T08:15:00.000Z'),
+    })
+    await applySyncResults(eventId, { ...device, last_sequence: winningAction.sequence }, [{
+      action_uuid: winningAction.action_uuid,
+      ticket_id: 62,
+      kind: 'admit',
+      source: 'offline',
+      result: 'conflict',
+      reason_code: 'cooldown_active',
+      occurred_at: '2026-12-14T08:15:00.000Z',
+      details: {
+        prior_entry_at: '2026-12-14T08:20:00.000000Z',
+        prior_gate_name: 'Gate 1',
+        cooldown_minutes: 15,
+        elapsed_minutes: 0,
+        remaining_minutes: 20,
+        retry_after_at: '2026-12-14T08:35:00.000000Z',
+        offline_conflict: true,
+        winner_by_occurred_at: true,
+      },
+    }])
+
+    const winningState = await localScanState(eventId, 62)
+    expect(winningState).toMatchObject({
+      status: 'conflict',
+      reason_code: 'cooldown_active',
+      last_entry_at: '2026-12-14T08:15:00.000Z',
+      occurred_at: '2026-12-14T08:15:00.000Z',
+      last_entry_gate: 'Gate 2',
+      prior_time_authoritative: true,
+    })
+    expect(evaluateLocalReEntry({
+      manifestTicket: winningTicket, localState: winningState, eventMeta, nowMs: Date.parse('2026-12-14T08:25:00.000Z'),
+    })).toMatchObject({
+      allowed: false,
+      reasonCode: 'cooldown_active',
+      details: {
+        prior_entry_at: '2026-12-14T08:15:00.000Z',
+        prior_gate_name: 'Gate 2',
+        remaining_minutes: 5,
+      },
+    })
+    expect(evaluateLocalReEntry({
+      manifestTicket: winningTicket, localState: winningState, eventMeta, nowMs: Date.parse('2026-12-14T08:31:00.000Z'),
+    })).toMatchObject({ allowed: true, isReEntry: true, reEntryNumber: 1 })
   })
 
   it('captures owned organization and legacy grants only, retaining per-grant snapshot fences and journals', async () => {

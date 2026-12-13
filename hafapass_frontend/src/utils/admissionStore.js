@@ -335,8 +335,27 @@ export async function saveVerifiedManifest(envelope, { isCurrent = () => true } 
               await transaction.objectStore('scan_states').put({ event_id: key[0], ticket_id: key[1],
                 last_id_denial: state.last_id_denial, pending_id_denial: state.pending_id_denial })
             } else await transaction.objectStore('scan_states').delete(key)
-          } else if (ticket?.reversed_admission_action_uuids?.includes(state.id_check_coverage?.action_uuid)) {
-            await transaction.objectStore('scan_states').put({ ...state, id_check_coverage: null })
+          } else {
+            let nextState = state
+            if (ticket?.reversed_admission_action_uuids?.includes(nextState.id_check_coverage?.action_uuid)) {
+              nextState = { ...nextState, id_check_coverage: null }
+            }
+            const legacyAlreadyAdmitted = ['conflict', 'rejected'].includes(nextState.status)
+              && nextState.reason_code === 'already_admitted'
+              && nextState.prior_time_authoritative !== true
+              && !unsettledTickets.has(Number(state.ticket_id))
+            if (legacyAlreadyAdmitted) {
+              const verifiedPriorAt = ticket?.checked_in_at || ticket?.last_entry_at || null
+              nextState = {
+                ...nextState,
+                last_entry_at: verifiedPriorAt,
+                occurred_at: verifiedPriorAt,
+                prior_time_authoritative: Boolean(verifiedPriorAt),
+              }
+            }
+            if (nextState !== state) {
+              await transaction.objectStore('scan_states').put(nextState)
+            }
           }
         }
       }
@@ -592,6 +611,9 @@ export async function queueAdmission({
     event_id: Number(eventId),
     ticket_id: Number(ticket.ticket_id),
     status: 'pending',
+    reason_code: null,
+    details: null,
+    prior_time_authoritative: true,
     ...(source === 'offline' && action.id_check_outcome === 'ok' ? {
       id_check_coverage: { ...action.id_check, outcome: 'ok', action_uuid: action.action_uuid },
     } : {}),
@@ -871,7 +893,11 @@ export async function applySyncResults(eventId, device, results, owner = current
         reason_code: result.reason_code,
         action_uuid: result.action_uuid,
         occurred_at: alreadyAdmitted ? authoritativePriorAt : result.occurred_at,
-        ...(alreadyAdmitted ? { last_entry_at: authoritativePriorAt, details: result.details } : {}),
+        ...(alreadyAdmitted ? {
+          last_entry_at: authoritativePriorAt,
+          prior_time_authoritative: Boolean(authoritativePriorAt),
+          details: result.details,
+        } : {}),
       })
     } else if (result.kind === 'exit') {
       await transaction.objectStore('scan_states').put({
@@ -891,7 +917,12 @@ export async function applySyncResults(eventId, device, results, owner = current
       })
     } else {
       const alreadyAdmittedConflict = result.result !== 'accepted' && result.reason_code === 'already_admitted'
+      const reEntryConflict = result.result !== 'accepted'
+        && ['cooldown_active', 'already_inside'].includes(result.reason_code)
+      const losingReEntryConflict = reEntryConflict && result.details?.winner_by_occurred_at !== true
+      const winningReEntryConflict = reEntryConflict && result.details?.winner_by_occurred_at === true
       const authoritativePriorAt = result.details?.prior_entry_at || result.checked_in_at || null
+      const authoritativePriorGate = result.details?.prior_gate_name ?? result.details?.prior_entry_gate ?? null
       await transaction.objectStore('scan_states').put({
         ...state,
         event_id: key[0],
@@ -899,15 +930,35 @@ export async function applySyncResults(eventId, device, results, owner = current
         status: result.result,
         reason_code: result.reason_code,
         action_uuid: result.action_uuid,
-        occurred_at: alreadyAdmittedConflict ? authoritativePriorAt : (result.occurred_at || state?.occurred_at),
+        occurred_at: (alreadyAdmittedConflict || losingReEntryConflict)
+          ? authoritativePriorAt
+          : (result.occurred_at || state?.occurred_at),
         details: result.details,
         id_check_coverage: result.id_check_coverage ? { ...result.id_check_coverage, action_uuid: result.action_uuid }
           : state?.id_check_coverage?.action_uuid === result.action_uuid ? null : state?.id_check_coverage,
         ...(result.result === 'accepted'
-          ? { occupancy_state: 'inside', last_entry_at: result.occurred_at || state?.last_entry_at || state?.occurred_at }
+          ? {
+              occupancy_state: 'inside',
+              last_entry_at: result.occurred_at || state?.last_entry_at || state?.occurred_at,
+              prior_time_authoritative: true,
+            }
           : alreadyAdmittedConflict
-            ? { last_entry_at: authoritativePriorAt }
-            : {}),
+            ? {
+                last_entry_at: authoritativePriorAt,
+                prior_time_authoritative: Boolean(authoritativePriorAt),
+              }
+            : losingReEntryConflict
+              ? {
+                  last_entry_at: authoritativePriorAt,
+                  last_entry_gate: authoritativePriorGate,
+                  prior_time_authoritative: Boolean(authoritativePriorAt),
+                }
+              : winningReEntryConflict
+                ? {
+                    last_entry_at: result.occurred_at || state?.last_entry_at || state?.occurred_at,
+                    prior_time_authoritative: true,
+                  }
+                : {}),
         ...(result.ticket?.occupancy_state ? { occupancy_state: result.ticket.occupancy_state } : {}),
         ...(result.ticket?.occupancy_day ? { occupancy_day: result.ticket.occupancy_day } : {}),
         ...(result.ticket?.re_entry_count != null ? { re_entry_count: result.ticket.re_entry_count } : {}),

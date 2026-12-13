@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import apiClient from '../../api/client'
-import { clearAllAdmissionData, clearEventAdmissionData, saveDevice, saveVerifiedManifest, sha256Hex } from '../../utils/admissionStore'
+import { applySyncResults, clearAllAdmissionData, clearEventAdmissionData, queueAdmission, saveDevice, saveVerifiedManifest, sha256Hex } from '../../utils/admissionStore'
 import { cutoffTimestampMs, evaluateLocalReEntry, formatReEntryFeedback, isCutoffPassed, serviceDayString } from '../../utils/reEntryRules'
 import { signedManifest } from '../../test/manifestFixture'
 import ScannerPage from './ScannerPage'
@@ -460,6 +460,68 @@ describe('ScannerPage re-entry UX', () => {
     expect(await screen.findByText('Lead override: admitted')).toBeInTheDocument()
     expect(overrideAttempts[1]).toMatchObject({ id_check_capable: true, id_check_outcome: 'ok', id_check: refreshed })
     expect(overrideAttempts[1].action_uuid).not.toEqual(overrideAttempts[0].action_uuid)
+  })
+
+  it('allows offline re-entry after the winning cooldown expires instead of extending cooldown from a losing offline scan', async () => {
+    const realNow = Date.now.bind(Date)
+    const baseReal = realNow()
+    const scanAt631 = Date.parse('2026-12-14T08:31:00.000Z')
+    vi.spyOn(Date, 'now').mockImplementation(() => scanAt631 + (realNow() - baseReal))
+
+    const losingDevice = {
+      id: 56, name: 'Gate 2', identifier: 'cooldown-losing-dev', effective: true,
+      authorization_expires_at: '2026-12-15T08:31:00.000Z',
+    }
+    const eventMeta = {
+      id: eventId, title: 'Copa Cooldown', timezone: 'Pacific/Guam',
+      re_entry_mode: 'cooldown', re_entry_cooldown_minutes: 15, re_entry_max_count: 3,
+    }
+    const ticket = {
+      ticket_id: 309, state: 'valid', occupancy_state: 'outside', occupancy_day: null, re_entry_count: 0,
+      attendee_name: 'Maria Cruz', ticket_type: 'Spectator', credential_hash: await sha256Hex('qr-309'),
+    }
+
+    await saveDevice(eventId, losingDevice)
+    await saveVerifiedManifest(await signedManifest(eventId, [ticket], {
+      schema_version: 2,
+      expires_at: '2026-12-15T08:31:00.000Z',
+      event: eventMeta,
+    }))
+
+    // Losing offline scan on Gate 2 at 6:20 PM ChST (08:20Z); Gate 1 won at 6:15 PM ChST (08:15Z) with retry_after_at 6:30 PM (08:30Z).
+    const losingAction = await queueAdmission({
+      eventId, deviceId: losingDevice.id, manifestVersion: 1, ticket,
+      credentialHash: ticket.credential_hash, source: 'offline', reEntryMode: 'cooldown', eventMeta,
+      scannedAt: Date.parse('2026-12-14T08:20:00.000Z'),
+    })
+    await applySyncResults(eventId, { ...losingDevice, last_sequence: losingAction.sequence }, [{
+      action_uuid: losingAction.action_uuid,
+      ticket_id: ticket.ticket_id,
+      kind: 'admit',
+      source: 'offline',
+      result: 'conflict',
+      reason_code: 'cooldown_active',
+      occurred_at: '2026-12-14T08:20:00.000Z',
+      details: {
+        prior_entry_at: '2026-12-14T08:15:00.000000Z',
+        prior_gate_name: 'Gate 1',
+        cooldown_minutes: 15,
+        elapsed_minutes: 5,
+        remaining_minutes: 10,
+        retry_after_at: '2026-12-14T08:30:00.000000Z',
+        offline_conflict: true,
+      },
+    }])
+
+    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+    render(<ScannerPage offlineOnly />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+
+    const user = userEvent.setup()
+    await enterCode(user, 'qr-309', 'Check in ticket')
+    const successOverlay = await screen.findByTestId('scan-result-overlay')
+    expect(successOverlay).toHaveAttribute('data-result', 'success')
+    expect(screen.getByText('Re-entered offline')).toBeInTheDocument()
   })
 })
 
