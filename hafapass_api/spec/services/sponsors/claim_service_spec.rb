@@ -334,8 +334,8 @@ RSpec.describe Sponsors::ClaimService do
       link_and_open!(hold)
       link = create_claim_link!
 
-      # Pass precheck, then toggle policy off before locked credential check inside issuance
-      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(true, false)
+      # Pass precheck and attempt creation, then toggle policy off before locked credential check inside issuance
+      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(true, true, false)
       expect {
         claim(link.raw_token, recipients: [recipient("Ana", "ana@test.com", [hold, 1])])
       }.to raise_error(Sponsors::PackageManager::Invalid, /not available/)
@@ -496,10 +496,10 @@ RSpec.describe Sponsors::ClaimService do
       link_and_open!(hold)
       link_a = create_claim_link!
 
-      # Trigger a concurrent transient non-fenced failure (policy switched off after precheck)
+      # Trigger a concurrent transient non-fenced failure (policy switched off after attempt creation)
       # that leaves a processing claim on link A
       recipients = [recipient("Ana", "ana@test.com", [hold, 2])]
-      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(true, false)
+      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(true, true, false)
       expect {
         claim(link_a.raw_token, key: "retry-rotate-1", recipients: recipients)
       }.to raise_error(Sponsors::PackageManager::Invalid, /not available/)
@@ -1075,8 +1075,8 @@ RSpec.describe Sponsors::ClaimService do
       link_a = create_claim_link!
       recipients = [recipient("Ana", "ana@test.com", [hold, 2])]
 
-      # First attempt fails transiently after precheck (policy off under lock) leaving a processing row bound to link_a
-      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(true, false)
+      # First attempt fails transiently after attempt creation (policy off under lock) leaving a processing row bound to link_a
+      allow(LaunchCapabilities).to receive(:enabled?).with(:sponsor_public_claims, anything).and_return(true, true, false)
       expect {
         claim(link_a.raw_token, key: "rebind-refusal-key", recipients: recipients)
       }.to raise_error(Sponsors::PackageManager::Invalid, /not available/)
@@ -1169,15 +1169,15 @@ RSpec.describe Sponsors::ClaimService do
         )
       ).to be_nil
 
-      # Concurrent revocation after precheck and before locked issuance check also fails
+      # Concurrent revocation after attempt creation and before locked issuance check also fails
       # credential check before classifying the missing hold as NotIssuedInvalid
       active_link = SponsorPackage.find(package.id).sponsor_claim_links.active.sole
+      recheck_calls = 0
       allow(described_class).to receive(:recheck_credential!).and_wrap_original do |orig, l, pkg|
-        if @prechecked_once
+        recheck_calls += 1
+        if recheck_calls >= 3
           SponsorClaimLink.where(id: l.id).update_all(revoked_at: Time.current)
           l.reload
-        else
-          @prechecked_once = true
         end
         orig.call(l, pkg)
       end

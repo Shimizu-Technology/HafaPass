@@ -362,7 +362,7 @@
     "quantityLabel": "{{ticketType}} quantity for {{recipient}}",
     "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}",
     "storageRequired": "重複発行を防いで安全にチケットを申請するため、ブラウザのセッションストレージが必要です。セッションストレージを有効にするか、このサイトのストレージ利用を許可してからもう一度お試しください。",
-    "recipientNameRequired": "Recipient {{n}} needs a name.",
-    "recipientEmailRequired": "Recipient {{n}} needs a valid email address."
+    "recipientNameRequired": "受取人 {{n}} の氏名を入力してください。",
+    "recipientEmailRequired": "受取人 {{n}} の有効なメールアドレスを入力してください。"
   }
 }

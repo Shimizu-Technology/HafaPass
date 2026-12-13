@@ -1,7 +1,8 @@
+import { useLayoutEffect } from 'react'
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, useNavigate } from 'react-router-dom'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import SponsorClaimPage from './SponsorClaimPage'
 
 vi.mock('../api/client', () => ({
@@ -1263,5 +1264,205 @@ describe('SponsorClaimPage', () => {
     expect(secondPayload.idempotency_key).not.toBe(firstKey)
     expect(secondPayload.recipients[0].email).toBe('ana@test.com')
     expect(secondPayload.recipients[0].lines).toEqual([{ allocation_id: 10, quantity: 3 }])
+  })
+
+  it('keeps the durable reload marker on 409 claim_conflict during an unresolved retry and recovers original key on reload', async () => {
+    const rawToken = 'unresolved-conflict-reload-token'
+    window.location.hash = `#token=${rawToken}`
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce(new Error('Network Timeout'))
+      .mockRejectedValueOnce({
+        response: { status: 409, data: { error: 'This claim key was used with different details.', code: 'claim_conflict' } },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          ...lookupResponse,
+          pending_attempt: { status: 'completed', receipt: receiptResponse.receipt },
+        },
+      })
+
+    const firstMount = mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+
+    // Lost response -> form locked with durable marker in sessionStorage
+    await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
+    const originalKey = apiClient.post.mock.calls[1][1].idempotency_key
+    expect(window.sessionStorage.length).toBe(1)
+    const storageKey = window.sessionStorage.key(0)
+    expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: originalKey })
+
+    // Same-key retry gets 409 claim_conflict -> marker MUST remain in sessionStorage and form stays locked
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByText('This claim key was used with different details.')).toBeTruthy())
+    expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Check previous claim status' })).toBeTruthy()
+    expect(window.sessionStorage.length).toBe(1)
+    expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: originalKey })
+
+    // Simulate reload (unmount & remount) -> MUST send originalKey to /sponsor_claims/lookup instead of opening an ordinary form
+    firstMount.unmount()
+    mount()
+
+    await waitFor(() => expect(screen.getByText('Tickets already claimed')).toBeTruthy())
+    expect(apiClient.post.mock.calls[3][0]).toBe('/sponsor_claims/lookup')
+    expect(apiClient.post.mock.calls[3][1]).toEqual({ token: rawToken, idempotency_key: originalKey })
+    expect(window.sessionStorage.length).toBe(0)
+  })
+
+  it('serializes status lookup and submit while ignoring late transient retry responses after terminal not_issued recovery', async () => {
+    const rawToken = 'serialize-status-and-retry-token'
+    window.location.hash = `#token=${rawToken}`
+
+    let resolveStatusLookup
+    apiClient.post
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce(new Error('Network Timeout'))
+      .mockReturnValueOnce(new Promise(resolve => { resolveStatusLookup = resolve }))
+
+    const firstMount = mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+
+    await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
+    const submitButton = screen.getByRole('button', { name: 'Claim Tickets' })
+    const statusButton = screen.getByRole('button', { name: 'Check previous claim status' })
+
+    // Part 1: While status check is in flight, submit button is disabled and programmatic form submit cannot fire
+    await user.click(statusButton)
+    await waitFor(() => expect(submitButton.disabled).toBe(true))
+    expect(statusButton.disabled).toBe(true)
+    expect(apiClient.post).toHaveBeenCalledTimes(3)
+
+    fireEvent.submit(submitButton.closest('form'))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(apiClient.post).toHaveBeenCalledTimes(3)
+
+    // Terminal not_issued recovery unlocks the form cleanly
+    resolveStatusLookup({
+      data: {
+        ...lookupResponse,
+        pending_attempt: { status: 'not_issued' },
+      },
+    })
+    await waitFor(() => expect(screen.queryByRole('note')).toBeNull())
+    expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(false)
+    expect(screen.getByRole('button', { name: 'Claim Tickets' }).disabled).toBe(false)
+    expect(window.sessionStorage.length).toBe(0)
+
+    // Part 2: An in-flight retry settling transiently AFTER terminal not_issued recovery must be ignored
+    let rejectLateRetry
+    apiClient.post
+      .mockRejectedValueOnce(new Error('Network Timeout'))
+      .mockReturnValueOnce(new Promise((_, reject) => { rejectLateRetry = reject }))
+      .mockResolvedValueOnce({
+        data: {
+          ...lookupResponse,
+          pending_attempt: { status: 'not_issued' },
+        },
+      })
+
+    await user.click(screen.getByRole('button', { name: 'Claim Tickets' }))
+    await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
+    const retryKey = apiClient.post.mock.calls[3][1].idempotency_key
+
+    // Start same-key retry (stays in flight) -> status check button must be disabled
+    await user.click(screen.getByRole('button', { name: 'Claim Tickets' }))
+    await waitFor(() => expect(screen.getByText('Claiming...')).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Check previous claim status' }).disabled).toBe(true)
+
+    // Terminal not_issued recovery occurs on remount and unlocks the form
+    firstMount.unmount()
+    mount()
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    expect(apiClient.post.mock.calls[5][0]).toBe('/sponsor_claims/lookup')
+    expect(apiClient.post.mock.calls[5][1]).toEqual({ token: rawToken, idempotency_key: retryKey })
+    expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(false)
+    expect(screen.queryByRole('note')).toBeNull()
+    expect(window.sessionStorage.length).toBe(0)
+
+    // Late transient failure from the previous in-flight retry arrives -> MUST be ignored
+    rejectLateRetry(new Error('Late Transient Timeout'))
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(false)
+    expect(screen.queryByRole('note')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByText('Late Transient Timeout')).toBeNull()
+    expect(window.sessionStorage.length).toBe(0)
+  })
+
+  it('never commits the previous token recipient form to the DOM on the very first commit after fragment change', async () => {
+    const pkgALookup = {
+      ...lookupResponse,
+      package: { id: 1, name: 'Package A', sponsor_name: 'Sponsor A' },
+    }
+    const pkgBLookup = {
+      ...lookupResponse,
+      package: { id: 2, name: 'Package B', sponsor_name: 'Sponsor B' },
+    }
+
+    let resolveTokenBLookup
+    apiClient.post
+      .mockResolvedValueOnce({ data: pkgALookup })
+      .mockReturnValueOnce(new Promise(resolve => { resolveTokenBLookup = resolve }))
+
+    let nav
+    const observedCommits = []
+    function NavHelper() {
+      nav = useNavigate()
+      return null
+    }
+    function CommitObserver() {
+      const location = useLocation()
+      useLayoutEffect(() => {
+        const nameInput = document.querySelector('input[placeholder="Full name"]')
+        observedCommits.push({
+          hash: location.hash,
+          inputValue: nameInput ? nameInput.value : null,
+          bodyText: document.body.textContent,
+        })
+      })
+      return null
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/claim#token=token-a']}>
+        <NavHelper />
+        <SponsorClaimPage />
+        <CommitObserver />
+      </MemoryRouter>
+    )
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByText(/Sponsor A .* Package A/)).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Alice Secret')
+    expect(screen.getByPlaceholderText('Full name').value).toBe('Alice Secret')
+
+    // Switch fragment from #token=token-a to #token=token-b while token-b lookup is still pending
+    nav('/claim#token=token-b')
+    await waitFor(() => expect(screen.getByText('Loading claim details...')).toBeTruthy())
+
+    const tokenBCommits = observedCommits.filter(c => c.hash === '#token=token-b')
+    expect(tokenBCommits.length).toBeGreaterThan(0)
+    tokenBCommits.forEach((commit) => {
+      expect(commit.inputValue).not.toBe('Alice Secret')
+      expect(commit.bodyText).not.toContain('Alice Secret')
+      expect(commit.bodyText).not.toContain('Sponsor A')
+    })
+
+    // Resolve token-b lookup and confirm fresh empty form renders cleanly
+    resolveTokenBLookup({ data: pkgBLookup })
+    await waitFor(() => expect(screen.getByText(/Sponsor B .* Package B/)).toBeTruthy())
+    expect(screen.getByPlaceholderText('Full name').value).toBe('')
   })
 })

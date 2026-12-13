@@ -203,7 +203,7 @@
     "quantityLabel": "{{ticketType}} quantity for {{recipient}}",
     "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}",
     "storageRequired": "O armazenamento de sessão do navegador é necessário para resgatar ingressos com segurança sem emissão duplicada. Ative o armazenamento de sessão ou permita o armazenamento do site e tente novamente.",
-    "recipientNameRequired": "Recipient {{n}} needs a name.",
-    "recipientEmailRequired": "Recipient {{n}} needs a valid email address."
+    "recipientNameRequired": "O destinatário {{n}} precisa de um nome.",
+    "recipientEmailRequired": "O destinatário {{n}} precisa de um endereço de e-mail válido."
   }
 }

@@ -281,7 +281,7 @@
     "quantityLabel": "{{ticketType}} quantity for {{recipient}}",
     "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}",
     "storageRequired": "需要启用浏览器会话存储，才能安全领取门票并避免重复发放。请启用会话存储或允许站点存储后重试。",
-    "recipientNameRequired": "Recipient {{n}} needs a name.",
-    "recipientEmailRequired": "Recipient {{n}} needs a valid email address."
+    "recipientNameRequired": "请为第 {{n}} 位领取人填写姓名。",
+    "recipientEmailRequired": "请为第 {{n}} 位领取人填写有效的电子邮件地址。"
   }
 }

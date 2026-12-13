@@ -308,4 +308,231 @@ RSpec.describe "Sponsors::ClaimService concurrency", :non_transactional do
       end
     end
   end
+
+  describe "unseen-key recovery racing same-key submit (deadlock-free)" do
+    def wait_for_blocker!(observer, blocked_pid:, blocker_pid:, blocked_thread:)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + RACE_TIMEOUT
+      loop do
+        blocking_pids = observer.select_values(
+          "SELECT unnest(pg_blocking_pids(#{blocked_pid.to_i}))"
+        ).map(&:to_i)
+        return blocking_pids if blocking_pids.include?(blocker_pid)
+
+        raise "Blocked worker finished before waiting on unique index" unless blocked_thread.alive?
+        raise "Timed out waiting for pid #{blocked_pid} to block on #{blocker_pid}" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+        sleep 0.02
+      end
+    end
+
+    it "resolves cleanly without deadlock when submit wins the unique index while recovery holds the link lock" do
+      hold = hold_for(quantity: 5)
+      link_and_open!(hold)
+      link = create_claim_link!
+      token = link.raw_token
+      key = "race-unseen-submit-wins"
+
+      recovery_pid_q = Queue.new
+      submit_pid_q = Queue.new
+      recovery_locked = Queue.new
+      resume_recovery = Queue.new
+      submit_inserted = Queue.new
+      resume_submit = Queue.new
+      recovery_result = Queue.new
+      submit_result = Queue.new
+      recovery_thread = nil
+      submit_thread = nil
+
+      allow(Sponsors::ClaimService).to receive(:recheck_credential!).and_wrap_original do |orig, *args|
+        if Thread.current[:race_role] == :recovery && !Thread.current[:race_paused] &&
+            SponsorPackage.connection.open_transactions.positive?
+          Thread.current[:race_paused] = true
+          orig.call(*args)
+          recovery_locked << true
+          resume_recovery.pop(timeout: RACE_TIMEOUT) || raise("never resumed recovery")
+        else
+          orig.call(*args)
+        end
+      end
+
+      allow(SponsorClaim).to receive(:create!).and_wrap_original do |orig, *args|
+        if Thread.current[:race_role] == :submit && !Thread.current[:race_inserted]
+          Thread.current[:race_inserted] = true
+          record = orig.call(*args)
+          submit_inserted << true
+          resume_submit.pop(timeout: RACE_TIMEOUT) || raise("never resumed submit")
+          record
+        else
+          orig.call(*args)
+        end
+      end
+
+      recovery_thread = Thread.new do
+        Thread.current.report_on_exception = false
+        Thread.current[:race_role] = :recovery
+        ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |conn|
+          recovery_pid_q << conn.select_value("SELECT pg_backend_pid()").to_i
+          recovery_result << Sponsors::ClaimService.lookup(token, idempotency_key: key)
+        end
+      rescue StandardError => e
+        recovery_result << e
+      ensure
+        ActiveRecord::Base.connection_pool.release_connection
+      end
+
+      recovery_pid = recovery_pid_q.pop(timeout: RACE_TIMEOUT) || raise("recovery worker never started")
+      expect(recovery_locked.pop(timeout: RACE_TIMEOUT)).to be(true)
+
+      submit_thread = Thread.new do
+        Thread.current.report_on_exception = false
+        Thread.current[:race_role] = :submit
+        ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |conn|
+          submit_pid_q << conn.select_value("SELECT pg_backend_pid()").to_i
+          submit_result << claim(token, key: key, recipients: [recipient("Ana", "ana@test.com", hold, 1)])
+        end
+      rescue StandardError => e
+        submit_result << e
+      ensure
+        ActiveRecord::Base.connection_pool.release_connection
+      end
+
+      submit_pid = submit_pid_q.pop(timeout: RACE_TIMEOUT) || raise("submit worker never started")
+      expect(submit_pid).not_to eq(recovery_pid)
+      expect(submit_inserted.pop(timeout: RACE_TIMEOUT)).to be(true)
+
+      resume_recovery << :go
+      wait_for_blocker!(ApplicationRecord.connection, blocked_pid: recovery_pid, blocker_pid: submit_pid,
+        blocked_thread: recovery_thread)
+
+      resume_submit << :go
+
+      [submit_thread, recovery_thread].each do |t|
+        expect(t.join(RACE_TIMEOUT * 2)).to eq(t), "Timed out waiting for unseen-key race worker thread"
+      end
+
+      submit_outcome = submit_result.pop(timeout: 1)
+      recovery_outcome = recovery_result.pop(timeout: 1)
+
+      expect(submit_outcome).to be_a(Sponsors::ClaimService::ClaimResult)
+      expect(submit_outcome.replayed).to be(false)
+      expect(recovery_outcome).to be_a(Sponsors::ClaimService::LookupResult)
+      expect(%w[processing completed]).to include(recovery_outcome.pending_attempt["status"])
+      if recovery_outcome.pending_attempt["status"] == "completed"
+        expect(recovery_outcome.pending_attempt["receipt"]).to eq(submit_outcome.blind_receipt)
+      end
+      expect(SponsorClaim.count).to eq(1)
+      expect(SponsorClaim.first.status_completed?).to be(true)
+      expect(Order.where(source: "sponsor_claim").count).to eq(1)
+    ensure
+      resume_recovery << :go
+      resume_submit << :go
+      [recovery_thread, submit_thread].compact.each do |t|
+        t.kill if t.alive?
+        t.join(5)
+      end
+    end
+
+    it "resolves cleanly without deadlock when recovery tombstone wins the unique index while submit holds the link lock" do
+      hold = hold_for(quantity: 5)
+      link_and_open!(hold)
+      link = create_claim_link!
+      token = link.raw_token
+      key = "race-unseen-recovery-wins"
+
+      submit_pid_q = Queue.new
+      recovery_pid_q = Queue.new
+      submit_locked = Queue.new
+      resume_submit = Queue.new
+      recovery_inserted = Queue.new
+      resume_recovery = Queue.new
+      submit_result = Queue.new
+      recovery_result = Queue.new
+      submit_thread = nil
+      recovery_thread = nil
+
+      allow(Sponsors::ClaimService).to receive(:recheck_credential!).and_wrap_original do |orig, *args|
+        if Thread.current[:race_role] == :submit && !Thread.current[:race_paused] &&
+            SponsorPackage.connection.open_transactions.positive?
+          Thread.current[:race_paused] = true
+          orig.call(*args)
+          submit_locked << true
+          resume_submit.pop(timeout: RACE_TIMEOUT) || raise("never resumed submit")
+        else
+          orig.call(*args)
+        end
+      end
+
+      allow(SponsorClaim).to receive(:create!).and_wrap_original do |orig, *args|
+        if Thread.current[:race_role] == :recovery && !Thread.current[:race_inserted]
+          Thread.current[:race_inserted] = true
+          record = orig.call(*args)
+          recovery_inserted << true
+          resume_recovery.pop(timeout: RACE_TIMEOUT) || raise("never resumed recovery")
+          record
+        else
+          orig.call(*args)
+        end
+      end
+
+      submit_thread = Thread.new do
+        Thread.current.report_on_exception = false
+        Thread.current[:race_role] = :submit
+        ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |conn|
+          submit_pid_q << conn.select_value("SELECT pg_backend_pid()").to_i
+          submit_result << claim(token, key: key, recipients: [recipient("Ana", "ana@test.com", hold, 1)])
+        end
+      rescue StandardError => e
+        submit_result << e
+      ensure
+        ActiveRecord::Base.connection_pool.release_connection
+      end
+
+      submit_pid = submit_pid_q.pop(timeout: RACE_TIMEOUT) || raise("submit worker never started")
+      expect(submit_locked.pop(timeout: RACE_TIMEOUT)).to be(true)
+
+      recovery_thread = Thread.new do
+        Thread.current.report_on_exception = false
+        Thread.current[:race_role] = :recovery
+        ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |conn|
+          recovery_pid_q << conn.select_value("SELECT pg_backend_pid()").to_i
+          recovery_result << Sponsors::ClaimService.lookup(token, idempotency_key: key)
+        end
+      rescue StandardError => e
+        recovery_result << e
+      ensure
+        ActiveRecord::Base.connection_pool.release_connection
+      end
+
+      recovery_pid = recovery_pid_q.pop(timeout: RACE_TIMEOUT) || raise("recovery worker never started")
+      expect(recovery_pid).not_to eq(submit_pid)
+      expect(recovery_inserted.pop(timeout: RACE_TIMEOUT)).to be(true)
+
+      resume_submit << :go
+      wait_for_blocker!(ApplicationRecord.connection, blocked_pid: submit_pid, blocker_pid: recovery_pid,
+        blocked_thread: submit_thread)
+
+      resume_recovery << :go
+
+      [recovery_thread, submit_thread].each do |t|
+        expect(t.join(RACE_TIMEOUT * 2)).to eq(t), "Timed out waiting for unseen-key race worker thread"
+      end
+
+      recovery_outcome = recovery_result.pop(timeout: 1)
+      submit_outcome = submit_result.pop(timeout: 1)
+
+      expect(recovery_outcome).to be_a(Sponsors::ClaimService::LookupResult)
+      expect(recovery_outcome.pending_attempt).to eq("status" => "not_issued")
+      expect(submit_outcome).to be_a(Sponsors::ClaimService::ClaimConflict)
+      expect(SponsorClaim.count).to eq(1)
+      expect(SponsorClaim.first.status_rejected?).to be(true)
+      expect(Order.where(source: "sponsor_claim").count).to eq(0)
+    ensure
+      resume_submit << :go
+      resume_recovery << :go
+      [submit_thread, recovery_thread].compact.each do |t|
+        t.kill if t.alive?
+        t.join(5)
+      end
+    end
+  end
 end

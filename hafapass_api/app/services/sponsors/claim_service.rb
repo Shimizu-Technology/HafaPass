@@ -122,7 +122,7 @@ module Sponsors
           SponsorPackage.transaction do
             package.organization.lock!("FOR KEY SHARE")
             locked_package = SponsorPackage.lock("FOR KEY SHARE").find(package.id)
-            locked_link = SponsorClaimLink.lock.find(link.id)
+            locked_link = SponsorClaimLink.lock("FOR SHARE").find(link.id)
 
             recheck_credential!(locked_link, locked_package)
 
@@ -327,15 +327,13 @@ module Sponsors
     def find_or_create_claim!(package, link, key_digest, request_digest)
       owner_digest = Digest::SHA256.hexdigest(SecureRandom.hex(32))
 
-      claim = begin
-        SponsorClaim.find_or_create_by!(sponsor_package_id: package.id, claim_key_digest: key_digest) do |record|
-          record.assign_attributes(
-            sponsor_claim_link: link, request_digest: request_digest,
-            lease_owner_digest: owner_digest, lease_expires_at: SponsorClaim::LEASE_DURATION.from_now
-          )
+      claim = SponsorClaim.find_by(sponsor_package_id: package.id, claim_key_digest: key_digest)
+      if claim.nil?
+        claim = begin
+          create_claim_attempt!(package, link, key_digest, request_digest, owner_digest)
+        rescue ActiveRecord::RecordNotUnique
+          SponsorClaim.find_by!(sponsor_package_id: package.id, claim_key_digest: key_digest)
         end
-      rescue ActiveRecord::RecordNotUnique
-        SponsorClaim.find_by!(sponsor_package_id: package.id, claim_key_digest: key_digest)
       end
       @claim = claim
 
@@ -355,6 +353,27 @@ module Sponsors
 
       @lease_owner_digest = owner_digest
       claim
+    end
+
+    def create_claim_attempt!(package, link, key_digest, request_digest, owner_digest)
+      Passes::Locking.with_lock_retry do
+        SponsorPackage.transaction do
+          package.organization.lock!("FOR KEY SHARE")
+          locked_package = SponsorPackage.lock("FOR KEY SHARE").find(package.id)
+          locked_link = SponsorClaimLink.lock("FOR SHARE").find(link.id)
+
+          self.class.recheck_credential!(locked_link, locked_package)
+
+          SponsorClaim.create!(
+            sponsor_package: locked_package,
+            sponsor_claim_link: locked_link,
+            claim_key_digest: key_digest,
+            request_digest: request_digest,
+            lease_owner_digest: owner_digest,
+            lease_expires_at: SponsorClaim::LEASE_DURATION.from_now
+          )
+        end
+      end
     end
 
     def replay_under_lock!(claim, package, link)
