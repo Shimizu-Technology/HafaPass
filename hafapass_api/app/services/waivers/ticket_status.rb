@@ -156,9 +156,24 @@ module Waivers
     def target_admission_numbers
       return [@pass_admission_number.to_i] if @pass_admission_number.present?
       return [(ticket.pass_admission_number || 1).to_i] if ticket.pass_child?
-      return (1..ticket.ticket_type.admissions_for_pass).to_a if ticket.pass_parent?
+      return active_pass_admission_numbers if ticket.pass_parent?
 
       [1]
+    end
+
+    def active_pass_admission_numbers
+      children = if ticket.association(:child_tickets).loaded?
+        ticket.child_tickets.to_a
+      else
+        ticket.child_tickets.select(:id, :status, :pass_admission_number).to_a
+      end
+      return (1..ticket.ticket_type.admissions_for_pass).to_a if children.empty?
+
+      active_numbers = children.reject(&:cancelled?)
+        .map { |child| (child.pass_admission_number || 1).to_i }
+        .uniq
+        .sort
+      active_numbers.presence || (1..ticket.ticket_type.admissions_for_pass).to_a
     end
 
     def applicable_required_waivers

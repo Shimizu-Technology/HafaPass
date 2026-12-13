@@ -208,7 +208,71 @@ module Sponsors
       [@events, @types, holds.index_by(&:id)]
     end
 
+    # Same-slot correction (Sponsors::CorrectComp). Attempt first, then
+    # organization FOR NO KEY UPDATE → selling and pass events by ID →
+    # original order → root ticket + all children by ID → ticket type →
+    # allocation FOR NO KEY UPDATE → package FOR NO KEY UPDATE → tiers FOR SHARE.
+    def lock_correction!(ticket, attempt, lease_token)
+      Passes::Locking.with_lock_retry do
+        SponsorPackage.transaction do
+          attempt.lock!
+          attempt.verify_owner!(lease_token)
+          @package.organization.lock!("FOR NO KEY UPDATE")
+
+          order = ticket.order
+          allocation = ticket.inventory_allocation
+          raise Invalid, "Select an active sponsor comp ticket from this hold." unless allocation
+
+          pass_night_ids = Array(ticket.pass_night_event_ids)
+          child_night_ids = ticket.child_tickets.distinct.pluck(:event_id)
+          type_night_ids = TicketTypeIncludedEvent.where(ticket_type_id: allocation.ticket_type_id).pluck(:included_event_id)
+          all_event_ids = ([order.event_id] + pass_night_ids + child_night_ids + type_night_ids).uniq.sort
+          events = Event.where(id: all_event_ids).order(:id).lock("FOR NO KEY UPDATE").to_a
+          locked_event_ids = events.map(&:id)
+          current_pass_night_ids = Array(Ticket.where(id: ticket.id).pick(:pass_night_event_ids))
+          current_child_night_ids = ticket.child_tickets.distinct.pluck(:event_id)
+          current_type_night_ids = TicketTypeIncludedEvent.where(ticket_type_id: allocation.ticket_type_id).pluck(:included_event_id)
+          if ((current_pass_night_ids + current_child_night_ids + current_type_night_ids) - locked_event_ids).any?
+            raise Passes::Locking::LockSetChanged, "Pass night set changed while acquiring event locks"
+          end
+
+          order.lock!
+
+          root = ticket.lock!
+          children = root.child_tickets.order(:id).lock.to_a
+
+          type = TicketType.lock.find(allocation.ticket_type_id)
+          hold = InventoryAllocation.lock("FOR NO KEY UPDATE").find(allocation.id)
+          raise Invalid, "This hold is not linked to the package." unless hold.sponsor_package_id == @package.id
+
+          @package.lock!("FOR NO KEY UPDATE")
+
+          tiers = lock_active_tiers!([type])
+
+          @events = events.index_by(&:id)
+          @types = { type.id => type }
+          @allocations = { hold.id => hold }
+          @lines = @package.lines.index_by(&:inventory_allocation_id)
+
+          authorize_inventory!
+          authorize!(:manage_attendees, event: @events.fetch(type.event_id))
+
+          yield @events, @types, hold, tiers, root, children
+        end
+      end
+    end
+
     private
+
+    def lock_active_tiers!(ticket_types)
+      locked = PricingTier.where(ticket_type_id: ticket_types.map(&:id)).order(:id).lock("FOR SHARE").to_a
+      by_type = locked.group_by(&:ticket_type_id)
+      at = Time.current
+      ticket_types.to_h do |type|
+        tiers = by_type.fetch(type.id, []).sort_by { |tier| [tier.position, tier.id] }
+        [type.id, tiers.find { |tier| tier.active?(at: at) }]
+      end
+    end
 
     def mutate(candidate: nil, entry: nil)
       with_context(candidate: candidate, entry: entry) do

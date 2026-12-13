@@ -171,6 +171,24 @@ draw and outbox from that attempt. The claim lease expires and allows retry by
 another worker after `LEASE_DURATION` (2 minutes). Claims are not exempt from
 age acknowledgement when enforcement is active.
 
+Same-slot comp correction (`Sponsors::CorrectComp`, `POST /organizer/sponsor_packages/:id/comps/:ticket_id/correct`)
+claims its `CheckoutAttempt` with a correction-specific HMAC. It then locks:
+attempt → organization `FOR NO KEY UPDATE` → selling and pass events in
+event-ID order (`FOR NO KEY UPDATE`) → original order → root ticket and every
+admission child by ID → ticket type → allocation (`FOR NO KEY UPDATE`) →
+package (`FOR NO KEY UPDATE`) → all pricing tiers of the type (`FOR SHARE`).
+Under those locks it verifies no historical accepted admission on any member
+(including an admit later undone), that the comp is still active, then cancels
+the original tree with `comp_corrected`, revokes credentials and outstanding
+links, creates a fresh replacement order through the trusted `CompContext` on
+the same allocation, bumps `corrected_quantity` and records the correction
+journal row. The replacement order uses the same `CompContext` path as
+issuance. No allocation availability lookup, inventory reservation, stock
+increment or free-cancellation release occurs. Sold/capacity and hold
+`issued_quantity`/`released_quantity` counters are preserved. Identical key
+returns the stored replacement; a different payload conflicts. The correction
+is allowed even after cutoff.
+
 New linking requires `HAFAPASS_SPONSOR_PACKAGE_LINKING_ENABLED=true`. Enable
 it only after every serving API and scheduled worker, including the rollback
 build, supports the linked guards and package-aware release and redemption.
@@ -210,6 +228,7 @@ reminder for an older deadline.
 | Offline cash classification (`Commerce::OfflineCash::Classifier`, consumed by sync) | Runs under the caller's existing offline cash prefix (actor → organization → event → ticket type → allocation) and consults `age_rule_cutoffs` for each line. The row read is point-in-time and needs no new lock. A pre-cutoff proof returns `:eligible`, a server lower bound at or after a tightening returns `:post_cutoff`, and any other case returns `:ambiguous`. Any mixed-cart journal with one `:post_cutoff` or `:ambiguous` line sends the whole tender to manager reconciliation with no automatic admission. |
 | Sponsor named comp issuance (`Sponsors::CompIssuer`) | Checkout attempt (claimed before any domain lock, then locked first) → organization (`FOR KEY SHARE`) → selling and included pass events in ascending ID order (`FOR NO KEY UPDATE`) → ticket types → package allocations (`FOR NO KEY UPDATE`) → sponsor package (`FOR NO KEY UPDATE`) → all pricing tiers of the issued types in ID order (`FOR SHARE`), then the active tier is read from those rows. `Commerce::OrderCreator` runs inside this prefix through the trusted `Sponsors::CompContext` and acquires none of these rows again; completion stays under the same locks. |
 | Sponsor public claim issuance (`Sponsors::ClaimService`) | Sponsor claim row (found or inserted, then locked first) → organization (`FOR KEY SHARE`) → selling and included pass events in ascending ID order (`FOR NO KEY UPDATE`) → ticket types → package allocations (`FOR NO KEY UPDATE`) → sponsor package (`FOR NO KEY UPDATE`) → sponsor claim link → all pricing tiers of the issued types in ID order (`FOR SHARE`). `Commerce::OrderCreator` runs inside this prefix through the trusted `Sponsors::CompContext` with `source: "sponsor_claim"` and acquires none of these rows again. Orders are stamped with `sponsor_claim_id` and `sponsor_claim_recipient_ordinal` after creation. |
+| Sponsor comp correction (`Sponsors::CorrectComp`) | Checkout attempt → organization (`FOR NO KEY UPDATE`) → selling and all pass-night events by ID (`FOR NO KEY UPDATE`, from both `ticket.pass_night_event_ids` and `ticket_type.included_events`) → original order → root ticket and all admission children by ID → ticket type → allocation (`FOR NO KEY UPDATE`) → sponsor package (`FOR NO KEY UPDATE`) → pricing tiers (`FOR SHARE`). Cancels original tree, creates replacement through `CompContext`, bumps `corrected_quantity`. No allocation availability or stock-counter changes. Guest access is revoked only when no unaffected tickets remain on the original order. |
 | Box office Clover | Checkout attempt → organization → sorted events → inventory. The attempt attaches to the order in the reservation transaction. The terminal processor takes order → payment → card-present attempt to claim the submission, and calls Clover outside locks. It takes the lifecycle event context before those rows when recording the outcome. An unknown outcome can extend a current reservation while holding the event lock. |
 | Box office Stripe Checkout | Checkout attempt → organization (`FOR NO KEY UPDATE`, rechecks staff permission) → event and pass nights in ascending ID order → ticket types and tiers. Claiming the setup lease takes order → payment and rechecks that the order is still pending within its hold. Stripe create, lookup and expiry calls run outside locks. Recording a discovered Session takes order → payment. The setup response also verifies its lease and respects closure evidence already recorded on the payment. A signed completion takes event context → order → payment and reuses the normal lifecycle for the remaining locks. Staff cancellation with a known Session confirms its closure before taking the lifecycle locks, then verifies its ID again. Local release enqueues Session expiry for attempted setup even if the Session ID is missing. A late setup response can also enqueue expiry after commit. Local release without verified Stripe closure leaves payment recovery unresolved. A signed late capture takes the same completion locks and rechecks door, tier, event and pass-night capacity before reusing naturally expired general-admission holds. |
 | Completion, cancellation, failure, or expiry without a claimed offer | Event → order → payment and holds → ticket types, tiers, seat session, and catalog items (ascending ID) when needed → code row when completion finalizes a redemption (release only updates the redemption under the order lock). |

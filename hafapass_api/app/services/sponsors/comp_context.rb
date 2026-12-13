@@ -7,14 +7,18 @@ module Sponsors
   # context is bound to that transaction, so it cannot be replayed later or
   # passed in from a request.
   class CompContext
-    attr_reader :package, :events_by_id, :ticket_types_by_id, :order_key_digest, :request_digest
+    attr_reader :package, :events_by_id, :ticket_types_by_id, :order_key_digest, :request_digest,
+      :correction_pass_basis, :correction_pass_child_slots
 
-    def self.build(**)
-      new(transaction: ApplicationRecord.connection.current_transaction, **)
+    def self.build(correction: false, correction_pass_basis: nil, correction_pass_child_slots: nil, **)
+      new(transaction: ApplicationRecord.connection.current_transaction, correction: correction,
+        correction_pass_basis: correction_pass_basis,
+        correction_pass_child_slots: correction_pass_child_slots, **)
     end
 
     def initialize(transaction:, package:, events_by_id:, ticket_types_by_id:, allocations_by_type_id:, tiers_by_type_id:,
-      order_key_digest:, request_digest:)
+      order_key_digest:, request_digest:, correction: false, correction_pass_basis: nil,
+      correction_pass_child_slots: nil)
       @transaction = transaction
       @package = package
       @events_by_id = events_by_id.dup.freeze
@@ -23,6 +27,9 @@ module Sponsors
       @tiers_by_type_id = tiers_by_type_id.dup.freeze
       @order_key_digest = order_key_digest
       @request_digest = request_digest
+      @correction = correction
+      @correction_pass_basis = correction_pass_basis&.freeze
+      @correction_pass_child_slots = correction_pass_child_slots&.map(&:freeze)&.freeze
       freeze
     end
     private_class_method :new
@@ -44,6 +51,10 @@ module Sponsors
     def allocation_for(ticket_type)
       allocation = @allocations_by_type_id[ticket_type.id]
       allocation if allocation&.sponsor_package_id == package.id
+    end
+
+    def correction?
+      @correction
     end
 
     # Issue-time active public tier price, otherwise the base price. Kept out

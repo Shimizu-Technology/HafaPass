@@ -238,17 +238,32 @@ class EventNightSummary
     passes = TicketType.where(id: ticket_type_ids, is_pass: true).pluck(:id).to_set
     active = orders.flat_map { |order| active_tickets(order) }.select { |ticket| valid_ticket?(ticket) }
       .group_by { |ticket| label(ticket.order_item) }
-    items.group_by { |item| label(item) }.map do |name, group|
+    corrected_by_item = corrected_counts_by_order_item(items)
+    items.group_by { |item| label(item) }.filter_map do |name, group|
+      sold_count = group.sum { |item| [item.quantity - corrected_by_item.fetch(item.id, 0), 0].max }
+      active_count = active.fetch(name, []).size
+      next if sold_count.zero? && active_count.zero?
+
       row = {
         name: name,
-        sold_count: group.sum(&:quantity),
-        active_count: active.fetch(name, []).size,
+        sold_count: sold_count,
+        active_count: active_count,
         free: group.all? { |item| item.unit_price_cents.to_i.zero? },
         pass: group.any? { |item| passes.include?(item.ticket_type_id) }
       }
       row[:gross_cents] = statement_rows[name]&.fetch(:gross_cents, 0) || 0 if amounts
       row
     end.sort_by { |row| [-row[:sold_count], row[:name]] }
+  end
+
+  def corrected_counts_by_order_item(items)
+    item_ids = items.map(&:id)
+    return {} if item_ids.empty?
+
+    SponsorCompCorrection.joins(:old_ticket)
+      .where(tickets: { order_item_id: item_ids })
+      .group("tickets.order_item_id")
+      .count
   end
 
   def label(order_item)

@@ -5,7 +5,7 @@ class InventoryAllocation < ApplicationRecord
   include PublicEventCacheBuster
 
   PURPOSES = %w[sponsor team host_class comps box_office other].freeze
-  AUDIT_FIELDS = %w[ticket_type_id quantity purpose auto_release_at issued_quantity released_quantity sponsor_package_id].freeze
+  AUDIT_FIELDS = %w[ticket_type_id quantity purpose auto_release_at issued_quantity released_quantity corrected_quantity sponsor_package_id].freeze
 
   UNSETTLED_SQL = "inventory_allocations.quantity > inventory_allocations.issued_quantity + inventory_allocations.released_quantity".freeze
 
@@ -100,10 +100,17 @@ class InventoryAllocation < ApplicationRecord
   def report
     pending = pending_quantity
     guests = guest_quantity
-    returned = issued_quantity.zero? ? 0 : tickets.cancelled.count
+    returned = if issued_quantity.zero?
+      0
+    else
+      tickets.cancelled
+        .where.not(id: SponsorCompCorrection.where(inventory_allocation_id: id).select(:old_ticket_id))
+        .count
+    end
     { id: id, ticket_type_id: ticket_type_id, name: name, purpose: purpose, sales_location: sales_location,
       auto_release_at: auto_release_at, sponsor_package_id: sponsor_package_id, quantity: quantity, issued_quantity: issued_quantity,
       returned_quantity: returned, net_issued_quantity: issued_quantity - returned,
+      corrected_quantity: corrected_quantity,
       deletable: deletable?,
       released_quantity: released_quantity, pending_quantity: pending, guest_quantity: guests,
       offline_reserved_quantity: offline_reserved_quantity,
@@ -167,6 +174,7 @@ class InventoryAllocation < ApplicationRecord
     if operation == :update
       return "inventory_allocation.issued" if saved_change_to_issued_quantity?
       return "inventory_allocation.released" if saved_change_to_released_quantity?
+      return "inventory_allocation.corrected" if saved_change_to_corrected_quantity?
     end
 
     super
