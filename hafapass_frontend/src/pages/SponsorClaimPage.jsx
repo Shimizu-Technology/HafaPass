@@ -95,44 +95,66 @@ function sha256HexSync(bytes) {
     .join('')
 }
 
-async function hashClaimToken(rawToken) {
-  if (!rawToken) return null
+async function sha256Hex(input) {
+  if (!input) return null
   try {
-    const encoded = new TextEncoder().encode(`sponsor-claim-pending:${rawToken}`)
+    const encoded = new TextEncoder().encode(input)
     if (globalThis.crypto?.subtle?.digest) {
       try {
         const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded)
-        const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
-        return `sponsor_claim_pending_${hex}`
+        return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
       } catch {
         // Fall back to pure-JS SHA-256 when SubtleCrypto rejects
       }
     }
-    return `sponsor_claim_pending_${sha256HexSync(encoded)}`
+    return sha256HexSync(encoded)
   } catch {
     return null
   }
 }
 
+async function hashClaimToken(rawToken) {
+  if (!rawToken) return null
+  const hex = await sha256Hex(`sponsor-claim-pending:${rawToken}`)
+  return hex ? `sponsor_claim_pending_${hex}` : null
+}
+
+async function hashPackageId(packageId) {
+  if (packageId == null) return null
+  const hex = await sha256Hex(`pkg:${packageId}`)
+  return hex ? `sponsor_claim_pkg_${hex}` : null
+}
+
 function readPendingMarker(storageKey) {
   if (!storageKey) return { status: 'unreadable', marker: null }
+  let raw
   try {
-    const raw = window.sessionStorage.getItem(storageKey)
-    if (raw === null) return { status: 'ok', marker: null }
-    if (typeof raw !== 'string' || raw.trim() === '') return { status: 'unreadable', marker: null }
+    raw = window.sessionStorage.getItem(storageKey)
+  } catch {
+    return { status: 'unreadable', marker: null }
+  }
+  if (raw === null) return { status: 'ok', marker: null }
+  if (typeof raw !== 'string' || raw.trim() === '') return { status: 'corrupt', marker: null }
+  try {
     const parsed = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object' || parsed.pending !== true) {
-      return { status: 'unreadable', marker: null }
+    if (
+      !parsed
+      || typeof parsed !== 'object'
+      || parsed.pending !== true
+      || typeof parsed.key !== 'string'
+      || parsed.key.trim().length === 0
+    ) {
+      return { status: 'corrupt', marker: null }
     }
     return {
       status: 'ok',
       marker: {
         pending: true,
-        key: typeof parsed.key === 'string' && parsed.key.length > 0 ? parsed.key : null,
+        key: parsed.key,
       },
     }
   } catch {
-    return { status: 'unreadable', marker: null }
+    return { status: 'corrupt', marker: null }
   }
 }
 
@@ -159,6 +181,72 @@ function clearPendingMarker(storageKey, expectedKey) {
   } catch {
     // Ignore storage or JSON errors; never remove an unreadable or foreign marker
   }
+}
+
+function formatLineDateTime(startsAt, timeZone, locale) {
+  if (!startsAt) return ''
+  const date = new Date(startsAt)
+  if (Number.isNaN(date.valueOf())) return ''
+  const options = {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }
+  const resolvedZone = typeof timeZone === 'string' && timeZone.trim() ? timeZone.trim() : 'Pacific/Guam'
+  try {
+    return new Intl.DateTimeFormat(locale || undefined, { ...options, timeZone: resolvedZone })
+      .format(date)
+      .replaceAll('\u202f', ' ')
+  } catch {
+    try {
+      return new Intl.DateTimeFormat(locale || undefined, { ...options, timeZone: 'Pacific/Guam' })
+        .format(date)
+        .replaceAll('\u202f', ' ')
+    } catch {
+      return date.toISOString()
+    }
+  }
+}
+
+function RecipientLineRow({ line, entry, recipientId, recipientIndex, recipientLabel, locale, t, onChangeQuantity }) {
+  const inputId = `recipient-${recipientId}-allocation-${line.allocation_id}`
+  const eventDate = formatLineDateTime(line.event_starts_at, line.event_timezone, locale)
+  const eventContext = line.event_title && eventDate
+    ? `${line.event_title} · ${eventDate}`
+    : (line.event_title || eventDate)
+  const visibleLabel = eventContext
+    ? `${line.ticket_type_name} (${eventContext})`
+    : line.ticket_type_name
+  const quantityAriaLabel = eventContext
+    ? t('sponsorClaim.quantityLabelWithEvent', '{{ticketType}} ({{event}}) quantity for {{recipient}}', {
+        ticketType: line.ticket_type_name,
+        event: eventContext,
+        recipient: recipientLabel,
+      })
+    : t('sponsorClaim.quantityLabel', '{{ticketType}} quantity for {{recipient}}', {
+        ticketType: line.ticket_type_name,
+        recipient: recipientLabel,
+      })
+
+  return (
+    <div className="flex items-center justify-between text-sm">
+      <label htmlFor={inputId} className="text-gray-700 dark:text-gray-300">
+        {visibleLabel}
+      </label>
+      <input
+        id={inputId}
+        type="number"
+        min="0"
+        max={Math.min(10, line.quantity_available)}
+        aria-label={quantityAriaLabel}
+        value={entry?.quantity ?? 0}
+        onChange={e => onChangeQuantity(recipientIndex, line.allocation_id, parseInt(e.target.value, 10) || 0)}
+        className="w-16 border dark:border-gray-600 rounded px-2 py-1 text-center bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+      />
+    </div>
+  )
 }
 
 function compareTuples(a, b) {
@@ -225,7 +313,7 @@ export default function SponsorClaimPage() {
 }
 
 function SponsorClaimSession({ token }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [loading, setLoading] = useState(Boolean(token))
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(() => (
@@ -241,7 +329,9 @@ function SponsorClaimSession({ token }) {
   const [replayed, setReplayed] = useState(false)
   const [unresolvedAttempt, setUnresolvedAttempt] = useState(null)
   const [reloadGuardActive, setReloadGuardActive] = useState(false)
+  const [reloadGuardStatus, setReloadGuardStatus] = useState(null)
   const [storageBlocked, setStorageBlocked] = useState(false)
+  const [markerCorrupt, setMarkerCorrupt] = useState(false)
   const [checkingPending, setCheckingPending] = useState(false)
   const [refreshFailed, setRefreshFailed] = useState(false)
 
@@ -253,6 +343,7 @@ function SponsorClaimSession({ token }) {
   const activeRef = useRef(true)
   const unresolvedAttemptRef = useRef(null)
   const storageKeyRef = useRef(null)
+  const packageStorageKeyRef = useRef(null)
   const pendingReloadKeyRef = useRef(null)
   const inFlightActionIdRef = useRef(null)
   const nextActionIdRef = useRef(0)
@@ -271,21 +362,27 @@ function SponsorClaimSession({ token }) {
     setUnresolvedAttempt(attempt)
   }, [])
 
-  const clearPendingState = useCallback((expectedKey, storageKey = storageKeyRef.current) => {
+  const clearPendingMarkers = useCallback((expectedKey, storageKey = storageKeyRef.current, pkgStorageKey = packageStorageKeyRef.current) => {
+    clearPendingMarker(storageKey, expectedKey)
+    clearPendingMarker(pkgStorageKey, expectedKey)
+  }, [])
+
+  const clearPendingState = useCallback((expectedKey, storageKey = storageKeyRef.current, pkgStorageKey = packageStorageKeyRef.current) => {
     unresolvedAttemptRef.current = null
     setUnresolvedAttempt(null)
-    clearPendingMarker(storageKey, expectedKey)
-  }, [])
+    clearPendingMarkers(expectedKey, storageKey, pkgStorageKey)
+  }, [clearPendingMarkers])
 
   const lookup = useCallback(async ({ preserveRecipients = false, pendingKey = null } = {}) => {
     const requestId = ++lookupRequestIdRef.current
     const activeStorageKey = storageKeyRef.current
+    let effectivePendingKey = pendingKey
     try {
       if (!preserveRecipients) {
         setLoading(true)
         setError(null)
       }
-      const body = pendingKey ? { token, idempotency_key: pendingKey } : { token }
+      const body = effectivePendingKey ? { token, idempotency_key: effectivePendingKey } : { token }
       const { data } = await apiClient.post('/sponsor_claims/lookup', body, {
         headers: { 'Cache-Control': 'no-store' },
       })
@@ -293,34 +390,86 @@ function SponsorClaimSession({ token }) {
         return false
       }
 
-      if (pendingKey) {
-        const pendingStatus = data.pending_attempt?.status
-        if (pendingStatus === 'completed' && Array.isArray(data.pending_attempt?.receipt)) {
+      const pkgId = data.package?.id
+      const pkgStorageKey = pkgId != null ? await hashPackageId(pkgId) : packageStorageKeyRef.current
+      if (!activeRef.current || lookupRequestIdRef.current !== requestId) {
+        return false
+      }
+      if (pkgStorageKey) {
+        packageStorageKeyRef.current = pkgStorageKey
+      }
+
+      let effectiveData = data
+      if (!effectivePendingKey && pkgStorageKey) {
+        const pkgMarkerResult = readPendingMarker(pkgStorageKey)
+        if (pkgMarkerResult.status === 'unreadable') {
+          setStorageBlocked(true)
+          setError(t(
+            'sponsorClaim.storageRequired',
+            'Browser session storage is required to safely claim tickets without duplicate issuance. Enable session storage or allow site storage and try again.'
+          ))
+          return false
+        }
+        if (pkgMarkerResult.status === 'corrupt') {
+          setMarkerCorrupt(true)
+          setError(t(
+            'sponsorClaim.corruptMarker',
+            'We cannot verify the status of a previous claim attempt in this tab. Please contact the organizer to confirm whether tickets were already issued before trying again.'
+          ))
+          return false
+        }
+        if (pkgMarkerResult.marker?.pending) {
+          effectivePendingKey = pkgMarkerResult.marker.key
+          pendingReloadKeyRef.current = effectivePendingKey
+          setReloadGuardActive(true)
+          setReloadGuardStatus('processing')
+          const { data: recoveryData } = await apiClient.post(
+            '/sponsor_claims/lookup',
+            { token, idempotency_key: effectivePendingKey },
+            { headers: { 'Cache-Control': 'no-store' } }
+          )
+          if (!activeRef.current || lookupRequestIdRef.current !== requestId) {
+            return false
+          }
+          effectiveData = recoveryData
+        }
+      }
+
+      if (effectivePendingKey) {
+        const pendingStatus = effectiveData.pending_attempt?.status
+        if (pendingStatus === 'completed' && Array.isArray(effectiveData.pending_attempt?.receipt)) {
           attemptEpochRef.current += 1
-          clearPendingState(pendingKey, activeStorageKey)
+          clearPendingState(effectivePendingKey, activeStorageKey, pkgStorageKey)
           pendingReloadKeyRef.current = null
           setReloadGuardActive(false)
-          setReceipt(data.pending_attempt.receipt)
+          setReloadGuardStatus(null)
+          setReceipt(effectiveData.pending_attempt.receipt)
           setReplayed(true)
           return true
         }
         if (pendingStatus === 'not_issued') {
           attemptEpochRef.current += 1
-          clearPendingState(pendingKey, activeStorageKey)
+          clearPendingState(effectivePendingKey, activeStorageKey, pkgStorageKey)
           pendingReloadKeyRef.current = null
           setReloadGuardActive(false)
+          setReloadGuardStatus(null)
           idempotencyKeyRef.current = generateKey()
-        } else {
-          pendingReloadKeyRef.current = pendingKey
+        } else if (pendingStatus === 'unknown') {
+          pendingReloadKeyRef.current = effectivePendingKey
           setReloadGuardActive(true)
+          setReloadGuardStatus('unknown')
+        } else {
+          pendingReloadKeyRef.current = effectivePendingKey
+          setReloadGuardActive(true)
+          setReloadGuardStatus('processing')
         }
       }
 
-      const nextLines = data.lines || []
-      setPackageInfo(data.package)
+      const nextLines = effectiveData.lines || []
+      setPackageInfo(effectiveData.package)
       setLines(nextLines)
-      setAgeRequirements(data.age_requirements || [])
-      setWaiverRequirements(data.waiver_requirements || [])
+      setAgeRequirements(effectiveData.age_requirements || [])
+      setWaiverRequirements(effectiveData.waiver_requirements || [])
       setRefreshFailed(false)
 
       if (preserveRecipients && hasInitializedRecipientsRef.current) {
@@ -343,9 +492,10 @@ function SponsorClaimSession({ token }) {
       if (!activeRef.current || lookupRequestIdRef.current !== requestId) {
         return false
       }
-      if (pendingKey) {
-        pendingReloadKeyRef.current = pendingKey
+      if (effectivePendingKey) {
+        pendingReloadKeyRef.current = effectivePendingKey
         setReloadGuardActive(true)
+        setReloadGuardStatus('processing')
       }
       setError(err.response?.data?.error || t('sponsorClaim.lookupFailed', 'Unable to load claim details.'))
       return false
@@ -361,6 +511,7 @@ function SponsorClaimSession({ token }) {
     setLoading(true)
     setError(null)
     setStorageBlocked(false)
+    setMarkerCorrupt(false)
     const storageKey = storageKeyRef.current || await hashClaimToken(token)
     if (!activeRef.current || initRequestIdRef.current !== initId) return
     storageKeyRef.current = storageKey
@@ -375,15 +526,21 @@ function SponsorClaimSession({ token }) {
       setLoading(false)
       return
     }
+    if (markerResult.status === 'corrupt') {
+      setMarkerCorrupt(true)
+      setError(t(
+        'sponsorClaim.corruptMarker',
+        'We cannot verify the status of a previous claim attempt in this tab. Please contact the organizer to confirm whether tickets were already issued before trying again.'
+      ))
+      setLoading(false)
+      return
+    }
 
     if (markerResult.marker?.pending) {
       setReloadGuardActive(true)
-      if (markerResult.marker.key) {
-        pendingReloadKeyRef.current = markerResult.marker.key
-        await lookup({ preserveRecipients: false, pendingKey: markerResult.marker.key })
-      } else {
-        await lookup({ preserveRecipients: false })
-      }
+      setReloadGuardStatus('processing')
+      pendingReloadKeyRef.current = markerResult.marker.key
+      await lookup({ preserveRecipients: false, pendingKey: markerResult.marker.key })
       return
     }
 
@@ -451,12 +608,16 @@ function SponsorClaimSession({ token }) {
   }
 
   const ticketTypeByAllocation = new Map(lines.map(l => [l.allocation_id, l.ticket_type_id]))
+  const eventByAllocation = new Map(lines.map(l => [l.allocation_id, l.event_id]))
   const selectedTicketTypeIds = new Set()
+  const selectedEventIds = new Set()
   recipients.forEach(r => {
     r.lines.forEach(l => {
       if (l.quantity > 0) {
         const typeId = ticketTypeByAllocation.get(l.allocation_id)
         if (typeId != null) selectedTicketTypeIds.add(typeId)
+        const eventId = eventByAllocation.get(l.allocation_id)
+        if (eventId != null) selectedEventIds.add(eventId)
       }
     })
   })
@@ -466,6 +627,14 @@ function SponsorClaimSession({ token }) {
       ? selectedTicketTypeIds.size > 0
       : selectedTicketTypeIds.has(req.selling_ticket_type_id)
   )
+
+  const activeWaiverRequirements = waiverRequirements.filter(waiver => {
+    if (selectedTicketTypeIds.size === 0) return false
+    if (Array.isArray(waiver.ticket_type_ids) && waiver.ticket_type_ids.length > 0) {
+      return waiver.ticket_type_ids.some(id => selectedTicketTypeIds.has(id))
+    }
+    return waiver.event_id == null || selectedEventIds.has(waiver.event_id)
+  })
 
   const currentAgeSignature = buildAgeSignature(activeAgeRequirements, recipients, ticketTypeByAllocation)
   const ageConfirmed = Boolean(currentAgeSignature) && confirmedAgeSignature === currentAgeSignature
@@ -526,7 +695,7 @@ function SponsorClaimSession({ token }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    if (storageBlocked || reloadGuardActive || refreshFailed || checkingPending || submitting || inFlightActionIdRef.current !== null) {
+    if (storageBlocked || markerCorrupt || reloadGuardActive || refreshFailed || checkingPending || submitting || inFlightActionIdRef.current !== null) {
       return
     }
 
@@ -559,33 +728,66 @@ function SponsorClaimSession({ token }) {
         storageKeyRef.current = await hashClaimToken(token)
         if (!isCurrentAttempt()) return
       }
+      if (!packageStorageKeyRef.current && packageInfo?.id != null) {
+        packageStorageKeyRef.current = await hashPackageId(packageInfo.id)
+        if (!isCurrentAttempt()) return
+      }
       const submitStorageKey = storageKeyRef.current
+      const submitPackageStorageKey = packageStorageKeyRef.current
 
-      const existingMarker = readPendingMarker(submitStorageKey)
-      if (existingMarker.status === 'unreadable') {
+      const existingTokenMarker = readPendingMarker(submitStorageKey)
+      const existingPkgMarker = submitPackageStorageKey
+        ? readPendingMarker(submitPackageStorageKey)
+        : { status: 'ok', marker: null }
+
+      if (existingTokenMarker.status === 'unreadable' || existingPkgMarker.status === 'unreadable') {
         setError(t(
           'sponsorClaim.storageRequired',
           'Browser session storage is required to safely claim tickets without duplicate issuance. Enable session storage or allow site storage and try again.'
         ))
         return
       }
+      if (existingTokenMarker.status === 'corrupt' || existingPkgMarker.status === 'corrupt') {
+        setMarkerCorrupt(true)
+        setError(t(
+          'sponsorClaim.corruptMarker',
+          'We cannot verify the status of a previous claim attempt in this tab. Please contact the organizer to confirm whether tickets were already issued before trying again.'
+        ))
+        return
+      }
 
-      if (existingMarker.marker?.pending && (!wasPending || existingMarker.marker.key !== attemptKey)) {
+      const blockingMarker = (existingTokenMarker.marker?.pending && (!wasPending || existingTokenMarker.marker.key !== attemptKey))
+        ? existingTokenMarker.marker
+        : ((existingPkgMarker.marker?.pending && (!wasPending || existingPkgMarker.marker.key !== attemptKey))
+            ? existingPkgMarker.marker
+            : null)
+
+      if (blockingMarker) {
         setReloadGuardActive(true)
+        setReloadGuardStatus('processing')
         setSubmitting(false)
-        if (existingMarker.marker.key) {
-          pendingReloadKeyRef.current = existingMarker.marker.key
-          setCheckingPending(true)
-          try {
-            await lookup({ preserveRecipients: true, pendingKey: existingMarker.marker.key })
-          } finally {
-            if (activeRef.current) setCheckingPending(false)
-          }
+        pendingReloadKeyRef.current = blockingMarker.key
+        setCheckingPending(true)
+        try {
+          await lookup({ preserveRecipients: true, pendingKey: blockingMarker.key })
+        } finally {
+          if (activeRef.current) setCheckingPending(false)
         }
         return
       }
 
+      const hadTokenMarker = Boolean(existingTokenMarker.marker?.pending && existingTokenMarker.marker.key === attemptKey)
       if (!writePendingMarker(submitStorageKey, attemptKey)) {
+        setError(t(
+          'sponsorClaim.storageRequired',
+          'Browser session storage is required to safely claim tickets without duplicate issuance. Enable session storage or allow site storage and try again.'
+        ))
+        return
+      }
+      if (submitPackageStorageKey && !writePendingMarker(submitPackageStorageKey, attemptKey)) {
+        if (!hadTokenMarker) {
+          clearPendingMarker(submitStorageKey, attemptKey)
+        }
         setError(t(
           'sponsorClaim.storageRequired',
           'Browser session storage is required to safely claim tickets without duplicate issuance. Enable session storage or allow site storage and try again.'
@@ -628,7 +830,7 @@ function SponsorClaimSession({ token }) {
         })
         if (!isCurrentAttempt()) return
         attemptEpochRef.current += 1
-        clearPendingState(attemptKey, submitStorageKey)
+        clearPendingState(attemptKey, submitStorageKey, submitPackageStorageKey)
         setReceipt(data.receipt)
         setReplayed(data.replayed)
       } catch (err) {
@@ -639,12 +841,12 @@ function SponsorClaimSession({ token }) {
           || /not linked|not enough tickets|no longer available|sold out|exceeds the per-/i.test(msg || '')
 
         if (confirmedNotIssued || (!wasPending && (code === 'claim_conflict' || code === 'age_confirmation_refresh_required'))) {
-          clearPendingMarker(submitStorageKey, attemptKey)
+          clearPendingMarkers(attemptKey, submitStorageKey, submitPackageStorageKey)
         }
         if (!isCurrentAttempt()) return
 
         if (confirmedNotIssued) {
-          clearPendingState(attemptKey, submitStorageKey)
+          clearPendingState(attemptKey, submitStorageKey, submitPackageStorageKey)
           rotateKey()
           const postRotateEpoch = attemptEpochRef.current
           if (code === 'age_confirmation_refresh_required') {
@@ -675,7 +877,7 @@ function SponsorClaimSession({ token }) {
             setError(msg || t('sponsorClaim.claimFailed', 'Unable to complete claim.'))
           }
         } else if (code === 'age_confirmation_refresh_required') {
-          clearPendingState(attemptKey, submitStorageKey)
+          clearPendingState(attemptKey, submitStorageKey, submitPackageStorageKey)
           setConfirmedAgeSignature(null)
           rotateKey()
           const postRotateEpoch = attemptEpochRef.current
@@ -687,7 +889,7 @@ function SponsorClaimSession({ token }) {
             setRefreshFailed(true)
           }
         } else if (code === 'claim_conflict') {
-          clearPendingState(attemptKey, submitStorageKey)
+          clearPendingState(attemptKey, submitStorageKey, submitPackageStorageKey)
           rotateKey()
           setError(t('sponsorClaim.claimConflict', 'This claim key was already used. Review your details and try again.'))
         } else if (code === 'claim_in_progress') {
@@ -744,7 +946,7 @@ function SponsorClaimSession({ token }) {
       <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900 px-4">
         <div className="max-w-md w-full bg-white dark:bg-gray-800 rounded-lg shadow p-6 text-center space-y-4">
           <p className="text-red-600 dark:text-red-400">{error}</p>
-          {storageBlocked && (
+          {storageBlocked && !markerCorrupt && (
             <button
               type="button"
               onClick={initializeFromStorage}
@@ -753,7 +955,7 @@ function SponsorClaimSession({ token }) {
               {t('common.retry', 'Try again')}
             </button>
           )}
-          {reloadGuardActive && pendingReloadKeyRef.current && (
+          {reloadGuardActive && reloadGuardStatus !== 'unknown' && pendingReloadKeyRef.current && (
             <div role="alert" className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded p-3 text-sm text-amber-900 dark:text-amber-200 space-y-2 text-left">
               <p>{t('sponsorClaim.reloadGuardNotice', 'A previous claim submission in this tab may still be processing. Check its status before starting a new claim.')}</p>
               <button
@@ -774,6 +976,7 @@ function SponsorClaimSession({ token }) {
   const submitDisabled = submitting
     || checkingPending
     || storageBlocked
+    || markerCorrupt
     || reloadGuardActive
     || refreshFailed
     || (!unresolvedAttempt && activeAgeRequirements.length > 0 && !ageConfirmed)
@@ -804,7 +1007,7 @@ function SponsorClaimSession({ token }) {
             </div>
           )}
 
-          {waiverRequirements.length > 0 && (
+          {activeWaiverRequirements.length > 0 && (
             <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded p-3 mb-4 text-sm">
               <p>{t('sponsorClaim.waiversRequired', 'Required waivers will be sent to each recipient by email.')}</p>
             </div>
@@ -812,8 +1015,18 @@ function SponsorClaimSession({ token }) {
 
           {reloadGuardActive && (
             <div role="alert" className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded p-3 mb-4 text-sm text-amber-900 dark:text-amber-200 space-y-2">
-              <p>{t('sponsorClaim.reloadGuardNotice', 'A previous claim submission in this tab may still be processing. Check its status before starting a new claim.')}</p>
-              {pendingReloadKeyRef.current && (
+              <p>
+                {reloadGuardStatus === 'unknown'
+                  ? t(
+                      'sponsorClaim.unknownPendingStatus',
+                      'A previous claim attempt for this package could not be verified with this link—it may have already been issued using an earlier link. Please contact the organizer to confirm whether tickets were issued before submitting another claim.'
+                    )
+                  : t(
+                      'sponsorClaim.reloadGuardNotice',
+                      'A previous claim submission in this tab may still be processing. Check its status before starting a new claim.'
+                    )}
+              </p>
+              {reloadGuardStatus !== 'unknown' && pendingReloadKeyRef.current && (
                 <button
                   type="button"
                   disabled={checkingPending}
@@ -858,7 +1071,7 @@ function SponsorClaimSession({ token }) {
           )}
 
           <form onSubmit={handleSubmit} className="space-y-6">
-            <fieldset disabled={submitting || checkingPending || Boolean(unresolvedAttempt) || storageBlocked || reloadGuardActive || refreshFailed} className="space-y-6">
+            <fieldset disabled={submitting || checkingPending || Boolean(unresolvedAttempt) || storageBlocked || markerCorrupt || reloadGuardActive || refreshFailed} className="space-y-6">
               {recipients.map((recipient, ri) => {
                 const recipientLabel = t('sponsorClaim.recipientLabel', 'Recipient {{n}}', { n: ri + 1 })
                 return (
@@ -883,32 +1096,19 @@ function SponsorClaimSession({ token }) {
                     <input type="tel" placeholder={t('sponsorClaim.phonePlaceholder', 'Phone (optional)')}
                       value={recipient.phone} onChange={e => updateRecipient(ri, 'phone', e.target.value)}
                       className="w-full border dark:border-gray-600 rounded px-3 py-2 text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100" />
-                    {lines.map((line) => {
-                      const entry = recipient.lines.find(l => l.allocation_id === line.allocation_id)
-                      const inputId = `recipient-${recipient.id}-allocation-${line.allocation_id}`
-                      const quantityAriaLabel = line.event_title
-                        ? t('sponsorClaim.quantityLabelWithEvent', '{{ticketType}} ({{event}}) quantity for {{recipient}}', {
-                            ticketType: line.ticket_type_name,
-                            event: line.event_title,
-                            recipient: recipientLabel,
-                          })
-                        : t('sponsorClaim.quantityLabel', '{{ticketType}} quantity for {{recipient}}', {
-                            ticketType: line.ticket_type_name,
-                            recipient: recipientLabel,
-                          })
-                      return (
-                        <div key={line.allocation_id} className="flex items-center justify-between text-sm">
-                          <label htmlFor={inputId} className="text-gray-700 dark:text-gray-300">
-                            {line.event_title ? `${line.ticket_type_name} (${line.event_title})` : line.ticket_type_name}
-                          </label>
-                          <input id={inputId} type="number" min="0" max={Math.min(10, line.quantity_available)}
-                            aria-label={quantityAriaLabel}
-                            value={entry?.quantity ?? 0}
-                            onChange={e => updateRecipientLine(ri, line.allocation_id, parseInt(e.target.value, 10) || 0)}
-                            className="w-16 border dark:border-gray-600 rounded px-2 py-1 text-center bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100" />
-                        </div>
-                      )
-                    })}
+                    {lines.map((line) => (
+                      <RecipientLineRow
+                        key={line.allocation_id}
+                        line={line}
+                        entry={recipient.lines.find(l => l.allocation_id === line.allocation_id)}
+                        recipientId={recipient.id}
+                        recipientIndex={ri}
+                        recipientLabel={recipientLabel}
+                        locale={i18n?.language}
+                        t={t}
+                        onChangeQuantity={updateRecipientLine}
+                      />
+                    ))}
                   </div>
                 )
               })}

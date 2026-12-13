@@ -142,7 +142,7 @@ class SponsorClaimBodyLimit
       ""
     end
   rescue JSON::ParserError, IOError, EOFError, RangeError, ActionController::BadRequest,
-         Rack::QueryParser::ParserError, Rack::QueryParser::ParameterTypeError,
+         Rack::BadRequest, Rack::QueryParser::ParameterTypeError,
          Rack::QueryParser::InvalidParameterError, Rack::Multipart::Error
     nil
   end

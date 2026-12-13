@@ -227,7 +227,18 @@ describe('SponsorClaimPage', () => {
 
     await waitFor(() => expect(screen.getByText('Tickets claimed successfully!')).toBeTruthy())
     expect(apiClient.post.mock.calls[3][1].idempotency_key).not.toBe(firstKey)
-    expect(apiClient.post.mock.calls[3][1].age_acknowledgement.scope[0].rule_version).toBe(2)
+    expect(apiClient.post.mock.calls[3][1].age_acknowledgement).toEqual({
+      confirmed: true,
+      scope: [
+        {
+          selling_ticket_type_id: 1,
+          admission_event_id: 1,
+          min_age: 21,
+          rule_version: 2,
+          disclosure_version: 'age-photo-id-v1',
+        },
+      ],
+    })
   })
 
   it('handles 409 conflict by showing conflict message', async () => {
@@ -268,11 +279,73 @@ describe('SponsorClaimPage', () => {
     window.location.hash = '#token=test-token-123'
     const lookupWithWaiver = {
       ...lookupResponse,
-      waiver_requirements: [{ event_id: 1, waiver_id: 1, title: 'Safety Waiver' }],
+      waiver_requirements: [{ event_id: 1, waiver_id: 1, title: 'Safety Waiver', ticket_type_ids: [] }],
     }
     apiClient.post.mockResolvedValueOnce({ data: lookupWithWaiver })
     mount()
 
+    await waitFor(() => expect(screen.getByText('Required waivers will be sent to each recipient by email.')).toBeTruthy())
+  })
+
+  it('filters waiver notice by selected ticket types and ignores sold-out or unselected scoped types', async () => {
+    window.location.hash = '#token=waiver-scope-token'
+    const scopedWaiverLookup = {
+      ...lookupResponse,
+      lines: [
+        { allocation_id: 10, ticket_type_id: 1, ticket_type_name: 'GA', event_id: 1, quantity_available: 5, per_type_cap: null },
+        { allocation_id: 11, ticket_type_id: 2, ticket_type_name: 'VIP', event_id: 1, quantity_available: 5, per_type_cap: null },
+      ],
+      waiver_requirements: [
+        { event_id: 1, waiver_id: 10, title: 'VIP Safety Waiver', ticket_type_ids: [2] },
+      ],
+    }
+    apiClient.post.mockResolvedValueOnce({ data: scopedWaiverLookup })
+
+    mount()
+    const user = userEvent.setup()
+
+    // Both GA and VIP default to quantity 1 -> VIP-scoped waiver notice is visible
+    await waitFor(() => expect(screen.getByText('Required waivers will be sent to each recipient by email.')).toBeTruthy())
+
+    // Zero out VIP so only GA is selected -> VIP-scoped waiver notice disappears
+    const vipQty = screen.getByLabelText('VIP quantity for Recipient 1')
+    await user.clear(vipQty)
+    await user.type(vipQty, '0')
+    expect(screen.queryByText('Required waivers will be sent to each recipient by email.')).toBeNull()
+
+    // Re-select VIP -> waiver notice returns
+    await user.clear(vipQty)
+    await user.type(vipQty, '1')
+    expect(screen.getByText('Required waivers will be sent to each recipient by email.')).toBeTruthy()
+  })
+
+  it('hides VIP-scoped waiver when VIP line is sold out (omitted from lookup lines) while showing event-wide waiver', async () => {
+    window.location.hash = '#token=waiver-soldout-token'
+    const gaOnlyWithVipWaiver = {
+      ...lookupResponse,
+      lines: [
+        { allocation_id: 10, ticket_type_id: 1, ticket_type_name: 'GA', event_id: 1, quantity_available: 5, per_type_cap: null },
+      ],
+      waiver_requirements: [
+        { event_id: 1, waiver_id: 10, title: 'VIP Only Waiver', ticket_type_ids: [2] },
+      ],
+    }
+    apiClient.post.mockResolvedValueOnce({ data: gaOnlyWithVipWaiver })
+
+    const first = mount()
+    await waitFor(() => expect(screen.getByText('GA')).toBeTruthy())
+    expect(screen.queryByText('Required waivers will be sent to each recipient by email.')).toBeNull()
+    first.unmount()
+
+    // Event-wide waiver (ticket_type_ids: []) still displays for GA
+    const gaWithEventWideWaiver = {
+      ...gaOnlyWithVipWaiver,
+      waiver_requirements: [
+        { event_id: 1, waiver_id: 11, title: 'General Waiver', ticket_type_ids: [] },
+      ],
+    }
+    apiClient.post.mockResolvedValueOnce({ data: gaWithEventWideWaiver })
+    mount()
     await waitFor(() => expect(screen.getByText('Required waivers will be sent to each recipient by email.')).toBeTruthy())
   })
 
@@ -483,17 +556,22 @@ describe('SponsorClaimPage', () => {
 
     const submittedKey = apiClient.post.mock.calls[1][1].idempotency_key
 
-    // Verify sessionStorage has a marker with ZERO PII and ZERO raw token
-    expect(window.sessionStorage.length).toBe(1)
-    const storedKey = window.sessionStorage.key(0)
-    const storedVal = window.sessionStorage.getItem(storedKey)
-    expect(storedKey).toMatch(/^sponsor_claim_pending_[0-9a-f]{64}$/)
-    expect(storedKey).not.toContain(rawToken)
-    expect(storedVal).not.toContain(rawToken)
-    expect(storedVal).not.toContain('Ana Secret')
-    expect(storedVal).not.toContain('ana-secret@test.com')
-    expect(storedVal).not.toContain('671-555-9999')
-    expect(JSON.parse(storedVal)).toEqual({ pending: true, key: submittedKey })
+    // Verify sessionStorage has non-PII token and package markers with ZERO PII and ZERO raw token
+    expect(window.sessionStorage.length).toBe(2)
+    const storedKeys = [window.sessionStorage.key(0), window.sessionStorage.key(1)].sort()
+    const tokenStorageKey = storedKeys.find(k => k.startsWith('sponsor_claim_pending_'))
+    const pkgStorageKey = storedKeys.find(k => k.startsWith('sponsor_claim_pkg_'))
+    expect(tokenStorageKey).toMatch(/^sponsor_claim_pending_[0-9a-f]{64}$/)
+    expect(pkgStorageKey).toMatch(/^sponsor_claim_pkg_[0-9a-f]{64}$/)
+    for (const k of [tokenStorageKey, pkgStorageKey]) {
+      const storedVal = window.sessionStorage.getItem(k)
+      expect(k).not.toContain(rawToken)
+      expect(storedVal).not.toContain(rawToken)
+      expect(storedVal).not.toContain('Ana Secret')
+      expect(storedVal).not.toContain('ana-secret@test.com')
+      expect(storedVal).not.toContain('671-555-9999')
+      expect(JSON.parse(storedVal)).toEqual({ pending: true, key: submittedKey })
+    }
 
     // Simulate reload: unmount and remount with the same token
     // Lookup sends the non-PII idempotency_key and resolves the blind receipt directly!
@@ -747,6 +825,55 @@ describe('SponsorClaimPage', () => {
     expect(screen.getByText('GA (Night 2)')).toBeTruthy()
   })
 
+  it('disambiguates visible labels and aria-labels by local date/time when two events share the same title', async () => {
+    window.location.hash = '#token=same-title-events-token'
+    const sameTitleLookup = {
+      ...lookupResponse,
+      lines: [
+        {
+          allocation_id: 10,
+          ticket_type_id: 1,
+          ticket_type_name: 'GA',
+          event_id: 1,
+          event_title: 'Summer Show',
+          event_starts_at: '2026-07-10T09:00:00Z',
+          event_timezone: 'Pacific/Guam',
+          quantity_available: 5,
+          per_type_cap: null,
+        },
+        {
+          allocation_id: 11,
+          ticket_type_id: 2,
+          ticket_type_name: 'GA',
+          event_id: 2,
+          event_title: 'Summer Show',
+          event_starts_at: '2026-07-11T09:00:00Z',
+          event_timezone: 'Pacific/Guam',
+          quantity_available: 5,
+          per_type_cap: null,
+        },
+      ],
+    }
+    apiClient.post.mockResolvedValueOnce({ data: sameTitleLookup })
+
+    mount()
+    await waitFor(() => expect(screen.getAllByText(/GA \(Summer Show · /)).toHaveLength(2))
+
+    const labels = screen.getAllByText(/GA \(Summer Show · /).map(el => el.textContent)
+    expect(labels[0]).not.toBe(labels[1])
+    expect(labels[0]).toContain('Jul 10, 2026')
+    expect(labels[1]).toContain('Jul 11, 2026')
+
+    const inputs = screen.getAllByRole('spinbutton')
+    expect(inputs).toHaveLength(2)
+    const ariaLabels = inputs.map(input => input.getAttribute('aria-label'))
+    expect(ariaLabels[0]).not.toBe(ariaLabels[1])
+    expect(ariaLabels[0]).toContain('Summer Show')
+    expect(ariaLabels[0]).toContain('Jul 10, 2026')
+    expect(ariaLabels[1]).toContain('Summer Show')
+    expect(ariaLabels[1]).toContain('Jul 11, 2026')
+  })
+
   it('blocks claim submission and shows localized error when sessionStorage.setItem fails', async () => {
     window.location.hash = '#token=storage-blocked-token'
     apiClient.post.mockResolvedValueOnce({ data: lookupResponse })
@@ -779,6 +906,7 @@ describe('SponsorClaimPage', () => {
     const { createHash } = await import('node:crypto')
     const rawToken = 'fallback-sha256-token-123'
     const expectedKey = `sponsor_claim_pending_${createHash('sha256').update(`sponsor-claim-pending:${rawToken}`).digest('hex')}`
+    const expectedPkgKey = `sponsor_claim_pkg_${createHash('sha256').update(`pkg:${lookupResponse.package.id}`).digest('hex')}`
 
     window.location.hash = `#token=${rawToken}`
     apiClient.post
@@ -801,10 +929,10 @@ describe('SponsorClaimPage', () => {
       await user.click(screen.getByText('Claim Tickets'))
 
       await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
-      expect(window.sessionStorage.length).toBe(1)
-      expect(window.sessionStorage.key(0)).toBe(expectedKey)
+      expect(window.sessionStorage.length).toBe(2)
       const submittedKey = apiClient.post.mock.calls[1][1].idempotency_key
       expect(JSON.parse(window.sessionStorage.getItem(expectedKey))).toEqual({ pending: true, key: submittedKey })
+      expect(JSON.parse(window.sessionStorage.getItem(expectedPkgKey))).toEqual({ pending: true, key: submittedKey })
     } finally {
       Object.defineProperty(globalThis, 'crypto', { value: originalCrypto, configurable: true })
     }
@@ -998,7 +1126,7 @@ describe('SponsorClaimPage', () => {
     }
   })
 
-  it('treats corrupt non-empty sessionStorage marker conservatively as unreadable rather than overwriting it', async () => {
+  it('treats corrupt non-empty sessionStorage marker conservatively with organizer guidance and no Try again or Check status button', async () => {
     const { createHash } = await import('node:crypto')
     const rawToken = 'corrupt-marker-token'
     const storageKey = `sponsor_claim_pending_${createHash('sha256').update(`sponsor-claim-pending:${rawToken}`).digest('hex')}`
@@ -1008,11 +1136,119 @@ describe('SponsorClaimPage', () => {
 
     mount()
     await waitFor(() => expect(
-      screen.getByText(/Browser session storage is required to safely claim tickets/)
+      screen.getByText(/cannot verify the status of a previous claim attempt in this tab/i)
     ).toBeTruthy())
     expect(screen.queryByPlaceholderText('Full name')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Check previous claim status' })).toBeNull()
     expect(apiClient.post).not.toHaveBeenCalled()
     expect(window.sessionStorage.getItem(storageKey)).toBe('{corrupt-json')
+  })
+
+  it('treats keyless {"pending":true} marker as corrupt with organizer guidance, preserving marker and showing no retry/check buttons', async () => {
+    const { createHash } = await import('node:crypto')
+    const rawToken = 'keyless-marker-token'
+    const storageKey = `sponsor_claim_pending_${createHash('sha256').update(`sponsor-claim-pending:${rawToken}`).digest('hex')}`
+
+    window.sessionStorage.setItem(storageKey, JSON.stringify({ pending: true }))
+    window.location.hash = `#token=${rawToken}`
+
+    mount()
+    await waitFor(() => expect(
+      screen.getByText(/cannot verify the status of a previous claim attempt in this tab/i)
+    ).toBeTruthy())
+    expect(screen.queryByPlaceholderText('Full name')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Check previous claim status' })).toBeNull()
+    expect(apiClient.post).not.toHaveBeenCalled()
+    expect(window.sessionStorage.getItem(storageKey)).toBe(JSON.stringify({ pending: true }))
+  })
+
+  it('preserves unresolved pending-attempt guard across link rotation for the same package while allowing a different package to open normally', async () => {
+    const { createHash } = await import('node:crypto')
+    const linkAToken = 'rotated-link-a-token'
+    const linkBToken = 'rotated-link-b-token'
+    const linkCToken = 'different-package-c-token'
+    const pkgOneStorageKey = `sponsor_claim_pkg_${createHash('sha256').update('pkg:1').digest('hex')}`
+
+    const pkgTwoLookup = {
+      ...lookupResponse,
+      package: { id: 2, name: 'Other Pkg', sponsor_name: 'Other Corp' },
+      lines: [{ allocation_id: 20, ticket_type_id: 2, ticket_type_name: 'VIP', event_id: 2, quantity_available: 4, per_type_cap: null }],
+    }
+
+    apiClient.post
+      // 1. Link A initial lookup + lost submit
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockRejectedValueOnce(new Error('Network Timeout'))
+      // 2. Link B (same package 1) initial lookup + automatic recovery lookup returning unknown
+      .mockResolvedValueOnce({ data: lookupResponse })
+      .mockResolvedValueOnce({
+        data: {
+          ...lookupResponse,
+          pending_attempt: { status: 'unknown' },
+        },
+      })
+      // 3. Link C (different package 2) initial lookup + normal submit
+      .mockResolvedValueOnce({ data: pkgTwoLookup })
+      .mockResolvedValueOnce({ data: receiptResponse })
+
+    // Step 1: Submit on link A and lose response -> package 1 marker persisted
+    window.location.hash = `#token=${linkAToken}`
+    const mountA = mount()
+    const user = userEvent.setup()
+
+    await waitFor(() => expect(screen.getByPlaceholderText('Full name')).toBeTruthy())
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ana Cruz')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
+
+    const keyFromLinkA = apiClient.post.mock.calls[1][1].idempotency_key
+    expect(JSON.parse(window.sessionStorage.getItem(pkgOneStorageKey))).toEqual({ pending: true, key: keyFromLinkA })
+
+    // Step 2: Organizer rotates link A -> link B for the SAME package.id = 1
+    mountA.unmount()
+    window.location.hash = `#token=${linkBToken}`
+    const mountB = mount()
+
+    await waitFor(() => expect(
+      screen.getByText(/could not be verified with this link/i)
+    ).toBeTruthy())
+
+    // Recovery lookup ran automatically with link B + link A's key
+    expect(apiClient.post.mock.calls[2][0]).toBe('/sponsor_claims/lookup')
+    expect(apiClient.post.mock.calls[2][1]).toEqual({ token: linkBToken })
+    expect(apiClient.post.mock.calls[3][0]).toBe('/sponsor_claims/lookup')
+    expect(apiClient.post.mock.calls[3][1]).toEqual({ token: linkBToken, idempotency_key: keyFromLinkA })
+
+    // Form stays locked, no Check status button (receipts stay bound to original link), package marker preserved
+    expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Claim Tickets' }).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Check previous claim status' })).toBeNull()
+    expect(JSON.parse(window.sessionStorage.getItem(pkgOneStorageKey))).toEqual({ pending: true, key: keyFromLinkA })
+
+    // Programmatic submit on link B cannot fire POST /sponsor_claims
+    fireEvent.submit(screen.getByRole('button', { name: 'Claim Tickets' }).closest('form'))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(apiClient.post).toHaveBeenCalledTimes(4)
+
+    // Step 3: Link C for a DIFFERENT package (id: 2) opens normally and can submit cleanly
+    mountB.unmount()
+    window.location.hash = `#token=${linkCToken}`
+    mount()
+
+    await waitFor(() => expect(screen.getByText(/Other Corp .* Other Pkg/)).toBeTruthy())
+    expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(false)
+    expect(screen.queryByRole('alert')).toBeNull()
+    await user.type(screen.getByPlaceholderText('Full name'), 'Ben Reyes')
+    await user.type(screen.getByPlaceholderText('Email address'), 'ben@test.com')
+    await user.click(screen.getByText('Claim Tickets'))
+    await waitFor(() => expect(screen.getByText('Tickets claimed successfully!')).toBeTruthy())
+    expect(apiClient.post.mock.calls[5][0]).toBe('/sponsor_claims')
+    expect(apiClient.post.mock.calls[5][1].token).toBe(linkCToken)
+    // Package 1 marker is still preserved untouched
+    expect(JSON.parse(window.sessionStorage.getItem(pkgOneStorageKey))).toEqual({ pending: true, key: keyFromLinkA })
   })
 
   it('trims fragment token so trailing %20 and canonical links share the same recovery marker', async () => {
@@ -1143,8 +1379,11 @@ describe('SponsorClaimPage', () => {
     await waitFor(() => expect(screen.getByText('Claiming...')).toBeTruthy())
 
     const attemptAKey = apiClient.post.mock.calls[1][1].idempotency_key
-    const storageKey = window.sessionStorage.key(0)
+    const keysA = [window.sessionStorage.key(0), window.sessionStorage.key(1)]
+    const storageKey = keysA.find(k => k.startsWith('sponsor_claim_pending_'))
+    const pkgStorageKey = keysA.find(k => k.startsWith('sponsor_claim_pkg_'))
     expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: attemptAKey })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({ pending: true, key: attemptAKey })
 
     // Claimant navigates away and returns -> recovery sees not_issued for A, clears A, claimant submits Attempt B
     firstMount.unmount()
@@ -1158,8 +1397,9 @@ describe('SponsorClaimPage', () => {
     const attemptBKey = apiClient.post.mock.calls[3][1].idempotency_key
     expect(attemptBKey).not.toBe(attemptAKey)
     expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: attemptBKey })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({ pending: true, key: attemptBKey })
 
-    // Now Attempt A's delayed attempt_not_issued refusal arrives -> MUST NOT clear Attempt B's marker or show A's error!
+    // Now Attempt A's delayed attempt_not_issued refusal arrives -> MUST NOT clear Attempt B's markers or show A's error!
     rejectAttemptA({
       response: {
         status: 422,
@@ -1169,6 +1409,7 @@ describe('SponsorClaimPage', () => {
     await new Promise(resolve => setTimeout(resolve, 20))
 
     expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: attemptBKey })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({ pending: true, key: attemptBKey })
     expect(screen.queryByText('Not enough tickets for Attempt A')).toBeNull()
     expect(screen.getByText('Claiming...')).toBeTruthy()
 
@@ -1290,20 +1531,24 @@ describe('SponsorClaimPage', () => {
     await user.type(screen.getByPlaceholderText('Email address'), 'ana@test.com')
     await user.click(screen.getByText('Claim Tickets'))
 
-    // Lost response -> form locked with durable marker in sessionStorage
+    // Lost response -> form locked with durable markers in sessionStorage
     await waitFor(() => expect(screen.getByRole('note')).toBeTruthy())
     const originalKey = apiClient.post.mock.calls[1][1].idempotency_key
-    expect(window.sessionStorage.length).toBe(1)
-    const storageKey = window.sessionStorage.key(0)
+    expect(window.sessionStorage.length).toBe(2)
+    const conflictKeys = [window.sessionStorage.key(0), window.sessionStorage.key(1)]
+    const storageKey = conflictKeys.find(k => k.startsWith('sponsor_claim_pending_'))
+    const pkgStorageKey = conflictKeys.find(k => k.startsWith('sponsor_claim_pkg_'))
     expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: originalKey })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({ pending: true, key: originalKey })
 
-    // Same-key retry gets 409 claim_conflict -> marker MUST remain in sessionStorage and form stays locked
+    // Same-key retry gets 409 claim_conflict -> markers MUST remain in sessionStorage and form stays locked
     await user.click(screen.getByText('Claim Tickets'))
     await waitFor(() => expect(screen.getByText('This claim key was used with different details.')).toBeTruthy())
     expect(screen.getByPlaceholderText('Full name').closest('fieldset').disabled).toBe(true)
     expect(screen.getByRole('button', { name: 'Check previous claim status' })).toBeTruthy()
-    expect(window.sessionStorage.length).toBe(1)
+    expect(window.sessionStorage.length).toBe(2)
     expect(JSON.parse(window.sessionStorage.getItem(storageKey))).toEqual({ pending: true, key: originalKey })
+    expect(JSON.parse(window.sessionStorage.getItem(pkgStorageKey))).toEqual({ pending: true, key: originalKey })
 
     // Simulate reload (unmount & remount) -> MUST send originalKey to /sponsor_claims/lookup instead of opening an ordinary form
     firstMount.unmount()

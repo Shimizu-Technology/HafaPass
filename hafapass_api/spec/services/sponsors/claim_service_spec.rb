@@ -65,6 +65,9 @@ RSpec.describe Sponsors::ClaimService do
       expect(result.package[:name]).to eq("Acme Pkg")
       expect(result.lines.size).to eq(1)
       expect(result.lines.first[:allocation_id]).to eq(hold.id)
+      expect(result.lines.first[:ticket_type_id]).to eq(type.id)
+      expect(result.lines.first[:event_starts_at]).to eq(event.starts_at&.iso8601)
+      expect(result.lines.first[:event_timezone]).to eq(event.timezone.presence || "Pacific/Guam")
       expect(result.lines.first[:quantity_available]).to eq(10)
       expect(result.deadline).to eq(package.claim_deadline_at.iso8601)
     end
@@ -100,8 +103,11 @@ RSpec.describe Sponsors::ClaimService do
       expect { lookup(link.raw_token) }.to raise_error(Sponsors::PackageManager::Invalid, /not available/)
     end
 
-    it "excludes deactivated required waivers while keeping active published required waivers visible" do
+    it "excludes deactivated required waivers while keeping active published required waivers with ticket_type_ids visible" do
+      vip_type = create(:ticket_type, event: event, name: "VIP", price_cents: 9000, quantity_available: 10)
       active_waiver = create(:event_waiver, event: event, title: "Active Waiver", required: true, active: true)
+      scoped_waiver = create(:event_waiver, event: event, title: "VIP Waiver", required: true, active: true,
+        ticket_type_ids: [vip_type.id])
       create(:event_waiver, event: event, title: "Inactive Waiver", required: true, active: false)
       create(:event_waiver, event: event, title: "Optional Waiver", required: false, active: true)
       hold = hold_for
@@ -111,7 +117,8 @@ RSpec.describe Sponsors::ClaimService do
       result = lookup(link.raw_token)
 
       expect(result.waiver_requirements).to eq([
-        { event_id: event.id, waiver_id: active_waiver.id, title: "Active Waiver" }
+        { event_id: event.id, waiver_id: active_waiver.id, title: "Active Waiver", ticket_type_ids: [] },
+        { event_id: event.id, waiver_id: scoped_waiver.id, title: "VIP Waiver", ticket_type_ids: [vip_type.id] }
       ])
     end
 
@@ -1461,6 +1468,48 @@ RSpec.describe Sponsors::ClaimService do
         # Outer caller transaction must still be healthy (not PG::InFailedSqlTransaction)
         expect(SponsorClaim.where(sponsor_package_id: package.id).count).to eq(1)
       end
+    end
+
+    it "rolls back only the issuance savepoint on a later recipient failure inside an outer joinable transaction and releases the lease" do
+      hold = hold_for(quantity: 5)
+      link_and_open!(hold)
+      link = create_claim_link!
+      recipients_list = [
+        recipient("Ana", "ana@test.com", [hold, 2]),
+        recipient("Ben", "ben@test.com", [hold, 1])
+      ]
+
+      complete_calls = 0
+      allow(Commerce::OrderLifecycle).to receive(:complete!).and_wrap_original do |orig, *args, **kwargs|
+        complete_calls += 1
+        travel(2.minutes) if complete_calls == 2
+        orig.call(*args, **kwargs)
+      end
+
+      rescued_error = nil
+      ActiveRecord::Base.transaction(joinable: true) do
+        begin
+          claim(link.raw_token, key: "outer-tx-second-recipient-fail", recipients: recipients_list)
+        rescue Commerce::OrderCreator::TransientCheckoutError => e
+          rescued_error = e
+        end
+
+        # Outer transaction remains healthy and sees zero persisted recipient orders
+        expect(Order.where(source: "sponsor_claim").count).to eq(0)
+      end
+
+      expect(rescued_error).to be_a(Commerce::OrderCreator::TransientCheckoutError)
+      expect(Order.where(source: "sponsor_claim").count).to eq(0)
+      expect(Ticket.count).to eq(0)
+      expect(hold.reload.issued_quantity).to eq(0)
+
+      claim_record = SponsorClaim.find_by!(
+        sponsor_package_id: package.id,
+        claim_key_digest: described_class.claim_key_digest_for(package, "outer-tx-second-recipient-fail")
+      )
+      expect(claim_record).to be_status_processing
+      expect(claim_record.lease_owner_digest).to be_nil
+      expect(claim_record.lease_expires_at).to be_nil
     end
   end
 end

@@ -182,8 +182,10 @@ module Sponsors
           next nil if available <= 0
 
           { allocation_id: allocation.id, ticket_type_id: tt.id, ticket_type_name: tt.name,
-            event_id: tt.event_id, event_title: tt.event.title, quantity_available: available,
-            per_type_cap: line.per_type_cap }
+            event_id: tt.event_id, event_title: tt.event.title,
+            event_starts_at: tt.event.starts_at&.iso8601,
+            event_timezone: tt.event.timezone.presence || "Pacific/Guam",
+            quantity_available: available, per_type_cap: line.per_type_cap }
         end.compact
 
         age_reqs = resolve_age_requirements(package)
@@ -212,7 +214,8 @@ module Sponsors
       def resolve_waiver_requirements(package)
         event_ids = package.selling_events.pluck(:id)
         EventWaiver.published.where(event_id: event_ids, required: true).map do |waiver|
-          { event_id: waiver.event_id, waiver_id: waiver.id, title: waiver.title }
+          { event_id: waiver.event_id, waiver_id: waiver.id, title: waiver.title,
+            ticket_type_ids: Array(waiver.ticket_type_ids) }
         end
       end
     end
@@ -493,7 +496,7 @@ module Sponsors
 
     def lock_claim_issuance!(manager, claim, package, link, allocation_ids)
       Passes::Locking.with_lock_retry do
-        SponsorClaim.transaction do
+        SponsorClaim.transaction(requires_new: true) do
           locked_claim = SponsorClaim.lock.find_by(id: claim.id)
           raise PackageManager::Invalid, "Claim lease expired." unless locked_claim&.owns_lease?(@lease_owner_digest)
 

@@ -745,9 +745,68 @@ RSpec.describe "Sponsor Claims API", type: :request do
       end
     end
 
+    it "returns JSON 400 Bad Request when Rack rejects a malformed form-encoded body with ParameterTypeError" do
+      _hold, _link = setup_package!
+
+      with_env(
+        "RACK_ATTACK_SPONSOR_CLAIM_LOOKUP_PER_IP_10M" => "100",
+        "RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_IP_10M" => "100"
+      ) do
+        post "/api/v1/sponsor_claims/lookup",
+          params: "a=1&a[]=2",
+          headers: { "CONTENT_TYPE" => "application/x-www-form-urlencoded", "REMOTE_ADDR" => "198.51.100.68" }
+        expect(response).to have_http_status(:bad_request)
+        expect(response.parsed_body).to eq({ "error" => "Invalid request body." })
+        expect(response.headers["Cache-Control"]).to include("no-store")
+        expect(response.headers["Referrer-Policy"]).to eq("no-referrer")
+        expect(SponsorClaim.count).to eq(0)
+
+        post "/api/v1/sponsor_claims",
+          params: "a=1&a[]=2",
+          headers: { "CONTENT_TYPE" => "application/x-www-form-urlencoded", "REMOTE_ADDR" => "198.51.100.69" }
+        expect(response).to have_http_status(:bad_request)
+        expect(response.parsed_body).to eq({ "error" => "Invalid request body." })
+        expect(response.headers["Cache-Control"]).to include("no-store")
+        expect(response.headers["Referrer-Policy"]).to eq("no-referrer")
+        expect(SponsorClaim.count).to eq(0)
+      end
+    end
+
     it "counts malformed and oversized bodies against the IP budget and returns 429 without reading or parsing bodies once over IP limit" do
       _hold, link = setup_package!
       raw_token = link.raw_token
+
+      counting_io_class = Class.new do
+        attr_reader :read_count
+
+        def initialize(payload)
+          @io = StringIO.new(payload)
+          @read_count = 0
+        end
+
+        def read(*args)
+          @read_count += 1
+          @io.read(*args)
+        end
+
+        def gets(*args)
+          @read_count += 1
+          @io.gets(*args)
+        end
+
+        def each(&block)
+          @read_count += 1
+          @io.each(&block)
+        end
+
+        def rewind
+          @io.rewind
+        end
+
+        def size
+          @io.size
+        end
+      end
 
       with_env(
         "RACK_ATTACK_SPONSOR_CLAIM_SUBMIT_PER_IP_10M" => "2",
@@ -767,30 +826,39 @@ RSpec.describe "Sponsor Claims API", type: :request do
           headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.70" }
         expect(response).to have_http_status(:content_too_large)
 
-        # 3rd request from the same IP hits 429 BEFORE SponsorClaimBodyLimit inspects or parses JSON
+        # 3rd request from the same IP hits 429 BEFORE reading rack.input or parsing JSON
+        over_budget_submit_body = { token: raw_token, padding: "z" * 1_000_000 }.to_json
+        over_budget_submit_io = counting_io_class.new(over_budget_submit_body)
         expect(SponsorClaimBodyLimit).not_to receive(:inspect_request!)
         expect(JSON).not_to receive(:parse)
         post "/api/v1/sponsor_claims",
-          params: { token: raw_token, padding: "z" * 1_000_000 }.to_json,
-          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.70" }
+          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.70" },
+          env: { "rack.input" => over_budget_submit_io, "CONTENT_LENGTH" => over_budget_submit_body.bytesize.to_s }
         expect(response).to have_http_status(:too_many_requests)
+        expect(over_budget_submit_io.read_count).to eq(0)
 
-        # Lookup: 2 malformed requests consume the 2-request lookup IP budget; 3rd gets 429 without parsing
+        # Lookup: 2 malformed requests consume the 2-request lookup IP budget; 3rd gets 429 without reading rack.input
         RSpec::Mocks.space.proxy_for(SponsorClaimBodyLimit).reset
         RSpec::Mocks.space.proxy_for(JSON).reset
         2.times do
+          in_budget_lookup_body = '{"bad":'
+          in_budget_lookup_io = counting_io_class.new(in_budget_lookup_body)
           post "/api/v1/sponsor_claims/lookup",
-            params: '{"bad":',
-            headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.71" }
+            headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.71" },
+            env: { "rack.input" => in_budget_lookup_io, "CONTENT_LENGTH" => in_budget_lookup_body.bytesize.to_s }
           expect(response).to have_http_status(:bad_request)
+          expect(in_budget_lookup_io.read_count).to be > 0
         end
 
+        over_budget_lookup_body = { token: raw_token }.to_json
+        over_budget_lookup_io = counting_io_class.new(over_budget_lookup_body)
         expect(SponsorClaimBodyLimit).not_to receive(:inspect_request!)
         expect(JSON).not_to receive(:parse)
         post "/api/v1/sponsor_claims/lookup",
-          params: { token: raw_token }.to_json,
-          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.71" }
+          headers: { "CONTENT_TYPE" => "application/json", "REMOTE_ADDR" => "198.51.100.71" },
+          env: { "rack.input" => over_budget_lookup_io, "CONTENT_LENGTH" => over_budget_lookup_body.bytesize.to_s }
         expect(response).to have_http_status(:too_many_requests)
+        expect(over_budget_lookup_io.read_count).to eq(0)
       end
     end
   end

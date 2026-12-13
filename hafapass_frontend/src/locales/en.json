@@ -3030,11 +3030,13 @@
     "claimInProgress": "This claim is being processed. Please wait a moment and try again.",
     "pendingRecovery": "Your previous claim attempt may still be processing. Retry now to recover its status before making any edits.",
     "reloadGuardNotice": "A previous claim submission in this tab may still be processing. Check its status before starting a new claim.",
+    "unknownPendingStatus": "A previous claim attempt for this package could not be verified with this link—it may have already been issued using an earlier link. Please contact the organizer to confirm whether tickets were issued before submitting another claim.",
     "checkPreviousStatus": "Check previous claim status",
     "retryRefresh": "Retry refresh",
     "quantityLabel": "{{ticketType}} quantity for {{recipient}}",
     "quantityLabelWithEvent": "{{ticketType}} ({{event}}) quantity for {{recipient}}",
     "storageRequired": "Browser session storage is required to safely claim tickets without duplicate issuance. Enable session storage or allow site storage and try again.",
+    "corruptMarker": "We cannot verify the status of a previous claim attempt in this tab. Please contact the organizer to confirm whether tickets were already issued before trying again.",
     "recipientNameRequired": "Recipient {{n}} needs a name.",
     "recipientEmailRequired": "Recipient {{n}} needs a valid email address."
   }
