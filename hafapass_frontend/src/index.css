@@ -654,16 +654,6 @@
    animation off with every other animation above. */
 .route-fade { animation: ticket-fade 150ms ease-out; }
 
-/* Loading feedback. The whole-route wordmark dims gently only when loading
-   takes long enough to notice. Under reduced motion, spinners and skeletons
-   pulse in place instead of freezing, so progress still shows. */
-@keyframes loading-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
-.page-loading-mark { animation: loading-pulse 1.6s ease-in-out 400ms infinite; }
-@media (prefers-reduced-motion: reduce) {
-  .page-loading-mark { animation: loading-pulse 1.6s ease-in-out 400ms infinite !important; }
-  [class*="animate-spin"], .animate-pulse { animation: loading-pulse 1.2s ease-in-out infinite !important; }
-}
-
 /* Focus on dark surfaces. The teal ring disappears on brand-950, so dark
    surfaces (hero, title bands, Host dark sections, ticket page, footer, the
    dark header) switch to aqua. .bg-brand-950 counts as dark automatically;
@@ -685,6 +675,15 @@
    stub; Bricolage Grotesque for display type. Organizer, admin, scanner, box
    office and checkout never carry the class, so nothing here reaches them.
    Direction: out/pass/art-direction.md in the Dec 17 design bundle. */
+@font-face {
+  font-family: "HafaPass Poster";
+  src: url("./fonts/bricolage-public-latin.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  font-stretch: 82%;
+  unicode-range: U+0020-007E, U+00A0-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+0304, U+2000-206F, U+20AC, U+2122, U+2212;
+}
 .pass-public .font-display {
   font-family: theme('fontFamily.poster');
   font-stretch: 82%;
@@ -871,7 +870,15 @@
   .stub-row:hover .stub-row-go { background: theme('colors.ink.DEFAULT'); border-color: theme('colors.ink.DEFAULT'); color: #ffffff; transform: translateX(2px); }
   .stub-row:hover .stub-row-title { color: theme('colors.brand.800'); }
 }
+
+/* Loading feedback. The whole-route wordmark dims gently only when loading
+   takes long enough to notice. Under reduced motion, spinners and skeletons
+   pulse in place instead of freezing, so progress still shows. */
+@keyframes loading-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+.page-loading-mark { animation: loading-pulse 1.6s ease-in-out 400ms infinite; }
 @media (prefers-reduced-motion: reduce) {
+  .page-loading-mark { animation: loading-pulse 1.6s ease-in-out 400ms infinite !important; }
+  [class*="animate-spin"], .animate-pulse { animation: loading-pulse 1.2s ease-in-out infinite !important; }
   .stub-row-go { transition: none; }
   .stub-row:hover .stub-row-go { transform: none; }
 }

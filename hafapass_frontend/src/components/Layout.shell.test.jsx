@@ -6,10 +6,10 @@ import Layout from './Layout'
 
 vi.mock('./Navbar', () => ({ default: () => <nav aria-label="Navbar stub" /> }))
 vi.mock('./Footer', () => ({
-  default: () => <footer>Marketing footer</footer>,
+  default: () => <footer>Account footer</footer>,
   WorkspaceFooter: () => <footer>Workspace footer</footer>,
 }))
-vi.mock('./AccountFooter', () => ({ default: () => <footer>Account footer</footer> }))
+vi.mock('./PublicFooter', () => ({ default: () => <footer>Marketing footer</footer> }))
 vi.mock('./EnvironmentBanner', () => ({ default: () => null }))
 beforeEach(() => { window.scrollTo = vi.fn() })
 

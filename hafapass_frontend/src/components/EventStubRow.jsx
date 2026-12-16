@@ -38,7 +38,7 @@ export default function EventStubRow({ event, content, hasArtwork, onArtworkErro
           <div className="stub-row-art aspect-video">
             <img
               src={event.cover_image_url}
-              alt=""
+              alt={content.title}
               width="1600"
               height="900"
               loading="lazy"

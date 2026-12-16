@@ -3,7 +3,7 @@ import { Suspense, useEffect, useRef, useState } from 'react'
 import { useLocation, useOutlet } from 'react-router-dom'
 import Navbar from './Navbar'
 import Footer, { WorkspaceFooter } from './Footer'
-import AccountFooter from './AccountFooter'
+import PublicFooter from './PublicFooter'
 import EnvironmentBanner from './EnvironmentBanner'
 import DemoPreviewBanner from './DemoPreviewBanner'
 import RouteLoading from './RouteLoading'
@@ -104,7 +104,7 @@ export default function Layout() {
         </Suspense>
       </main>
       {/* HomePage owns its footer; checkout keeps focus on its in-flow legal/support links. */}
-      {!checkout && (workspace ? <WorkspaceFooter /> : !isHomePage && (ticketStock ? <Footer /> : <AccountFooter />))}
+      {!checkout && (workspace ? <WorkspaceFooter /> : !isHomePage && (ticketStock ? <PublicFooter /> : <Footer />))}
     </div>
   )
 }

@@ -5,7 +5,7 @@ import { useState, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ArrowRight, Search, Ticket as TicketIcon } from 'lucide-react'
 import apiClient from '../api/client'
-import Footer from '../components/Footer'
+import PublicFooter from '../components/PublicFooter'
 import SEO from '../components/SEO'
 import Ticket from '../components/Ticket'
 import HomeHero from '../components/HomeHero'
@@ -347,7 +347,7 @@ export default function HomePage() {
 
           {/* Reserve the complete signup footprint while inventory settles. */}
           <div className={loading ? 'invisible' : undefined} inert={loading ? '' : undefined} aria-hidden={loading || undefined}>
-            <EventAlertsSignup source="home" />
+            <EventAlertsSignup source="home" ticketStock />
           </div>
 
           {/* 6. "Planning an event?" host CTA. */}
@@ -375,7 +375,7 @@ export default function HomePage() {
       </div>
 
       {/* 7. Footer. Home already offers event alerts above, so the footer leaves them out. */}
-      <Footer alerts={false} />
+      <PublicFooter alerts={false} />
     </div>
   )
 }

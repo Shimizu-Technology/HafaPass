@@ -23,7 +23,6 @@
   },
   "dependencies": {
     "@clerk/clerk-react": "^5.61.9",
-    "@fontsource-variable/bricolage-grotesque": "5.3.2",
     "@fontsource-variable/plus-jakarta-sans": "5.3.0",
     "@fontsource-variable/space-grotesk": "5.3.0",
     "@sentry/react": "^10.67.0",
