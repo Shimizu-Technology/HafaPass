@@ -661,7 +661,7 @@ function EventDetailContent() {
   }
 
   return (
-    <div className={`public-listing-min-height${eventAccentStyle ? ' event-customized' : ''}`} style={eventAccentStyle}>
+    <div className={`public-listing-min-height${event.private_preview ? '' : ' pass-event bg-paper'}${eventAccentStyle ? ' event-customized' : ''}`} style={eventAccentStyle}>
       <SEO
         title={event.title}
         description={advertisedDescription}
@@ -679,7 +679,7 @@ function EventDetailContent() {
         {t(closedStatus === 'cancelled' ? 'buyer.EventDetail.cancelledBanner' : 'buyer.EventDetail.postponedBanner')}
       </div>}
       {/* One grid keeps purchasing beside the title on desktop and after the artwork on phones. */}
-      <div className="bg-white">
+      <div className={event.private_preview ? "bg-white" : undefined}>
         <div className={`max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-2 ${onSale ? 'pb-4 lg:pb-8' : 'pb-8'}`}>
                         {/* Back link */}
               <Link to={browseFrom} className="mb-3 flex min-h-11 w-fit items-center gap-1.5 text-sm font-medium text-brand-800 transition-colors hover:text-brand-900">
@@ -687,7 +687,7 @@ function EventDetailContent() {
 
 
           <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-3">
-            <section className="min-w-0 lg:col-span-2">
+            <section className={`min-w-0 lg:col-span-2${event.private_preview ? '' : ' pass-public'}`}>
               {coverImage && (
                 <div className="event-art relative mb-5">
                   <div className="relative aspect-video overflow-hidden rounded-2xl bg-neutral-100 ring-1 ring-black/5">
@@ -837,7 +837,7 @@ function EventDetailContent() {
             </div>}
 
             {/* Main content */}
-            <div className="min-w-0 lg:col-span-2 lg:col-start-1 lg:row-start-2">
+            <div className={`min-w-0 lg:col-span-2 lg:col-start-1 lg:row-start-2${event.private_preview ? '' : ' pass-public'}`}>
               {/* Action buttons */}
               {!event.private_preview && (
                 <ChipRow role="group" ariaLabel={t('eventDetail.eventActions')} bleed="mobile" className="">

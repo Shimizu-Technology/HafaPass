@@ -1,6 +1,11 @@
 import { matchPath } from 'react-router-dom'
 import { isWorkspacePath } from './workspacePath'
 
+// Routes that use the ticket-stock public header and footer.
+export function usesPublicTicketStock(pathname) {
+  return /^\/(?:events(?:\/[^/]+)?|discover|host|orders\/recover)?\/?$/i.test(pathname)
+}
+
 // Single source of truth for private buyer, account, invitation, and auth
 // routes. These carry personal details, credentials, checkout forms, waivers,
 // or auth screens: they stay out of search indexes and carry explicit

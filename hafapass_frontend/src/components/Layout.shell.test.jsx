@@ -9,6 +9,7 @@ vi.mock('./Footer', () => ({
   default: () => <footer>Marketing footer</footer>,
   WorkspaceFooter: () => <footer>Workspace footer</footer>,
 }))
+vi.mock('./AccountFooter', () => ({ default: () => <footer>Account footer</footer> }))
 vi.mock('./EnvironmentBanner', () => ({ default: () => null }))
 beforeEach(() => { window.scrollTo = vi.fn() })
 
@@ -23,10 +24,15 @@ it.each(['/dashboard', '/dashboard/events/6/edit', '/admin', '/admin/users', '/s
   expect(screen.queryByText('Marketing footer')).not.toBeInTheDocument()
 })
 
-it.each(['/events', '/my-tickets', '/dashboards-are-public'])('keeps the marketing footer on public route %s', path => {
+it.each(['/events', '/orders/recover'])('keeps the marketing footer on public route %s', path => {
   mount(path)
   expect(screen.getByText('Marketing footer')).toBeInTheDocument()
   expect(screen.queryByText('Workspace footer')).not.toBeInTheDocument()
+})
+
+it.each(['/my-tickets', '/orders/12/confirmation', '/events/event/preview', '/dashboards-are-public'])('keeps the account footer on %s', path => {
+  mount(path)
+  expect(screen.getByText('Account footer')).toBeInTheDocument()
 })
 
 it('leaves the home page to render its own footer', () => {

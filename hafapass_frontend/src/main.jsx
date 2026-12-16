@@ -1,6 +1,9 @@
 import '@fontsource-variable/plus-jakarta-sans'
 import '@fontsource-variable/plus-jakarta-sans/wght-italic.css'
 import '@fontsource-variable/space-grotesk'
+// Public-page display face (width axis). Browsers fetch it only where public
+// pages set type in it; operational screens keep Space Grotesk.
+import '@fontsource-variable/bricolage-grotesque/wdth.css'
 import './i18n'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'

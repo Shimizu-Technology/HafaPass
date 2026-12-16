@@ -9,7 +9,6 @@ import SEO from '../components/SEO'
 import BuyerTitleBand from '../components/BuyerTitleBand'
 import ChipRow from '../components/ui/ChipRow'
 import { StaggerContainer, StaggerItem } from '../components/ui/ScrollReveal'
-import { EventCardSkeleton } from '../components/ui/Skeleton'
 import useEventCategories from '../hooks/useEventCategories'
 import useContentLanguage from '../hooks/useContentLanguage'
 import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion'
@@ -113,7 +112,7 @@ export default function EventsPage() {
   const showEmptyInventory = !loading && !loadError && inventoryEmpty
 
   return (
-    <div className={`${showEmptyInventory ? '' : 'public-listing-min-height '}bg-surface`}>
+    <div className={`${showEmptyInventory ? '' : 'public-listing-min-height '}pass-public bg-paper`}>
       <SEO
         title={t('buyer.Events.browseEvents')}
         description={t('buyer.Events.discoverWhatsHappeningOnGuamBrowseConcertsNightlife')}
@@ -141,7 +140,7 @@ export default function EventsPage() {
       </div>
 
       {/* Light content area */}
-      <div className="bg-surface min-h-[50vh]">
+      <div className="min-h-[50vh]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
           <h2 className="sr-only">{t('pass.buyer.eventResults')}</h2>
           {/* Responsive discovery filters: two single-line ChipRows at every width */}
@@ -220,8 +219,8 @@ export default function EventsPage() {
           </div>
 
           {loading ? (
-            <div role="status" aria-label={t('buyer.Events.loadingEvents')}><p className="sr-only">{t('buyer.Events.loadingEvents2')}</p><div aria-hidden="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-              {Array.from({ length: 6 }).map((_, i) => <EventCardSkeleton key={i} />)}
+            <div role="status" aria-label={t('buyer.Events.loadingEvents')}><p className="sr-only">{t('buyer.Events.loadingEvents2')}</p><div aria-hidden="true" className="stub-list">
+              {Array.from({ length: 3 }).map((_, i) => <div key={i} className="stub-row-ticket animate-pulse motion-reduce:animate-none" />)}
             </div></div>
           ) : loadError ? (
             <div role="alert" className="rounded-2xl border border-neutral-200 bg-white p-6 sm:p-10 text-center">
@@ -230,7 +229,7 @@ export default function EventsPage() {
               <button type="button" onClick={() => setRetry(value => value + 1)} className="btn-primary">{t('buyer.Events.tryAgain')}</button>
             </div>
           ) : events.length === 0 ? (
-            <div className="rounded-xl border border-neutral-200 bg-white px-5 py-8 sm:p-10 text-center">
+            <div className="pass-stock border-t-2 border-dashed border-perforation px-5 py-8 text-center sm:p-10">
               <Ticket aria-hidden="true" className="mx-auto mb-4 h-8 w-8 text-brand-800" />
 
               <h2 className="text-xl font-bold text-neutral-900 mb-2">
@@ -261,8 +260,8 @@ export default function EventsPage() {
 
             </div>
           ) : (
-            <ResultsContainer className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-              {events.map(event => <ResultItem key={event.id}><EventCard event={event} /></ResultItem>)}
+            <ResultsContainer className="stub-list">
+              {events.map(event => <ResultItem key={event.id}><EventCard event={event} variant="stub" /></ResultItem>)}
             </ResultsContainer>
           )}
           {!loading && !loadError && meta.total_pages > 1 && (

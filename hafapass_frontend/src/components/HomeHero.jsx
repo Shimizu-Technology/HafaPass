@@ -64,7 +64,7 @@ export default function HomeHero({
         <div className="min-w-0 lg:pt-4">
           <RiseHeadline
             text={t('pass.home.title')}
-            className="max-w-lg font-display text-[2.5rem] font-bold leading-[1.06] tracking-tight sm:text-5xl lg:text-6xl"
+            className="max-w-xl font-display text-[2.5rem] font-bold leading-[1.0] tracking-tight sm:text-6xl lg:text-[4.5rem]"
           />
           <p className="mt-4 max-w-md text-lg leading-relaxed text-brand-100">
             {t('pass.home.lede')}

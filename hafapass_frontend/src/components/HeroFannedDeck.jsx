@@ -87,7 +87,7 @@ function BrandDefaultTicketFace() {
               <p className="font-display text-base font-bold leading-tight text-neutral-950 sm:text-lg">
                 {t('pass.home.islandWide')}
               </p>
-              <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.1em] text-content-muted">
+              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-content-muted">
                 {t('pass.home.admitOne')}
               </p>
             </div>

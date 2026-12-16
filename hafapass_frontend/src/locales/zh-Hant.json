@@ -139,6 +139,7 @@
     "change": "切換語言，{{language}}"
   },
   "nav": {
+    "brandName": "HåfaPass",
     "admin": "管理後台",
     "dashboard": "儀表板",
     "events": "活動",

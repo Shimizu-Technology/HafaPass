@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import apiClient from '../api/client'
 
 // Self-contained: Home redesign #231 can move this band without changing signup behavior.
-export default function EventAlertsSignup({ source = 'home' }) {
+export default function EventAlertsSignup({ source = 'home', accountFooter = false }) {
   const { t } = useTranslation()
   const id = useId()
   const [email, setEmail] = useState('')
@@ -15,9 +15,18 @@ export default function EventAlertsSignup({ source = 'home' }) {
     try { await apiClient.post('/platform_subscriptions', { email, source, website }); setState('accepted') }
     catch { setState('error') }
   }
-  return <section data-testid={`email-signup-${source}`} className={source === 'footer' ? 'my-6 rounded-2xl border border-white/20 p-4 text-content-inverse sm:p-6' : 'my-6 rounded-2xl border border-neutral-200 bg-white p-4 text-content shadow-card sm:p-6'}>
-    <h2 className="font-display text-lg font-bold">{t('emailBase.signup')}</h2>
-    <p className="my-2 text-sm">{t('emailBase.consent')}</p>
+  const footer = source === 'footer'
+  const sectionStyle = accountFooter
+    ? 'my-6 rounded-2xl border border-white/20 p-4 text-content-inverse sm:p-6'
+    : footer
+      ? 'my-8 border-t border-perforation pt-6 text-ink sm:grid sm:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] sm:gap-x-8'
+      : 'my-10 rounded-[1.25rem] bg-white p-5 text-ink sm:grid sm:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] sm:items-center sm:gap-x-8 sm:p-7'
+  return <section data-testid={`email-signup-${source}`} className={sectionStyle}>
+    <div>
+      <h2 className={accountFooter ? 'font-display text-lg font-bold' : footer ? 'text-base font-bold' : 'font-display text-2xl font-bold'}>{t('emailBase.signup')}</h2>
+      <p className={`my-2 text-sm${accountFooter ? '' : ' text-ink-muted'}`}>{t('emailBase.consent')}</p>
+    </div>
+    <div className={footer && !accountFooter ? 'self-center' : undefined}>
     {/* Both messages reserve their wrapped height before any response. */}
     <div className="grid">
       <p role={state === 'accepted' ? 'status' : undefined} aria-hidden={state !== 'accepted' || undefined} className={`col-start-1 row-start-1 ${state === 'accepted' ? '' : 'invisible'}`}>{t('emailBase.checkInbox')} <span>{email}</span></p>
@@ -29,5 +38,6 @@ export default function EventAlertsSignup({ source = 'home' }) {
     </form>
     </div>
     <p role={state === 'error' ? 'alert' : undefined} aria-hidden={state !== 'error' || undefined} className={`mt-2 text-sm ${state === 'error' ? '' : 'invisible'}`}>{t('emailBase.error')}</p>
+    </div>
   </section>
 }

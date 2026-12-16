@@ -283,6 +283,7 @@
     "waitlistOrganizerConfirmation": "All marketing from {{organization}} has stopped."
   },
   "nav": {
+    "brandName": "HåfaPass",
     "events": "Events",
     "myTickets": "My tickets",
     "dashboard": "Dashboard",
