@@ -5,6 +5,7 @@ import { Search, CalendarPlus, Ticket, X } from 'lucide-react'
 import apiClient from '../api/client'
 import EventCard from '../components/EventCard'
 import EmptyInventory from '../components/EmptyInventory'
+import { TicketTop } from '../components/Ticket'
 import SEO from '../components/SEO'
 import BuyerTitleBand from '../components/BuyerTitleBand'
 import ChipRow from '../components/ui/ChipRow'
@@ -229,8 +230,8 @@ export default function EventsPage() {
               <button type="button" onClick={() => setRetry(value => value + 1)} className="btn-primary">{t('buyer.Events.tryAgain')}</button>
             </div>
           ) : events.length === 0 ? (
-            <div className="pass-stock border-t-2 border-dashed border-perforation px-5 py-8 text-center sm:p-10">
-              <Ticket aria-hidden="true" className="mx-auto mb-4 h-8 w-8 text-brand-800" />
+            <TicketTop className="mx-auto max-w-2xl px-5 py-8 text-center sm:p-10">
+              <p className="pass-label mb-4 flex items-center justify-center gap-2"><Ticket aria-hidden="true" className="h-4 w-4 text-action" />{t('pass.home.admitOne')}</p>
 
               <h2 className="text-xl font-bold text-neutral-900 mb-2">
                 {search || activeCategory !== 'all' || dateRange !== 'upcoming' || price !== 'all' || village ? t('buyer.Events.noMatchingEvents') : t('buyer.Events.noEventsYet')}
@@ -258,7 +259,7 @@ export default function EventsPage() {
               )}
 
 
-            </div>
+            </TicketTop>
           ) : (
             <ResultsContainer className="stub-list">
               {events.map(event => <ResultItem key={event.id}><EventCard event={event} variant="stub" /></ResultItem>)}

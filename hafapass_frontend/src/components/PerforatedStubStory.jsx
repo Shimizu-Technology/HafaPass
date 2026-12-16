@@ -179,12 +179,13 @@ export default function PerforatedStubStory({ event }) {
     section.dataset.mode = 'live'
     sizeQrCanvas(canvasRef.current)
 
-    // Progress follows the pass itself, so phones (pass below the steps) and
-    // desktop (pass beside them) both finish with the whole pass in view.
+    // Finish once the whole pass is in view, or after half a viewport of
+    // travel on short screens where the pass may be taller than that.
     const measureProgress = () => {
       const viewport = window.innerHeight || 1
-      const top = visual.getBoundingClientRect().top
-      return clamp01((viewport * 0.92 - top) / (viewport * 0.5))
+      const { top, height } = visual.getBoundingClientRect()
+      const travel = Math.min(viewport * 0.5, Math.max(viewport * 0.25, height + 32 - viewport * 0.08))
+      return clamp01((viewport * 0.92 - top) / travel)
     }
 
     let target = measureProgress()
@@ -203,7 +204,9 @@ export default function PerforatedStubStory({ event }) {
     }
 
     const onScroll = () => {
-      target = measureProgress()
+      const next = measureProgress()
+      if (next === target) return
+      target = next
       if (!raf) {
         last = performance.now()
         raf = requestAnimationFrame(tick)
@@ -212,6 +215,7 @@ export default function PerforatedStubStory({ event }) {
 
     const onResize = () => {
       sizeQrCanvas(canvasRef.current)
+      renderAt(shown)
       onScroll()
     }
 

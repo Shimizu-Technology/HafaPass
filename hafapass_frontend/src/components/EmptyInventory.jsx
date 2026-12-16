@@ -17,8 +17,8 @@ export default function EmptyInventory({ className = '' }) {
   const { t } = useTranslation()
   return <Ticket className={`text-content ${className}`} stub={<HostingStub />}>
     <div className="home-ticket-content home-ticket-empty px-6 py-6 sm:px-8 sm:py-7">
-      <TicketIcon aria-hidden="true" className="mb-4 h-8 w-8 text-brand-700" />
-      <h2 className="max-w-sm font-display text-2xl font-bold leading-tight sm:text-3xl">{t('pass.home.firstEvents')}</h2>
+      <p className="pass-label flex items-center gap-2"><TicketIcon aria-hidden="true" className="h-4 w-4 text-action" />{t('pass.home.admitOne')}</p>
+      <h2 className="mt-4 max-w-xl font-display text-3xl font-bold leading-tight text-ink sm:text-4xl">{t('pass.home.firstEvents')}</h2>
       <p className="mt-3 max-w-sm leading-relaxed text-content-muted">{t('pass.home.checkBack')}</p>
     </div>
   </Ticket>

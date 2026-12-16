@@ -61,7 +61,7 @@ function BrandDefaultTicketFace() {
           <p className="text-xs font-semibold uppercase tracking-[0.08em] text-brand-800">
             {t('pass.home.brandCardKicker')}
           </p>
-          <p className="mt-1 line-clamp-2 min-h-[2.85rem] font-display text-[1.25rem] font-bold leading-[1.18] tracking-[-0.02em] text-neutral-950 sm:min-h-[3.2rem] sm:text-[1.4rem]">
+          <p className="mt-1 line-clamp-2 min-h-[2lh] text-[1.25rem] font-bold leading-[1.18] tracking-[-0.02em] text-neutral-950 sm:text-[1.4rem]">
             {t('pass.home.brandCardHeadline')}
           </p>
         </div>
@@ -82,7 +82,7 @@ function BrandDefaultTicketFace() {
               <p className="truncate text-xs text-content-muted">{t('pass.home.emailDelivery')}</p>
             </div>
           </div>
-          <div className="mt-auto flex items-center justify-between gap-3 pt-1">
+          <div className="mt-auto flex items-center justify-between gap-2 pt-1 sm:gap-3">
             <div className="min-h-[2.75rem] flex flex-col justify-center">
               <p className="font-display text-base font-bold leading-tight text-neutral-950 sm:text-lg">
                 {t('pass.home.islandWide')}
@@ -91,7 +91,7 @@ function BrandDefaultTicketFace() {
                 {t('pass.home.admitOne')}
               </p>
             </div>
-            <span className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl bg-action px-4 text-sm font-semibold text-white">
+            <span className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl bg-action px-3 text-sm sm:px-4 font-semibold text-white">
               {t('buyer.Home.browseEvents')}
               <ArrowRight aria-hidden="true" className="h-4 w-4 shrink-0" />
             </span>
@@ -145,7 +145,7 @@ function EventDeckTicketFace({ event, isFront, showFace }) {
           <p className="text-xs font-semibold uppercase tracking-[0.08em] text-brand-800">
             {event.is_featured ? t('pass.home.featuredOnGuam') : t('pass.home.nextUpOnGuam')}
           </p>
-          <p className="mt-1 line-clamp-2 min-h-[2.85rem] font-display text-[1.25rem] font-bold leading-[1.18] tracking-[-0.02em] text-neutral-950 [overflow-wrap:anywhere] sm:min-h-[3.2rem] sm:text-[1.4rem]">
+          <p className="mt-1 line-clamp-2 min-h-[2lh] font-display text-[1.25rem] font-bold leading-[1.18] tracking-[-0.02em] text-neutral-950 [overflow-wrap:anywhere] sm:text-[1.4rem]">
             {content.title}
           </p>
         </div>
@@ -164,7 +164,7 @@ function EventDeckTicketFace({ event, isFront, showFace }) {
               <span className="min-w-0 truncate">{place || t('home.guam')}</span>
             </p>
           </div>
-          <div className="mt-auto flex items-center justify-between gap-3 pt-1">
+          <div className="mt-auto flex items-center justify-between gap-2 pt-1 sm:gap-3">
             <div className="min-h-[2.75rem] flex flex-col justify-center">
               {!summary ? (
                 <span className="text-sm font-semibold text-neutral-600">
@@ -186,7 +186,7 @@ function EventDeckTicketFace({ event, isFront, showFace }) {
                 </>
               )}
             </div>
-            <span className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl bg-action px-4 text-sm font-semibold text-white">
+            <span className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl bg-action px-3 text-sm sm:px-4 font-semibold text-white">
               {t('pass.home.seeTickets')}
               <ArrowRight aria-hidden="true" className="h-4 w-4 shrink-0" />
             </span>

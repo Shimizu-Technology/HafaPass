@@ -99,7 +99,7 @@ export default {
         sans: ['"Plus Jakarta Sans Variable"', 'system-ui', '-apple-system', 'sans-serif'],
         display: ['"Space Grotesk Variable"', '"Plus Jakarta Sans Variable"', 'system-ui', 'sans-serif'],
         // Public pages only; applied through `.pass-public .font-display`.
-        poster: ['"Bricolage Grotesque Variable"', '"Plus Jakarta Sans Variable"', 'system-ui', 'sans-serif'],
+        poster: ['"Bricolage Grotesque Variable"', '"Space Grotesk Variable"', '"Plus Jakarta Sans Variable"', 'system-ui', 'sans-serif'],
       },
       transitionTimingFunction: {
         // Strong ease-out for UI feedback: fast start, gentle settle.

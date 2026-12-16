@@ -142,43 +142,46 @@ export default function HomePage() {
   }
 
   const searchForm = (
-    <form role="search" onSubmit={browse} className="hero-search pass-stock p-5 text-content sm:p-6">
-      <label htmlFor="home-event-search" className="mb-2 block text-base font-medium">{t('buyer.Home.eventOrVenue')}</label>
-      <div className="flex gap-3">
-        <div className="relative min-w-0 flex-1">
-          <Search aria-hidden="true" className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-content-muted" />
-          <input
-            id="home-event-search"
-            name="search"
-            type="search"
-            enterKeyHint="search"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder={smUp ? t('buyer.Home.searchEventsAndVenues') : t('nav.searchEvents')}
-            className="input min-h-12 !pl-10 text-base border-neutral-500 hover:border-neutral-600"
-          />
-        </div>
-        <button type="submit" className="btn-primary min-h-12 shrink-0 !px-5">{t('buyer.Home.search')}</button>
-      </div>
-      <div id="home-filters" className="mt-4 hidden grid-cols-1 gap-3 sm:grid sm:grid-cols-2">
-        <div className="min-w-0">
-          <label htmlFor="home-when" className="mb-2 block text-base font-medium">{t('pass.home.when')}</label>
-          <select id="home-when" className="input min-h-12 !pl-3 text-base border-neutral-500 hover:border-neutral-600" value={date} onChange={e => setDate(e.target.value)}>
-            {EVENT_DATES.map(([value, key]) => <option key={value} value={value}>{t(key)}</option>)}
-          </select>
-        </div>
-        <div className="min-w-0">
-          <label htmlFor="home-where" className="mb-2 block text-base font-medium">{t('pass.home.where')}</label>
-          <select id="home-where" className="input min-h-12 !pl-3 text-base border-neutral-500 hover:border-neutral-600" value={village} onChange={e => setVillage(e.target.value)}>
-            <option value="">{t('buyer.Events.allVillages')}</option>
-            {GUAM_VILLAGES.map(item => <option key={item}>{item}</option>)}
-          </select>
-        </div>
-      </div>
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+    <form role="search" onSubmit={browse} className="hero-search text-content">
+      <Ticket stub={<div className="flex flex-wrap items-center justify-between gap-x-4 px-5 py-1 sm:px-6">
         <p className="text-sm text-content-muted">{t('pass.home.guamTime')}</p>
         <FindTicketLink />
-      </div>
+      </div>}>
+        <div className="p-5 sm:p-6">
+          <label htmlFor="home-event-search" className="mb-2 block text-base font-medium">{t('buyer.Home.eventOrVenue')}</label>
+          <div className="flex gap-3">
+            <div className="relative min-w-0 flex-1">
+              <Search aria-hidden="true" className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-content-muted" />
+              <input
+                id="home-event-search"
+                name="search"
+                type="search"
+                enterKeyHint="search"
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                placeholder={smUp ? t('buyer.Home.searchEventsAndVenues') : t('nav.searchEvents')}
+                className="input min-h-12 !pl-10 text-base border-neutral-500 hover:border-neutral-600"
+              />
+            </div>
+            <button type="submit" className="btn-primary min-h-12 shrink-0 !px-5">{t('buyer.Home.search')}</button>
+          </div>
+          <div id="home-filters" className="mt-4 hidden grid-cols-1 gap-3 sm:grid sm:grid-cols-2">
+            <div className="min-w-0">
+              <label htmlFor="home-when" className="mb-2 block text-base font-medium">{t('pass.home.when')}</label>
+              <select id="home-when" className="input min-h-12 !pl-3 text-base border-neutral-500 hover:border-neutral-600" value={date} onChange={e => setDate(e.target.value)}>
+                {EVENT_DATES.map(([value, key]) => <option key={value} value={value}>{t(key)}</option>)}
+              </select>
+            </div>
+            <div className="min-w-0">
+              <label htmlFor="home-where" className="mb-2 block text-base font-medium">{t('pass.home.where')}</label>
+              <select id="home-where" className="input min-h-12 !pl-3 text-base border-neutral-500 hover:border-neutral-600" value={village} onChange={e => setVillage(e.target.value)}>
+                <option value="">{t('buyer.Events.allVillages')}</option>
+                {GUAM_VILLAGES.map(item => <option key={item}>{item}</option>)}
+              </select>
+            </div>
+          </div>
+        </div>
+      </Ticket>
     </form>
   )
 

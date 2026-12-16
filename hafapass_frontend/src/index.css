@@ -438,15 +438,10 @@
    still state is the finished page; motion only plays when the component's
    useMotionOk gate allows it, and the reduced-motion rule above stops the
    rest. Checkout, forms, dashboards and the scanner never use these. */
-.hero-rise-clip { overflow: clip; padding-bottom: 0.12em; margin-bottom: -0.12em; }
 .hero-rise { text-wrap: wrap; }
 @media (max-width: 639px) {
   .hero-rise { font-size: clamp(2rem, calc((100vw - 2rem) * 0.112), 3rem); white-space: pre-line; }
 }
-@media (prefers-reduced-motion: no-preference) {
-  .hero-rise[data-hero-animate="true"] { animation: hero-headline-rise 580ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-}
-@keyframes hero-headline-rise { from { transform: translate3d(0, 26px, 0); } to { transform: translate3d(0, 0, 0); } }
 
 /* Pure CSS replacements for ScrollReveal & TicketPage motion (zero framer-motion). */
 .scroll-reveal,
@@ -725,8 +720,9 @@
   .pass-public .chip-select-wrap:not([data-active="true"]):hover { background: #ffffff; border-color: theme('colors.ink.muted'); }
 }
 
-/* Paper header and event information strip. */
-.pass-navbar.bg-white { background-color: theme('colors.paper.DEFAULT'); border-bottom-color: theme('colors.perforation'); }
+/* Perforation rule under the light header and across event facts. */
+.pass-navbar.bg-white :is(nav, button, a) :is(.lucide-search) { color: theme('colors.ink.muted'); }
+.pass-navbar.bg-white { border-bottom-color: theme('colors.perforation'); }
 .pass-event .event-bento {
   gap: 0;
   border: 0;
@@ -792,17 +788,19 @@
 .stub-row-face {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas: "main art" "buy buy";
+  grid-template-areas: "main main" "buy art";
   column-gap: 0.875rem;
-  row-gap: 0.75rem;
+  row-gap: 0.5rem;
   align-items: start;
-  padding: 0.875rem 1rem 0.875rem 1.125rem;
+  padding: 0.75rem 0.75rem 0.75rem 1rem;
   min-width: 0;
 }
+.stub-row-ticket[data-has-art="false"] .stub-row-face { grid-template-areas: "main main" "buy buy"; }
 .stub-row-main { grid-area: main; }
 .stub-row-art {
   grid-area: art;
-  width: clamp(3.5rem, 15vw, 5.75rem);
+  align-self: end;
+  width: clamp(4.5rem, 24vw, 6.5rem);
   overflow: hidden;
   border-radius: 0.5rem;
   background: theme('colors.paper.deep');
@@ -822,7 +820,7 @@
 .stub-row-venue { min-width: 0; overflow-wrap: anywhere; }
 @media (min-width: 768px) {
   .stub-row-meta { flex-direction: row; flex-wrap: wrap; column-gap: 0.4rem; }
-  .stub-row-venue::before { content: "·"; margin-right: 0.4rem; }
+  span + .stub-row-venue::before { content: "·"; margin-right: 0.4rem; }
 }
 .stub-row-buy {
   grid-area: buy;
@@ -830,7 +828,7 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: 0.75rem;
-  padding-top: 0.75rem;
+  padding-top: 0.5rem;
   border-top: 1px solid #efe9dd;
 }
 .stub-row-price { font-size: 1.1875rem; font-weight: 700; line-height: 1.1; color: theme('colors.ink.DEFAULT'); }
@@ -851,7 +849,8 @@
 }
 @media (max-width: 359px) {
   .stub-row-ticket { --seam: 3.5rem; }
-  .stub-row-face { padding-inline: 0.75rem; column-gap: 0.5rem; }
+  .stub-row-face { padding-inline: 0.625rem; column-gap: 0.5rem; }
+  .stub-row-art { width: 4.25rem; }
 }
 @media (min-width: 768px) {
   .stub-row-ticket { --seam: 5.5rem; min-height: 8.5rem; }
@@ -864,7 +863,7 @@
     padding: 1rem 1.5rem 1rem 1.5rem;
   }
   .stub-row-ticket[data-has-art="false"] .stub-row-face { grid-template-columns: minmax(0, 1fr) minmax(10rem, auto); grid-template-areas: "main buy"; }
-  .stub-row-art { width: 11rem; border-radius: 0.625rem; }
+  .stub-row-art { align-self: center; width: 11rem; border-radius: 0.625rem; }
   .stub-row-title { font-size: 1.5rem; }
   .stub-row-buy { flex-direction: row; align-items: center; justify-content: flex-end; text-align: right; padding-top: 0; border-top: 0; gap: 1.25rem; }
 }
