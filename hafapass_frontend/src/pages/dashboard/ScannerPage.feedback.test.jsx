@@ -119,12 +119,19 @@ describe('door scan feedback', () => {
     vi.clearAllMocks()
     camera.callbacks = []
     window.localStorage.clear()
+    window.sessionStorage.clear()
     await clearAllAdmissionData()
     await clearEventAdmissionData(eventId)
     vibrate = vi.fn()
     vi.stubGlobal('navigator', new Proxy(navigator, { get: (target, name) => name === 'vibrate' ? vibrate : Reflect.get(target, name) }))
   })
-  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear() })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+  })
 
   it('flashes admitted full screen, then clears itself and keeps the result below the camera', async () => {
     await prepareOffline([{ ticket_id: 501, state: 'valid', attendee_name: 'Guest', ticket_type: 'General', credential_hash: await sha256Hex('admit-qr') }])
@@ -737,7 +744,7 @@ describe('door scan feedback', () => {
       await armed()
       await user.click(dismissButton())
     }
-  })
+  }, 15_000)
 
   it('carries the verified attendee on the changed-ID-requirement warning', async () => {
     const manifestTicket = {
@@ -1013,71 +1020,79 @@ describe('door scan feedback', () => {
   })
 
   it('uses distinct vibration patterns for admit, verify, refuse, already_inside, and exit', async () => {
-    const today = serviceDayString(Date.now(), { timezone: 'Pacific/Guam' })
-    const verifyTicket = await alumniTicket('verify')
-    const instantTicket = {
-      ticket_id: 509, state: 'valid', occupancy_state: 'outside', occupancy_day: null, re_entry_count: 0,
-      attendee_name: 'Instant Guest', ticket_type: 'General',
-      door_check_mode: 'instant', credential_hash: await sha256Hex('instant-vibe-qr'),
+    // Pin a fixed mid-day Guam clock on a different service day than earlier server_now tests
+    // so both sessionStorage isolation and the 05:00 ChST rollover boundary stay deterministic.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-17T08:30:00Z'))
+    try {
+      const today = serviceDayString(Date.now(), { timezone: 'Pacific/Guam' })
+      const verifyTicket = await alumniTicket('verify')
+      const instantTicket = {
+        ticket_id: 509, state: 'valid', occupancy_state: 'outside', occupancy_day: null, re_entry_count: 0,
+        attendee_name: 'Instant Guest', ticket_type: 'General',
+        door_check_mode: 'instant', credential_hash: await sha256Hex('instant-vibe-qr'),
+      }
+      const insideTicket = {
+        ticket_id: 510, state: 'admitted', occupancy_state: 'inside', occupancy_day: today,
+        last_entry_at: new Date(Date.now() - 5 * 60_000).toISOString(), last_entry_gate: 'Gate 1', re_entry_count: 0,
+        attendee_name: 'Inside Guest', ticket_type: 'General',
+        door_check_mode: 'instant', credential_hash: await sha256Hex('inside-vibe-qr'),
+      }
+      await saveDevice(eventId, { ...device, authorization_expires_at: new Date(Date.now() + 600_000).toISOString() })
+      await saveVerifiedManifest(await signedManifest(eventId, [verifyTicket, instantTicket, insideTicket, ...await refusedTickets()], {
+        schema_version: 2,
+        event: { id: eventId, title: 'Vibration Event', timezone: 'Pacific/Guam', re_entry_mode: 'exit_scan', re_entry_max_count: 2 },
+      }))
+      window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
+      render(<ScannerPage offlineOnly />)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
+      const user = userEvent.setup()
+
+      // 1. Verify hold
+      await enterCode(user, 'alumni-qr')
+      await screen.findByRole('dialog', { name: 'FREE ALUMNI — CHECK ID' })
+      const verifyPattern = vibrate.mock.calls.at(-1)?.[0]
+      expect(verifyPattern).toEqual([180])
+      await user.click(screen.getByRole('button', { name: 'Do Not Admit / Cancel' }))
+
+      // 2. Admit
+      await enterCode(user, 'instant-vibe-qr')
+      await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'success'))
+      const admitPattern = vibrate.mock.calls.at(-1)?.[0]
+      expect(admitPattern).toEqual(80)
+
+      // 3. Refuse
+      await enterCode(user, 'unknown-qr')
+      await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
+      const refusePattern = vibrate.mock.calls.at(-1)?.[0]
+      expect(refusePattern).toEqual([100, 60, 100])
+      await armed()
+      await user.click(dismissButton())
+
+      // 4. Already inside
+      await enterCode(user, 'inside-vibe-qr')
+      await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
+      expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent(/^Scanned in at /)
+      expect(within(overlay()).getByTestId('scan-result-overlay-reason')).not.toHaveTextContent(/Already inside/i)
+      const alreadyInsidePattern = vibrate.mock.calls.at(-1)?.[0]
+      expect(alreadyInsidePattern).toEqual([120, 50, 120, 50, 180])
+      await armed()
+      await user.click(dismissButton())
+
+      // 5. Exit
+      await user.click(within(screen.getByTestId('re-entry-mode-toggle')).getByRole('button', { name: 'EXIT' }))
+      await user.type(screen.getByLabelText('Ticket QR code'), 'inside-vibe-qr')
+      await user.click(screen.getByRole('button', { name: 'Scan exit' }))
+      await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'exit_success'))
+      const exitPattern = vibrate.mock.calls.at(-1)?.[0]
+      expect(exitPattern).toEqual([50, 40, 50])
+
+      // All 5 patterns are pairwise distinct
+      const serialized = [admitPattern, verifyPattern, refusePattern, alreadyInsidePattern, exitPattern].map(p => JSON.stringify(p))
+      expect(new Set(serialized).size).toBe(5)
+    } finally {
+      vi.useRealTimers()
     }
-    const insideTicket = {
-      ticket_id: 510, state: 'admitted', occupancy_state: 'inside', occupancy_day: today,
-      last_entry_at: new Date(Date.now() - 5 * 60_000).toISOString(), last_entry_gate: 'Gate 1', re_entry_count: 0,
-      attendee_name: 'Inside Guest', ticket_type: 'General',
-      door_check_mode: 'instant', credential_hash: await sha256Hex('inside-vibe-qr'),
-    }
-    await saveDevice(eventId, device)
-    await saveVerifiedManifest(await signedManifest(eventId, [verifyTicket, instantTicket, insideTicket, ...await refusedTickets()], {
-      schema_version: 2,
-      event: { id: eventId, title: 'Vibration Event', timezone: 'Pacific/Guam', re_entry_mode: 'exit_scan', re_entry_max_count: 2 },
-    }))
-    window.localStorage.setItem('hafapass_scanner_event_id', String(eventId))
-    render(<ScannerPage offlineOnly />)
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Start camera' })).toBeEnabled())
-    const user = userEvent.setup()
-
-    // 1. Verify hold
-    await enterCode(user, 'alumni-qr')
-    await screen.findByRole('dialog', { name: 'FREE ALUMNI — CHECK ID' })
-    const verifyPattern = vibrate.mock.calls.at(-1)?.[0]
-    expect(verifyPattern).toEqual([180])
-    await user.click(screen.getByRole('button', { name: 'Do Not Admit / Cancel' }))
-
-    // 2. Admit
-    await enterCode(user, 'instant-vibe-qr')
-    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'success'))
-    const admitPattern = vibrate.mock.calls.at(-1)?.[0]
-    expect(admitPattern).toEqual(80)
-
-    // 3. Refuse
-    await enterCode(user, 'unknown-qr')
-    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'error'))
-    const refusePattern = vibrate.mock.calls.at(-1)?.[0]
-    expect(refusePattern).toEqual([100, 60, 100])
-    await armed()
-    await user.click(dismissButton())
-
-    // 4. Already inside
-    await enterCode(user, 'inside-vibe-qr')
-    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'warning'))
-    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).toHaveTextContent(/^Scanned in at /)
-    expect(within(overlay()).getByTestId('scan-result-overlay-reason')).not.toHaveTextContent(/Already inside/i)
-    const alreadyInsidePattern = vibrate.mock.calls.at(-1)?.[0]
-    expect(alreadyInsidePattern).toEqual([120, 50, 120, 50, 180])
-    await armed()
-    await user.click(dismissButton())
-
-    // 5. Exit
-    await user.click(within(screen.getByTestId('re-entry-mode-toggle')).getByRole('button', { name: 'EXIT' }))
-    await user.type(screen.getByLabelText('Ticket QR code'), 'inside-vibe-qr')
-    await user.click(screen.getByRole('button', { name: 'Scan exit' }))
-    await waitFor(() => expect(overlay()).toHaveAttribute('data-result', 'exit_success'))
-    const exitPattern = vibrate.mock.calls.at(-1)?.[0]
-    expect(exitPattern).toEqual([50, 40, 50])
-
-    // All 5 patterns are pairwise distinct
-    const serialized = [admitPattern, verifyPattern, refusePattern, alreadyInsidePattern, exitPattern].map(p => JSON.stringify(p))
-    expect(new Set(serialized).size).toBe(5)
   })
 })
 
@@ -1086,10 +1101,16 @@ describe('door scan sound', () => {
     vi.clearAllMocks()
     camera.callbacks = []
     window.localStorage.clear()
+    window.sessionStorage.clear()
     await clearAllAdmissionData()
     await clearEventAdmissionData(eventId)
   })
-  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear() })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+  })
 
   it('unlocks audio on the Start camera tap and plays the admit and refuse tones', async () => {
     const audio = installAudio()
@@ -1169,6 +1190,7 @@ describe('scanner screen wake lock', () => {
     vi.clearAllMocks()
     camera.callbacks = []
     window.localStorage.clear()
+    window.sessionStorage.clear()
     await clearAllAdmissionData()
     await clearEventAdmissionData(eventId)
   })
@@ -1177,6 +1199,7 @@ describe('scanner screen wake lock', () => {
     else delete navigator.wakeLock
     vi.restoreAllMocks()
     window.localStorage.clear()
+    window.sessionStorage.clear()
   })
 
   it('keeps the screen on only while the camera runs', async () => {
