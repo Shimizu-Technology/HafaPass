@@ -11,7 +11,7 @@ export function fontPreloadTags(fileNames, base = '/') {
     .filter(Boolean)
     .map(fileName => ({
       tag: 'link',
-      attrs: { rel: 'preload', as: 'font', type: 'font/woff2', href: `${base}${fileName}`, crossorigin: '' },
+      attrs: { rel: 'preload', as: 'font', type: 'font/woff2', href: `${base}${fileName}`, crossorigin: '', referrerpolicy: 'no-referrer' },
       injectTo: 'head',
     }))
 }
@@ -42,6 +42,7 @@ export function fontPreloadPlugin() {
             font.as = 'font';
             font.type = 'font/woff2';
             font.crossOrigin = '';
+            font.setAttribute('referrerpolicy', 'no-referrer');
             font.href = isPublic ? ${JSON.stringify(base + poster)} : ${JSON.stringify(display.attrs.href)};
             if (isPublic) document.documentElement.classList.add('public-ticket-stock-startup');
             document.head.append(font);
