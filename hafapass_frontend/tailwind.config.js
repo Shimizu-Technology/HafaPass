@@ -73,6 +73,18 @@ export default {
           danger: '#b91c1c',
           'danger-hover': '#991b1b',
         },
+        // Public-page ticket stock (home, events, discover, event page, host,
+        // order recovery, public header and footer). Operational screens keep
+        // the cool `surface` ground. See out/pass/art-direction.md.
+        paper: {
+          DEFAULT: '#f5f1e8',
+          deep: '#ece5d6',
+        },
+        ink: {
+          DEFAULT: '#032827',
+          muted: '#4b5d5b',
+        },
+        perforation: '#d6cdbb',
         focus: '#087e7a',
         // Focus indicator on brand-950 surfaces (see .surface-dark in index.css).
         'focus-on-dark': '#53f5df',
@@ -86,6 +98,8 @@ export default {
       fontFamily: {
         sans: ['"Plus Jakarta Sans Variable"', 'system-ui', '-apple-system', 'sans-serif'],
         display: ['"Space Grotesk Variable"', '"Plus Jakarta Sans Variable"', 'system-ui', 'sans-serif'],
+        // Public pages only; applied through `.pass-public .font-display`.
+        poster: ['"HafaPass Poster"', '"Plus Jakarta Sans Variable"', 'system-ui', 'sans-serif'],
       },
       transitionTimingFunction: {
         // Strong ease-out for UI feedback: fast start, gentle settle.

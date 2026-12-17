@@ -3,6 +3,7 @@ import { focalPosition, approvedImageUrl } from '../utils/eventPageDesign'
 import useTranslatedContent from '../hooks/useTranslatedContent'
 import MachineTranslationNotice from './MachineTranslationNotice'
 import EventDateTile from './EventDateTile'
+import EventStubRow from './EventStubRow'
 import { useState } from 'react'
 import { TicketTop, TicketStub } from './Ticket'
 import { Link, useLocation } from 'react-router-dom'
@@ -12,7 +13,7 @@ import { WhosGoingBadge } from './WhosGoing'
 import { formatEventDate, formatEventTimeRange } from '../utils/eventTime'
 import { formatTicketPrice, priceSummary, isTicketPurchasable, isTicketSaleUnavailable, remainingTickets, ticketServiceFeeCents } from '../utils/ticketPricing'
 
-export default function EventCard({ event }) {
+export default function EventCard({ event, variant }) {
   const { t } = useTranslation()
   const location = useLocation()
   const content = useTranslatedContent(event)
@@ -38,13 +39,26 @@ export default function EventCard({ event }) {
   })
   else if (hasInventory || allSalesPaused) availabilityLabel = t('events.salesUnavailable')
 
+  const stub = variant === 'stub'
+
   return (
     <Link
       to={`/events/${event.slug || event.id}`}
       state={{ browseFrom: `${location.pathname}${location.search}` }}
-      className="event-card group"
+      className={`event-card group${stub ? ' stub-row' : ''}`}
     >
-      <div className="ticket event-ticket">
+      {stub ? (
+        <EventStubRow
+          event={event}
+          content={content}
+          hasArtwork={hasArtwork}
+          onArtworkError={() => setFailedArtwork(event.cover_image_url)}
+          summary={summary}
+          priceLabel={priceLabel}
+          availabilityLabel={availabilityLabel}
+          hasAvailability={hasAvailability}
+        />
+      ) : <div className="ticket event-ticket">
       <TicketTop>
       {/* Image */}
       <div className={hasArtwork ? 'relative aspect-video overflow-hidden bg-neutral-100' : 'relative h-44 bg-brand-800'}>
@@ -143,7 +157,7 @@ export default function EventCard({ event }) {
           </span>
         </div>
       </TicketStub>
-      </div>
+      </div>}
     </Link>
   )
 }

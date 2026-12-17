@@ -86,27 +86,30 @@ function drawQrCanvas(canvas, progress) {
 }
 
 /**
- * Scroll-driven "Tear → Assemble QR → Admitted" story.
- * Pins only on tall viewports (>= 680px) with motion allowed; settles dead
- * straight (0 deg) with a crisp vector SVG QR and zero lingering will-change.
+ * Scroll-scrubbed "Tear → Assemble QR → Admitted" story. It never pins: the
+ * visitor's scroll drives it while the pass crosses the viewport (progress 0
+ * as the pass's top enters, 1 once it sits in the upper half) and it reverses
+ * on the way back. Live only on tall viewports (>= 680px) with motion allowed;
+ * settles dead straight (0 deg) with a crisp vector SVG QR and zero lingering
+ * will-change. The still version (reduced motion, short screens, first render)
+ * is the finished pass.
  */
 export default function PerforatedStubStory({ event }) {
   const { t } = useTranslation()
   const motionOk = useMotionOk({ shortScreen: 680 })
   const sectionRef = useRef(null)
-  const stickyRef = useRef(null)
+  const visualRef = useRef(null)
   const stubRef = useRef(null)
   const perfRipRef = useRef(null)
   const scanBeamRef = useRef(null)
   const admitRef = useRef(null)
-  const progressRef = useRef(null)
   const canvasRef = useRef(null)
   const svgRef = useRef(null)
 
   useEffect(() => {
     const section = sectionRef.current
-    const sticky = stickyRef.current
-    if (!section || !sticky) return undefined
+    const visual = visualRef.current
+    if (!section || !visual) return undefined
 
     const stepNodes = Array.from(section.querySelectorAll('.stub-story-step'))
 
@@ -127,7 +130,6 @@ export default function PerforatedStubStory({ event }) {
           : `translate3d(0, ${lift}px, 0) rotate(${tilt}deg)`
         stubRef.current.style.willChange = settled || !motionOk ? 'auto' : 'transform'
       }
-      if (progressRef.current) progressRef.current.style.transform = `scaleX(${Math.max(0.04, p).toFixed(3)})`
 
       if (canvasRef.current && svgRef.current) {
         if (settled || !motionOk) {
@@ -177,11 +179,13 @@ export default function PerforatedStubStory({ event }) {
     section.dataset.mode = 'live'
     sizeQrCanvas(canvasRef.current)
 
+    // Finish once the whole pass is in view, or after half a viewport of
+    // travel on short screens where the pass may be taller than that.
     const measureProgress = () => {
-      const travel = section.offsetHeight - sticky.offsetHeight
-      if (travel <= 0) return 1
-      const pinnedAt = parseFloat(window.getComputedStyle(sticky).top) || 0
-      return clamp01((pinnedAt - section.getBoundingClientRect().top) / travel)
+      const viewport = window.innerHeight || 1
+      const { top, height } = visual.getBoundingClientRect()
+      const travel = Math.min(viewport * 0.5, Math.max(viewport * 0.25, height + 32 - viewport * 0.08))
+      return clamp01((viewport * 0.92 - top) / travel)
     }
 
     let target = measureProgress()
@@ -200,7 +204,9 @@ export default function PerforatedStubStory({ event }) {
     }
 
     const onScroll = () => {
-      target = measureProgress()
+      const next = measureProgress()
+      if (next === target) return
+      target = next
       if (!raf) {
         last = performance.now()
         raf = requestAnimationFrame(tick)
@@ -209,6 +215,7 @@ export default function PerforatedStubStory({ event }) {
 
     const onResize = () => {
       sizeQrCanvas(canvasRef.current)
+      renderAt(shown)
       onScroll()
     }
 
@@ -233,88 +240,84 @@ export default function PerforatedStubStory({ event }) {
     <section
       ref={sectionRef}
       data-testid="perforated-stub-story"
+      data-photo-slot="home-door"
       data-mode={motionOk ? 'live' : 'still'}
       data-step="done"
       data-motion={motionOk ? 'on' : 'off'}
       aria-labelledby="stub-story-heading"
-      className="stub-story-pinned mt-9 sm:mt-12"
+      className="stub-story mt-14 sm:mt-20"
     >
-      <div ref={stickyRef} className="stub-story-sticky">
-        <div className="stub-story-inner grid w-full max-w-5xl items-center gap-6 md:grid-cols-2 md:gap-14">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.08em] text-brand-700">{t('pass.home.storyKicker')}</p>
-            <h2 id="stub-story-heading" className="mt-2 font-display text-2xl font-bold leading-tight text-neutral-950 sm:text-3xl">
-              {t('pass.home.storyTitle')}
-            </h2>
-            <ol className="stub-story-steps mt-4 space-y-2.5 sm:mt-5 sm:space-y-3">
-              {steps.map(([title, body], index) => (
-                <li
-                  key={title}
-                  className="stub-story-step flex gap-3.5 rounded-2xl border border-transparent px-3.5 py-2.5 sm:py-3"
-                  data-active={index === 2 ? 'true' : 'false'}
-                  data-done="true"
-                >
-                  <span aria-hidden="true" className="stub-story-marker flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 font-display text-sm font-bold">
-                    {index + 1}
-                  </span>
-                  <div className="min-w-0">
-                    <h3 className="font-display text-base font-bold text-neutral-950 sm:text-lg">{title}</h3>
-                    <p className="stub-story-body mt-1 text-sm leading-relaxed text-content-muted">{body}</p>
-                  </div>
-                </li>
-              ))}
-            </ol>
-            <div aria-hidden="true" className="mt-4 h-1 overflow-hidden rounded-full bg-neutral-200">
-              <div ref={progressRef} className="h-full w-full origin-left bg-brand-500" style={{ transform: 'scaleX(1)' }} />
-            </div>
-          </div>
-
-          <div aria-hidden="true" className="mx-auto w-full max-w-[19rem] select-none pb-4">
-            <div className="ticket stub-story-ticket ticket-shadow-light">
-              <div className="ticket-notch ticket-top relative z-[2] !bg-brand-950 px-5 pb-4 pt-4 text-white sm:pb-5 sm:pt-5">
-                <p className="text-xs font-semibold uppercase tracking-[0.08em] text-brand-300">{t('pass.home.storyDigitalPass')}</p>
-                <p className="mt-1.5 font-display text-lg font-bold leading-tight [overflow-wrap:anywhere]">
-                  {event?.title || t('pass.home.storyExampleEvent')}
-                </p>
-                {event?.starts_at && (
-                  <p className="mt-1 text-xs text-brand-100">
-                    {formatEventDate(event.starts_at, event.timezone, { weekday: 'short', year: undefined })}
-                  </p>
-                )}
-                <div className="stub-perf-track">
-                  <div ref={perfRipRef} className="stub-perf-rip" style={{ transform: 'scaleX(1)' }} />
-                </div>
-              </div>
-              <div
-                ref={stubRef}
-                data-testid="stub-story-stub"
-                className="stub-story-stub-live ticket-notch ticket-stub relative z-[1] border border-t-0 border-neutral-200 bg-white px-5 pb-4 pt-4 text-center sm:pb-5 sm:pt-5"
-                style={{ transform: 'translate3d(0, 16px, 0)' }}
+      <div className="stub-story-inner grid w-full items-center gap-10 md:grid-cols-[minmax(0,6fr)_minmax(0,5fr)] md:gap-16">
+        <div>
+          <p className="pass-label">{t('pass.home.storyKicker')}</p>
+          <h2 id="stub-story-heading" className="pass-section-title mt-2 font-display">
+            {t('pass.home.storyTitle')}
+          </h2>
+          <ol className="stub-story-steps mt-6 sm:mt-8">
+            {steps.map(([title, body], index) => (
+              <li
+                key={title}
+                className="stub-story-step flex gap-4 pb-4 pt-3.5"
+                data-active={index === 2 ? 'true' : 'false'}
+                data-done="true"
               >
-                <div className="relative mx-auto h-32 w-32 overflow-hidden rounded-xl border border-neutral-200 bg-white p-2 sm:h-40 sm:w-40">
-                  <canvas ref={canvasRef} width={280} height={280} className="block h-full w-full" style={{ opacity: 0 }} />
-                  <svg
-                    ref={svgRef}
-                    viewBox="-1 -1 23 23"
-                    shapeRendering="crispEdges"
-                    className="pointer-events-none absolute inset-2 h-[calc(100%-1rem)] w-[calc(100%-1rem)]"
-                    style={{ opacity: 1 }}
-                  >
-                    <path d={QR_PATH} fill="#0f172a" />
-                  </svg>
-                  <div ref={scanBeamRef} className="stub-scan-beam" style={{ opacity: 0 }} />
+                <span aria-hidden="true" className="stub-story-marker w-6 shrink-0 font-display text-3xl font-bold leading-none tabular-nums">
+                  {index + 1}
+                </span>
+                <div className="min-w-0">
+                  <h3 className="font-display text-xl font-bold leading-snug text-ink">{title}</h3>
+                  <p className="stub-story-body mt-1 text-sm leading-relaxed text-ink-muted">{body}</p>
                 </div>
-                <p
-                  ref={admitRef}
-                  data-testid="stub-story-admitted"
-                  className="mx-auto mt-3 inline-flex items-center gap-2 rounded-full bg-emerald-700 px-4 py-1.5 text-sm font-bold text-white"
-                  style={{ opacity: 1, transform: 'none' }}
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  {t('pass.home.storyAdmitted')}
+              </li>
+            ))}
+          </ol>
+        </div>
+
+        <div ref={visualRef} data-testid="stub-story-visual" aria-hidden="true" className="mx-auto w-full max-w-[19rem] select-none pb-4">
+          <div className="ticket stub-story-ticket ticket-shadow-light">
+            <div className="ticket-notch ticket-top relative z-[2] !bg-brand-950 px-5 pb-4 pt-4 text-white sm:pb-5 sm:pt-5">
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-brand-200">{t('pass.home.storyDigitalPass')}</p>
+              <p className="mt-1.5 font-display text-2xl font-bold leading-tight [overflow-wrap:anywhere]">
+                {event?.title || t('pass.home.storyExampleEvent')}
+              </p>
+              {event?.starts_at && (
+                <p className="mt-1 text-xs text-brand-100">
+                  {formatEventDate(event.starts_at, event.timezone, { weekday: 'short', year: undefined })}
                 </p>
-                <p className="mt-1.5 text-xs tabular-nums text-content-muted">{t('pass.home.examplePass')}</p>
+              )}
+              <div className="stub-perf-track">
+                <div ref={perfRipRef} className="stub-perf-rip" style={{ transform: 'scaleX(1)' }} />
               </div>
+            </div>
+            <div
+              ref={stubRef}
+              data-testid="stub-story-stub"
+              className="stub-story-stub-live ticket-notch ticket-stub relative z-[1] bg-white px-5 pb-4 pt-4 text-center sm:pb-5 sm:pt-5"
+              style={{ transform: 'translate3d(0, 16px, 0)' }}
+            >
+              <div className="relative mx-auto h-32 w-32 overflow-hidden rounded-xl border border-perforation bg-white p-2 sm:h-40 sm:w-40">
+                <canvas ref={canvasRef} width={280} height={280} className="block h-full w-full" style={{ opacity: 0 }} />
+                <svg
+                  ref={svgRef}
+                  viewBox="-1 -1 23 23"
+                  shapeRendering="crispEdges"
+                  className="pointer-events-none absolute inset-2 h-[calc(100%-1rem)] w-[calc(100%-1rem)]"
+                  style={{ opacity: 1 }}
+                >
+                  <path d={QR_PATH} fill="#032827" />
+                </svg>
+                <div ref={scanBeamRef} className="stub-scan-beam" style={{ opacity: 0 }} />
+              </div>
+              <p
+                ref={admitRef}
+                data-testid="stub-story-admitted"
+                className="mx-auto mt-3 inline-flex items-center gap-2 rounded-md border-2 border-emerald-700 px-3 py-1 text-sm font-bold uppercase tracking-[0.12em] text-emerald-800"
+                style={{ opacity: 1, transform: 'none' }}
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {t('pass.home.storyAdmitted')}
+              </p>
+              <p className="mt-1.5 text-xs tabular-nums text-ink-muted">{t('pass.home.examplePass')}</p>
             </div>
           </div>
         </div>

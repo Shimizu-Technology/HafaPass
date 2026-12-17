@@ -76,16 +76,14 @@ describe('PerforatedStubStory', () => {
     }
   })
 
-  it('activates live pinned mode on tall viewports and cleans up scroll listeners', async () => {
+  it('follows the visual through the viewport in order and cleans up scroll listeners', async () => {
     reduceMotion(false)
     setHeight(900)
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
-    let top = 0
-    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function () {
-      return this.classList.contains('stub-story-sticky') ? 900 : 1900
-    })
+    let top = 828
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
-      return { top: this.getAttribute('data-testid') === 'perforated-stub-story' ? top : 0, left: 0, width: 390, height: 1900, right: 390, bottom: 1900 }
+      const y = this.getAttribute('data-testid') === 'stub-story-visual' ? top : 0
+      return { top: y, left: 0, width: 390, height: 490, right: 390, bottom: y + 490 }
     })
     const view = render(<PerforatedStubStory event={event} />)
     expect(story()).toHaveAttribute('data-mode', 'live')
@@ -97,7 +95,7 @@ describe('PerforatedStubStory', () => {
     expect(qr.style.opacity).toBe('0')
     expect(screen.getByTestId('stub-story-admitted').style.opacity).toBe('0')
     const scrollToProgress = async value => {
-      top = -1000 * value
+      top = 828 - 450 * value
       await act(async () => {
         window.dispatchEvent(new Event('scroll'))
         await new Promise(resolve => setTimeout(resolve, 1200))

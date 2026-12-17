@@ -9,6 +9,7 @@ import apiClient, { getApiAuthContext, subscribeApiAuthContext } from '../api/cl
 import LanguageSwitcher from './LanguageSwitcher'
 import NoTranslate from './NoTranslate'
 import { isWorkspacePath, publishAccountRole } from '../utils/workspace'
+import { usesPublicTicketStock } from '../utils/routeTitle'
 import { useCanManageOrganizationSettings, useCanManageOrganizationSponsors, useCanViewOrganizationSeries, useCanViewOrganizationFinances, useCanViewOrganizationActivity } from '../utils/organizerOrganizations'
 import { clerkPublishableKey } from '../utils/demoMode'
 
@@ -177,13 +178,14 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
   // Organizer/admin accounts keep the wider breakpoint for their full link set.
   const desktopDisplay = isSignedIn ? 'hidden xl:flex' : 'hidden lg:flex'
   const mobileDisplay = isSignedIn ? 'xl:hidden' : 'lg:hidden'
+  const ticketStock = usesPublicTicketStock(location.pathname)
   const isActive = (path) => location.pathname === path || location.pathname.startsWith(path + '/')
 
 
   return (
     <header
       ref={header}
-      className={`app-nav sticky top-0 z-50 ${currentScrollTheme.fade ? 'app-nav-fade ' : ''}${
+      className={`app-nav sticky top-0 z-50 ${ticketStock ? 'pass-public pass-navbar ' : ''}${currentScrollTheme.fade ? 'app-nav-fade ' : ''}${
         isDarkMode
           ? 'bg-brand-950 border-b border-transparent'
           : scrolled
@@ -198,8 +200,8 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
             <div className="w-9 h-9 rounded-xl bg-brand-700 flex items-center justify-center">
               <HafaPassMark className="h-5 w-5 text-white" />
             </div>
-            <span className={`text-xl font-bold tracking-tight transition-colors duration-300 ${isDarkMode ? 'text-white' : 'text-neutral-900'}`}>
-              Håfa<span className={isDarkMode ? 'text-brand-400' : 'text-brand-500'}>Pass</span>
+            <span className={`${ticketStock ? 'font-display ' : ''}text-xl font-bold tracking-tight transition-colors duration-300 ${isDarkMode ? 'text-white' : 'text-neutral-900'}`}>
+              {ticketStock ? t('nav.brandName') : <>Håfa<span className={isDarkMode ? 'text-brand-400' : 'text-brand-500'}>Pass</span></>}
             </span>
           </Link>
 

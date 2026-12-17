@@ -59,7 +59,7 @@ for (const width of [320, 390, 1024, 1280]) {
     await prepareRound2(page)
     await page.goto('/events')
     const cards = await verifyCardRows(page)
-    if (width >= 1024) expect(new Set(cards.map(card => Math.round(card.left))).size).toBe(3)
+    expect(new Set(cards.map(card => Math.round(card.left))).size).toBe(1)
     for (const id of ['event-date-range', 'event-price', 'event-village']) await verifySelect(page.locator(`#${id}`))
     await page.goto('/')
     // At sm+ Home keeps the date and village selects inline; phones use one-tap quick filter chips.

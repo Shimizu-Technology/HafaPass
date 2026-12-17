@@ -92,10 +92,14 @@ for (const width of [390, 1440]) test(`public email preview flows at ${width}px`
   const band = page.getByTestId('email-signup-home')
   await expect(band).toBeVisible()
   await expect(page.getByTestId('email-signup-home')).toHaveCount(1)
+  await expect(page.getByTestId('email-signup-footer')).toHaveCount(0)
   await shot('home-band', band)
   for (const source of ['home', 'footer']) {
     const signup = page.getByTestId(`email-signup-${source}`)
-    if (source === 'footer') await shot('footer-signup', signup)
+    if (source === 'footer') {
+      await page.goto('/events')
+      await shot('footer-signup', signup)
+    }
     const before = await signup.boundingBox()
     await signup.getByRole('textbox').fill('preview@example.test')
     await signup.getByRole('button', { name: 'Subscribe', exact: true }).click()

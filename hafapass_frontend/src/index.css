@@ -438,15 +438,10 @@
    still state is the finished page; motion only plays when the component's
    useMotionOk gate allows it, and the reduced-motion rule above stops the
    rest. Checkout, forms, dashboards and the scanner never use these. */
-.hero-rise-clip { overflow: clip; padding-bottom: 0.12em; margin-bottom: -0.12em; }
 .hero-rise { text-wrap: wrap; }
 @media (max-width: 639px) {
   .hero-rise { font-size: clamp(2rem, calc((100vw - 2rem) * 0.112), 3rem); white-space: pre-line; }
 }
-@media (prefers-reduced-motion: no-preference) {
-  .hero-rise[data-hero-animate="true"] { animation: hero-headline-rise 580ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-}
-@keyframes hero-headline-rise { from { transform: translate3d(0, 26px, 0); } to { transform: translate3d(0, 0, 0); } }
 
 /* Pure CSS replacements for ScrollReveal & TicketPage motion (zero framer-motion). */
 .scroll-reveal,
@@ -607,41 +602,15 @@
   .hero-deck-nav:active { transform: none !important; }
 }
 
-/* Pinned QR assembly story: fits phone cleanly and settles dead straight. */
-.stub-story-pinned {
-  position: relative;
-  --pinned: calc(100svh - 4rem - env(safe-area-inset-top, 0px));
-  --travel: 100svh;
-}
-@media (min-width: 768px) {
-  .stub-story-pinned { --travel: 120svh; }
-}
-.stub-story-pinned[data-mode="live"] {
-  height: calc(var(--pinned) + var(--travel));
-}
-.stub-story-sticky {
-  padding-block: 1.5rem 0.25rem;
-}
-.stub-story-pinned[data-mode="live"] .stub-story-sticky {
-  position: sticky;
-  top: calc(4rem + env(safe-area-inset-top, 0px));
-  height: var(--pinned);
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-  padding-block: 0.75rem 0.25rem;
-}
+/* QR assembly story: scroll-scrubbed, never pinned; settles dead straight.
+   Steps are numbered rules; the active rule turns ink as the pass tears. */
 .stub-story-step {
-  transition: background-color 220ms cubic-bezier(0.23, 1, 0.32, 1), border-color 220ms cubic-bezier(0.23, 1, 0.32, 1);
+  border-top: 2px dashed theme('colors.perforation');
 }
-.stub-story-step[data-active="true"] {
-  background: #ffffff;
-  border-color: #cbd5e1;
-  box-shadow: 0 8px 24px -16px rgb(3 40 39 / 0.24);
-}
-.stub-story-marker { border-color: theme('colors.brand.700'); color: theme('colors.brand.800'); background: white; transition: background-color 200ms ease-out, color 200ms ease-out; }
+.stub-story-step[data-active="true"] { border-top-style: solid; border-top-color: theme('colors.ink.DEFAULT'); }
+.stub-story-marker { color: theme('colors.ink.muted'); }
 .stub-story-step[data-done="true"] .stub-story-marker,
-.stub-story-step[data-active="true"] .stub-story-marker { background: theme('colors.brand.700'); color: white; }
+.stub-story-step[data-active="true"] .stub-story-marker { color: theme('colors.ink.DEFAULT'); }
 .stub-perf-track {
   position: absolute;
   left: 16px;
@@ -653,7 +622,7 @@
 .stub-perf-rip {
   position: absolute;
   inset: 0;
-  background: theme('colors.brand.300');
+  background: theme('colors.paper.DEFAULT');
   transform-origin: left;
 }
 .stub-story-stub-live {
@@ -667,10 +636,6 @@
   height: 28px;
   background: linear-gradient(180deg, rgb(13 158 150 / 0), rgb(32 224 204 / 0.55) 75%, #0d9e96 100%);
   pointer-events: none;
-}
-@media (max-width: 767px) {
-  .stub-story-pinned[data-mode="live"] .stub-story-body { display: none; }
-  .stub-story-pinned[data-mode="live"] .stub-story-step[data-active="true"] .stub-story-body { display: block; }
 }
 
 /* Event page artwork: the cover's own colors, blurred once behind its frame. Static. */
@@ -689,6 +654,223 @@
    animation off with every other animation above. */
 .route-fade { animation: ticket-fade 150ms ease-out; }
 
+/* Focus on dark surfaces. The teal ring disappears on brand-950, so dark
+   surfaces (hero, title bands, Host dark sections, ticket page, footer, the
+   dark header) switch to aqua. .bg-brand-950 counts as dark automatically;
+   use .surface-dark for other dark backgrounds. Light surfaces nested inside
+   switch back. The variable inherits, so the nearest surface wins. */
+.surface-dark, .bg-brand-950 { --focus-ring: theme('colors.focus-on-dark'); --focus-ring-offset: theme('colors.brand.950'); }
+:is(.surface-dark, .bg-brand-950) :is(.surface-light, .bg-white, .bg-surface, .bg-paper, .pass-stock, .bg-neutral-50, .bg-neutral-100, .card, .ticket-top, .ticket-stub) {
+  --focus-ring: theme('colors.focus'); --focus-ring-offset: #ffffff;
+}
+:is(.surface-dark, .bg-brand-950) :focus-visible {
+  outline-color: var(--focus-ring);
+  --tw-ring-color: var(--focus-ring);
+  --tw-ring-offset-color: var(--focus-ring-offset);
+}
+
+/* ── Ticket stock: public pages only ───────────────────────────────────────
+   Home, /events, /discover, the public event page, /host, /orders/recover and
+   the public header and footer carry .pass-public. Ink, paper and one red
+   stub; Bricolage Grotesque for display type. Organizer, admin, scanner, box
+   office and checkout never carry the class, so nothing here reaches them.
+   Direction: out/pass/art-direction.md in the Dec 17 design bundle. */
+@font-face {
+  font-family: "HafaPass Poster";
+  src: url("./fonts/bricolage-public-latin.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  font-stretch: 82%;
+  unicode-range: U+0020-007E, U+00A0-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+0304, U+2000-206F, U+20AC, U+2122, U+2212;
+}
+.pass-public .font-display {
+  font-family: theme('fontFamily.poster');
+  font-stretch: 82%;
+  letter-spacing: -0.012em;
+}
+.pass-public .font-display.tracking-tight { letter-spacing: -0.02em; }
+.pass-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: theme('colors.ink.muted');
+}
+.pass-label-on-dark { color: theme('colors.brand.200'); }
+/* A tear line between sections on paper: dashes, never a box. */
+.pass-perf { height: 0; border: 0; border-top: 2px dashed theme('colors.perforation'); }
+.pass-section-title { font-size: 1.875rem; line-height: 1.05; font-weight: 700; color: theme('colors.ink.DEFAULT'); }
+@media (min-width: 640px) { .pass-section-title { font-size: 2.5rem; } }
+/* White ticket stock on paper, without the template card shadow. */
+.pass-stock { background: #ffffff; border-radius: 1.25rem; }
+.pass-public .ticket-shadow-light { filter: drop-shadow(0 1px 0 rgb(3 40 39 / 0.06)) drop-shadow(0 10px 24px rgb(3 40 39 / 0.06)); }
+.pass-public .ticket-tear { border-top-color: theme('colors.perforation'); }
+
+/* Public chips: hairline on paper, ink when pressed. Scoped so the organizer
+   and scanner filter chips keep their teal state. */
+.pass-public .chip, .pass-public .chip-select-wrap { border-color: theme('colors.perforation'); }
+.pass-public .chip[aria-pressed="true"],
+.pass-public .chip[aria-current="true"],
+.pass-public .chip[data-active="true"] { background: theme('colors.ink.DEFAULT'); border-color: theme('colors.ink.DEFAULT'); color: #ffffff; }
+@media (hover: hover) and (pointer: fine) {
+  .pass-public .chip:not([aria-pressed="true"]):not([aria-current="true"]):not([data-active="true"]):hover,
+  .pass-public .chip-select-wrap:not([data-active="true"]):hover { background: #ffffff; border-color: theme('colors.ink.muted'); }
+}
+
+/* Perforation rule under the light header and across event facts. */
+.pass-navbar.bg-white :is(nav, button, a) :is(.lucide-search) { color: theme('colors.ink.muted'); }
+.pass-navbar.bg-white { border-bottom-color: theme('colors.perforation'); }
+.pass-event .event-bento {
+  gap: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.pass-event .event-bento > div {
+  border-top: 1px dashed theme('colors.perforation');
+  background: transparent;
+  padding-inline: 0;
+}
+@media (min-width: 640px) {
+  .pass-event .event-bento { column-gap: 1.5rem; }
+}
+
+/* Event stub rows. The outer link keeps the focus ring; the inner ticket is
+   masked with two punched holes at the seam between the date and the face. */
+.stub-list { display: grid; gap: 0.75rem; }
+.stub-row { border-radius: 1.05rem; }
+.stub-row-ticket {
+  --seam: 4.25rem;
+  --hole: 9px;
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--seam) minmax(0, 1fr);
+  min-height: 7.25rem;
+  border-radius: 1rem;
+  background: #ffffff;
+  color: theme('colors.ink.DEFAULT');
+  -webkit-mask: radial-gradient(circle var(--hole) at var(--seam) 0, transparent 97%, #000) top / 100% 51% no-repeat,
+                radial-gradient(circle var(--hole) at var(--seam) 100%, transparent 97%, #000) bottom / 100% 51% no-repeat;
+          mask: radial-gradient(circle var(--hole) at var(--seam) 0, transparent 97%, #000) top / 100% 51% no-repeat,
+                radial-gradient(circle var(--hole) at var(--seam) 100%, transparent 97%, #000) bottom / 100% 51% no-repeat;
+}
+.stub-row-ticket::before {
+  content: "";
+  position: absolute;
+  top: 14px;
+  bottom: 14px;
+  left: calc(var(--seam) - 1px);
+  border-left: 2px dashed theme('colors.perforation');
+  pointer-events: none;
+}
+.stub-row-date {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.15rem;
+  padding: 0.75rem 0.25rem;
+  color: theme('colors.ink.DEFAULT');
+}
+.stub-row-weekday, .stub-row-month {
+  font-family: theme('fontFamily.sans');
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  line-height: 1;
+  color: theme('colors.ink.muted');
+}
+.stub-row-day { font-size: 2rem; font-weight: 750; line-height: 0.95; }
+.stub-row-face {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "main main" "buy art";
+  column-gap: 0.875rem;
+  row-gap: 0.5rem;
+  align-items: start;
+  padding: 0.75rem 0.75rem 0.75rem 1rem;
+  min-width: 0;
+}
+.stub-row-ticket[data-has-art="false"] .stub-row-face { grid-template-areas: "main main" "buy buy"; }
+.stub-row-main { grid-area: main; }
+.stub-row-art {
+  grid-area: art;
+  align-self: end;
+  width: clamp(4.5rem, 24vw, 6.5rem);
+  overflow: hidden;
+  border-radius: 0.5rem;
+  background: theme('colors.paper.deep');
+}
+.stub-row-category { margin-bottom: 0.25rem; font-size: 0.6875rem; }
+.stub-row-title {
+  font-size: 1.1875rem;
+  font-weight: 700;
+  line-height: 1.12;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.stub-row-meta { overflow-wrap: anywhere; margin-top: 0.35rem; display: flex; flex-direction: column; font-size: 0.875rem; line-height: 1.35; color: theme('colors.ink.muted'); }
+.stub-row-venue { min-width: 0; overflow-wrap: anywhere; }
+@media (min-width: 768px) {
+  .stub-row-meta { flex-direction: row; flex-wrap: wrap; column-gap: 0.4rem; }
+  span + .stub-row-venue::before { content: "·"; margin-right: 0.4rem; }
+}
+.stub-row-buy {
+  grid-area: buy;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid #efe9dd;
+}
+.stub-row-price { font-size: 1.1875rem; font-weight: 700; line-height: 1.1; color: theme('colors.ink.DEFAULT'); }
+.stub-row-note { margin-top: 0.15rem; font-size: 0.75rem; line-height: 1.35; color: theme('colors.ink.muted'); }
+.stub-row-note > span + span::before { content: "·"; margin: 0 0.35rem; }
+.stub-row-status { margin-top: 0.2rem; font-size: 0.75rem; font-weight: 600; line-height: 1.3; }
+.stub-row-go {
+  display: inline-flex;
+  height: 2.5rem;
+  width: 2.5rem;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.75rem;
+  border: 1px solid theme('colors.perforation');
+  color: theme('colors.ink.DEFAULT');
+  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+@media (max-width: 359px) {
+  .stub-row-ticket { --seam: 3.5rem; }
+  .stub-row-face { padding-inline: 0.625rem; column-gap: 0.5rem; }
+  .stub-row-art { width: 4.25rem; }
+}
+@media (min-width: 768px) {
+  .stub-row-ticket { --seam: 5.5rem; min-height: 8.5rem; }
+  .stub-row-day { font-size: 2.5rem; }
+  .stub-row-face {
+    grid-template-columns: auto minmax(0, 1fr) minmax(10rem, auto);
+    grid-template-areas: "art main buy";
+    align-items: center;
+    column-gap: 1.5rem;
+    padding: 1rem 1.5rem 1rem 1.5rem;
+  }
+  .stub-row-ticket[data-has-art="false"] .stub-row-face { grid-template-columns: minmax(0, 1fr) minmax(10rem, auto); grid-template-areas: "main buy"; }
+  .stub-row-art { align-self: center; width: 11rem; border-radius: 0.625rem; }
+  .stub-row-title { font-size: 1.5rem; }
+  .stub-row-buy { flex-direction: row; align-items: center; justify-content: flex-end; text-align: right; padding-top: 0; border-top: 0; gap: 1.25rem; }
+}
+@media (hover: hover) and (pointer: fine) {
+  .stub-row:hover .stub-row-go { background: theme('colors.ink.DEFAULT'); border-color: theme('colors.ink.DEFAULT'); color: #ffffff; transform: translateX(2px); }
+  .stub-row:hover .stub-row-title { color: theme('colors.brand.800'); }
+}
+
 /* Loading feedback. The whole-route wordmark dims gently only when loading
    takes long enough to notice. Under reduced motion, spinners and skeletons
    pulse in place instead of freezing, so progress still shows. */
@@ -697,21 +879,8 @@
 @media (prefers-reduced-motion: reduce) {
   .page-loading-mark { animation: loading-pulse 1.6s ease-in-out 400ms infinite !important; }
   [class*="animate-spin"], .animate-pulse { animation: loading-pulse 1.2s ease-in-out infinite !important; }
-}
-
-/* Focus on dark surfaces. The teal ring disappears on brand-950, so dark
-   surfaces (hero, title bands, Host dark sections, ticket page, footer, the
-   dark header) switch to aqua. .bg-brand-950 counts as dark automatically;
-   use .surface-dark for other dark backgrounds. Light surfaces nested inside
-   switch back. The variable inherits, so the nearest surface wins. */
-.surface-dark, .bg-brand-950 { --focus-ring: theme('colors.focus-on-dark'); --focus-ring-offset: theme('colors.brand.950'); }
-:is(.surface-dark, .bg-brand-950) :is(.surface-light, .bg-white, .bg-surface, .bg-neutral-50, .bg-neutral-100, .card, .ticket-top, .ticket-stub) {
-  --focus-ring: theme('colors.focus'); --focus-ring-offset: #ffffff;
-}
-:is(.surface-dark, .bg-brand-950) :focus-visible {
-  outline-color: var(--focus-ring);
-  --tw-ring-color: var(--focus-ring);
-  --tw-ring-offset-color: var(--focus-ring-offset);
+  .stub-row-go { transition: none; }
+  .stub-row:hover .stub-row-go { transform: none; }
 }
 
 /* Printing a ticket or order: keep the QR and details, drop navigation and

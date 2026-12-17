@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import indexHtml from '../../index.html?raw'
 import manifest from '../../public/manifest.json'
 import { headerThemePlugin } from '../../config/headerTheme.js'
-import { fontPreloadTags } from '../../config/fontPreload.js'
+import { fontPreloadPlugin, fontPreloadTags } from '../../config/fontPreload.js'
 
 function runStartupScript(path) {
   window.history.replaceState(null, '', path)
@@ -52,7 +52,34 @@ describe('pre-React startup shell', () => {
       '/assets/plus-jakarta-sans-latin-wght-normal-eXO_dkmS.woff2',
       '/assets/space-grotesk-latin-wght-normal-BhU9QXUp.woff2',
     ])
-    expect(tags[0].attrs).toMatchObject({ rel: 'preload', as: 'font', type: 'font/woff2', crossorigin: '' })
+    for (const tag of tags) {
+      expect(tag.attrs).toMatchObject({ rel: 'preload', as: 'font', type: 'font/woff2', crossorigin: '', referrerpolicy: 'no-referrer' })
+    }
+  })
+
+  it.each([
+    ['/events/demo?preview_token=fixture', 'bricolage-public-latin-test.woff2'],
+    ['/dashboard', 'space-grotesk-latin-wght-normal-test.woff2'],
+  ])('omits the referrer on both generated font preloads at %s', (path, displayFont) => {
+    const files = [
+      'assets/plus-jakarta-sans-latin-wght-normal-test.woff2',
+      'assets/space-grotesk-latin-wght-normal-test.woff2',
+      'assets/bricolage-public-latin-test.woff2',
+    ]
+    const bundle = Object.fromEntries(files.map(file => [file, {}]))
+    const [body, display] = fontPreloadPlugin().transformIndexHtml.handler(indexHtml, { bundle })
+    expect(body.attrs).toMatchObject({ rel: 'preload', as: 'font', referrerpolicy: 'no-referrer' })
+
+    window.history.replaceState(null, '', path)
+    try {
+      new Function(display.children)()
+      const link = document.head.querySelector('link[rel="preload"]')
+      expect(link).toHaveAttribute('href', `/assets/${displayFont}`)
+      expect(link).toHaveAttribute('referrerpolicy', 'no-referrer')
+    } finally {
+      document.head.querySelector('link[rel="preload"]')?.remove()
+      document.documentElement.classList.remove('public-ticket-stock-startup')
+    }
   })
 })
 

@@ -3,12 +3,13 @@ import { Suspense, useEffect, useRef, useState } from 'react'
 import { useLocation, useOutlet } from 'react-router-dom'
 import Navbar from './Navbar'
 import Footer, { WorkspaceFooter } from './Footer'
+import PublicFooter from './PublicFooter'
 import EnvironmentBanner from './EnvironmentBanner'
 import DemoPreviewBanner from './DemoPreviewBanner'
 import RouteLoading from './RouteLoading'
 import SEO from './SEO'
 import { isWorkspacePath } from '../utils/workspace'
-import { isPrivateBuyerPath, routeTitleKey } from '../utils/routeTitle'
+import { isPrivateBuyerPath, routeTitleKey, usesPublicTicketStock } from '../utils/routeTitle'
 import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion'
 
 export default function Layout() {
@@ -29,6 +30,7 @@ export default function Layout() {
   const workspace = isWorkspacePath(location.pathname)
   const checkout = /^\/checkout(?:\/|$)/.test(location.pathname)
   const privateBuyerSurface = isPrivateBuyerPath(location.pathname)
+  const ticketStock = usesPublicTicketStock(location.pathname)
   const defaultTitleKey = routeTitleKey(location.pathname)
 
   // Paging between tickets of one order is marked { ticketSwitch: true }: the
@@ -102,7 +104,7 @@ export default function Layout() {
         </Suspense>
       </main>
       {/* HomePage owns its footer; checkout keeps focus on its in-flow legal/support links. */}
-      {!checkout && (workspace ? <WorkspaceFooter /> : !isHomePage && <Footer />)}
+      {!checkout && (workspace ? <WorkspaceFooter /> : !isHomePage && (ticketStock ? <PublicFooter /> : <Footer />))}
     </div>
   )
 }

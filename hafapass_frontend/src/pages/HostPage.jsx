@@ -330,7 +330,7 @@ function PricingSection({ configState, targets, payoutSummary }) {
   ]
 
   return (
-    <section id="pricing" data-header-band="dark" aria-labelledby="pricing-heading" className="scroll-mt-20 bg-brand-950 pb-16 pt-10 text-white sm:pb-20 sm:pt-14 lg:py-20">
+    <section id="pricing" data-header-band="dark" aria-labelledby="pricing-heading" className="scroll-mt-20 bg-brand-950 pb-12 pt-10 text-white sm:pb-20 sm:pt-14 lg:py-20">
       <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
         <div className="grid items-start gap-9 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-12">
           <div>
@@ -340,7 +340,7 @@ function PricingSection({ configState, targets, payoutSummary }) {
                 <div role="status" aria-label={t('buyerDiscovery.host.loadingPricing')} className="mt-6 h-24 w-full max-w-sm rounded-lg bg-neutral-100" />
               )}
               {pricing && <>
-                <p className="mt-6 font-display text-2xl font-bold text-brand-300 sm:text-3xl" data-testid="host-fee-summary">{describeFee(pricing, t)}</p>
+                <p className="mt-6 font-display text-2xl font-bold text-paper sm:text-3xl" data-testid="host-fee-summary">{describeFee(pricing, t)}</p>
                 {pricing.processingIncluded === true && <>
                   <p className="mt-2 text-lg font-semibold text-white">{t('buyerDiscovery.host.cardProcessingIncluded')}</p>
                   <p className="mt-4 leading-relaxed text-brand-100">{t('buyerDiscovery.host.keepYourTicketPrice')}</p>
@@ -359,7 +359,7 @@ function PricingSection({ configState, targets, payoutSummary }) {
             </div>
             <ul className="mt-6 space-y-3">
               {points.map(point => <li key={point} className="flex items-start gap-3 text-brand-100">
-                <Check aria-hidden="true" className="mt-1 h-4 w-4 shrink-0 text-brand-300" /><span>{point}</span>
+                <Check aria-hidden="true" className="mt-1 h-4 w-4 shrink-0 text-paper" /><span>{point}</span>
               </li>)}
             </ul>
             <p className="mt-6 text-sm leading-relaxed text-brand-100">{t('buyerDiscovery.host.cancellationPromise')}</p>
@@ -399,7 +399,7 @@ function HostContent({ targets }) {
   const payout = organizerPayoutCopy(t, parseFeeTerms(configState.config))
 
   return (
-    <div className="public-intros bg-surface text-content">
+    <div className="public-intros pass-public bg-paper text-content">
       <SEO
         title={t('buyerDiscovery.host.hostYourEvent')}
         description={t('buyerDiscovery.host.sellTicketsForYourGuamEventWith')}
@@ -409,21 +409,21 @@ function HostContent({ targets }) {
 
       <PricingSection configState={configState} targets={targets} payoutSummary={payout.summary} />
 
-      <section aria-labelledby="publish-heading" className="relative -mt-6 rounded-t-[2rem] bg-white py-12 sm:rounded-t-[2.5rem] sm:py-20">
+      <section aria-labelledby="publish-heading" className="border-t-2 border-dashed border-perforation bg-white py-12 sm:py-20">
         <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
           <div>
             <h2 id="publish-heading" className="font-display text-3xl font-bold tracking-tight text-neutral-950 sm:text-4xl">{t('buyerDiscovery.host.publishYourself')}</h2>
             <p className="mt-5 text-lg leading-relaxed text-content-muted">{t('buyerDiscovery.host.publishIntro')}</p>
             <ol className="mt-7 space-y-6">
-              <li><h3 className="text-lg font-semibold text-neutral-950">{t('buyerDiscovery.host.createYourEvent')}</h3><p className="mt-2 leading-relaxed text-content-muted">{t('buyerDiscovery.host.addYourDateVenueArtworkAndTicket')}</p></li>
-              <li><h3 className="text-lg font-semibold text-neutral-950">{t('buyerDiscovery.host.oneTimeVerification')}</h3><p className="mt-2 leading-relaxed text-content-muted">{t('buyerDiscovery.host.verificationBody')}</p></li>
-              <li><h3 className="text-lg font-semibold text-neutral-950">{t('buyerDiscovery.host.sellAndShare')}</h3><p className="mt-2 leading-relaxed text-content-muted">{t('buyerDiscovery.host.shareYourEventLinkBuyersPayBy')}</p></li>
+              <li className="border-t border-dashed border-perforation pt-4"><h3 className="text-lg font-semibold text-neutral-950">{t('buyerDiscovery.host.createYourEvent')}</h3><p className="mt-2 leading-relaxed text-content-muted">{t('buyerDiscovery.host.addYourDateVenueArtworkAndTicket')}</p></li>
+              <li className="border-t border-dashed border-perforation pt-4"><h3 className="text-lg font-semibold text-neutral-950">{t('buyerDiscovery.host.oneTimeVerification')}</h3><p className="mt-2 leading-relaxed text-content-muted">{t('buyerDiscovery.host.verificationBody')}</p></li>
+              <li className="border-t border-dashed border-perforation pt-4"><h3 className="text-lg font-semibold text-neutral-950">{t('buyerDiscovery.host.sellAndShare')}</h3><p className="mt-2 leading-relaxed text-content-muted">{t('buyerDiscovery.host.shareYourEventLinkBuyersPayBy')}</p></li>
             </ol>
           </div>
         </div>
       </section>
 
-      <section aria-labelledby="door-heading" className="py-12 sm:py-20">
+      <section data-photo-slot="host-run-the-door" aria-labelledby="door-heading" className="py-12 sm:py-20">
         <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 sm:px-6 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:gap-20 lg:px-8">
           <div>
             <h2 id="door-heading" className="font-display text-3xl font-bold tracking-tight text-neutral-950 sm:text-4xl">{t('buyerDiscovery.host.runTheDoor')}</h2>
@@ -442,7 +442,7 @@ function HostContent({ targets }) {
         </div>
       </section>
 
-      <section aria-labelledby="local-help-heading" className="bg-brand-50 py-12 sm:py-16">
+      <section aria-labelledby="local-help-heading" className="border-y border-dashed border-perforation bg-paper-deep py-12 sm:py-16">
         <div className={`mx-auto grid max-w-6xl items-center gap-8 px-4 sm:px-6 lg:gap-16 lg:px-8 ${support.email || support.tel ? 'md:grid-cols-2' : ''}`}>
           <div>
             <h2 id="local-help-heading" className="font-display text-3xl font-bold tracking-tight text-neutral-950 sm:text-4xl">{t('buyerDiscovery.host.localHelp')}</h2>

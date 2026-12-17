@@ -35,23 +35,27 @@ export async function verifySelect(select) {
 export async function verifyCardRows(page) {
   await page.locator('.event-card').first().waitFor()
   const cards = await page.locator('.event-card').evaluateAll(elements => elements.map(card => {
-    const calendar = card.querySelector('.lucide-calendar')
-    const clock = card.querySelector('.lucide-clock')
-    const pin = card.querySelector('.lucide-map-pin')
-    const firstTextBox = icon => {
-      const range = document.createRange()
-      range.selectNodeContents(icon.nextElementSibling)
-      return range.getClientRects()[0]
+    const rect = element => element.getBoundingClientRect().toJSON()
+    const date = card.querySelector('time')
+    const details = card.querySelector('.stub-row-meta')
+    const venue = details.querySelector('.stub-row-venue')
+    return {
+      ...rect(card),
+      date: rect(date),
+      dateLabel: date.getAttribute('aria-label'),
+      time: rect(details.firstElementChild),
+      venue: venue ? rect(venue) : null,
     }
-    const date = firstTextBox(calendar), time = firstTextBox(clock)
-    const box = card.getBoundingClientRect()
-    return { dateY: date.y, timeY: time.y, calendarY: calendar.getBoundingClientRect().y, clockY: clock.getBoundingClientRect().y, pinY: pin?.getBoundingClientRect().y, venueY: pin ? firstTextBox(pin).y : null, left: box.left, right: box.right }
   }))
   for (const card of cards) {
-    assert.ok(card.timeY > card.dateY, 'date and time have distinct rows')
-    assert.ok(Math.abs(card.calendarY - card.dateY) <= 5, 'calendar stays with date')
-    assert.ok(Math.abs(card.clockY - card.timeY) <= 5, 'clock stays with first time line')
-    if (card.venueY !== null) assert.ok(Math.abs(card.pinY - card.venueY) <= 5, 'pin stays with long venue name')
+    assert.ok(card.dateLabel, 'date has an accessible label')
+    assert.ok(card.date.width > 0 && card.date.right <= card.time.left, 'date has its own stub')
+    assert.ok(card.time.width > 0 && card.time.right <= card.right, 'time fits inside the ticket')
+    if (card.venue) {
+      assert.ok(card.venue.width > 0 && card.venue.right <= card.right, 'venue fits inside the ticket')
+      assert.ok(card.venue.top >= card.time.bottom - 1 || card.venue.left >= card.time.right,
+        'venue and time have distinct positions')
+    }
   }
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'page fits viewport')
   return cards

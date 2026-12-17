@@ -139,6 +139,7 @@
     "change": "Palitan ang wika, {{language}}"
   },
   "nav": {
+    "brandName": "HåfaPass",
     "admin": "Admin",
     "dashboard": "Dashboard",
     "events": "Mga Event",

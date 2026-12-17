@@ -11,7 +11,7 @@ export function fontPreloadTags(fileNames, base = '/') {
     .filter(Boolean)
     .map(fileName => ({
       tag: 'link',
-      attrs: { rel: 'preload', as: 'font', type: 'font/woff2', href: `${base}${fileName}`, crossorigin: '' },
+      attrs: { rel: 'preload', as: 'font', type: 'font/woff2', href: `${base}${fileName}`, crossorigin: '', referrerpolicy: 'no-referrer' },
       injectTo: 'head',
     }))
 }
@@ -24,7 +24,31 @@ export function fontPreloadPlugin() {
     configResolved(config) { base = config.base },
     transformIndexHtml: {
       order: 'post',
-      handler: (_html, context) => fontPreloadTags(Object.keys(context.bundle || {}), base),
+      handler: (_html, context) => {
+        const files = Object.keys(context.bundle || {})
+        const fonts = fontPreloadTags(files, base)
+        const poster = files.find(file => /(?:^|\/)bricolage-public-latin-[\w-]+\.woff2$/.test(file))
+        if (!poster || fonts.length !== 2) return fonts
+        const [body, display] = fonts
+        // The SPA serves one index for every route. Choose the startup display
+        // font before CSS loads so a public page never preloads both faces.
+        return [{ ...body, injectTo: 'head-prepend' }, {
+          tag: 'script',
+          injectTo: 'head-prepend',
+          children: `{
+            const isPublic = /^\\/(?:events(?:\\/[^/]+)?|discover|host|orders\\/recover)?\\/?$/i.test(location.pathname);
+            const font = document.createElement('link');
+            font.rel = 'preload';
+            font.as = 'font';
+            font.type = 'font/woff2';
+            font.crossOrigin = '';
+            font.setAttribute('referrerpolicy', 'no-referrer');
+            font.href = isPublic ? ${JSON.stringify(base + poster)} : ${JSON.stringify(display.attrs.href)};
+            if (isPublic) document.documentElement.classList.add('public-ticket-stock-startup');
+            document.head.append(font);
+          }`,
+        }]
+      },
     },
   }
 }

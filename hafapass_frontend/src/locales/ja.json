@@ -145,6 +145,7 @@
     "change": "言語を変更、{{language}}"
   },
   "nav": {
+    "brandName": "HåfaPass",
     "admin": "管理",
     "dashboard": "ダッシュボード",
     "events": "イベント一覧",
