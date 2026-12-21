@@ -242,13 +242,14 @@ HåfaPass stores only a keyed hash of the checkout IP address (`checkout_ip_dige
 
 ## Deploy order
 
-The API deploys by hand, but Netlify auto-publishes `main` as soon as a merge lands. A frontend change that needs a new API must therefore never reach `main` while the old API is still live. Every merge waits for the gate and CI to pass.
+Both halves deploy by hand. Render runs the API from `hafapass-staging`, and Netlify publishes the frontend from `release` (since Dec 21, 2026). A merge to `main` publishes nothing. Every merge waits for the gate and CI to pass.
+
+To publish the frontend: `git push origin <commit>:refs/heads/release` (fast-forward only, never force). Netlify builds that commit, or skips the build when no frontend input changed (`hafapass_frontend/scripts/netlify-ignore-build.sh`). Confirm the live `/release.json` revision afterwards. Each production deploy costs 15 credits from the team pool that every Shimizu site shares, so batch frontend changes into one release and never loop releases. Only the lead or the named merge owner releases. The daily `Scheduled checks` run flags frontend changes on `main` that have not been released.
 
 To deploy the API: fast-forward `hafapass-staging` to the release commit (`git push origin <commit>:hafapass-staging`, fast-forward only), then deploy `hafapass-api` on Render. The pre-deploy command runs `bin/release-migrate`. Confirm the exact `revision` from `GET /api/v1/health` and complete [deployment verification](#deployment-verification) before advancing the release.
 
-- **API-only or frontend-only release:** merge, then deploy and verify the API if it changed.
-- **Frontend depends on new API, option A (preferred): split the PRs.** Merge the API-only PR first, deploy and verify the API, then merge the frontend PR.
-- **Frontend depends on new API, option B: one PR with the Netlify publish locked.** Before merging, open Netlify → Deploys → **Lock to stop auto publishing**. Merge, deploy and verify the API, then publish the new deploy from Netlify and unlock auto publishing. Do not leave publishing locked after the release.
+- **API-only or frontend-only release:** merge, then deploy and verify the API if it changed, or move `release` if the frontend changed.
+- **Frontend depends on new API:** merge, deploy and verify the API, then move `release` to the same commit. No Netlify lock is needed.
 
 Make API changes expand-then-contract so either order is survivable: add new fields, endpoints and columns in one release and keep the old ones working; switch the frontend; remove the old ones in a later release. A migration must work with the code that is already running, because the old release keeps serving while the pre-deploy migration runs. `strong_migrations` checks every migration added after `20261024310000` and sets `lock_timeout` 10 s and `statement_timeout` 1 h for migrations.
 

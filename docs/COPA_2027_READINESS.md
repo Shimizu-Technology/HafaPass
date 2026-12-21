@@ -134,7 +134,7 @@ The full rules are in [Operations runbook → Deploy order](OPERATIONS_RUNBOOK.m
 1. **Pick the time.** Not during an on-sale, not during door hours, and not while a waiting room is on. Migrations that add columns take short table locks, and the readiness warm-up (step 8) takes several minutes.
 2. **Record what's live.** `GET https://hafapass-api.onrender.com/api/v1/health` (`revision`) and `https://hafapass.shimizu-technology.com/release.json`.
 3. **Know what's shipping.** List the merged PRs and migrations between the live revision and the release commit: `git log --oneline <live>..<release>` and `git diff --stat <live>..<release> -- hafapass_api/db/migrate`.
-4. **Frontend timing.** Netlify publishes `main` on every merge. If a frontend change needs the new API, lock Netlify auto-publishing before merging, as the deploy order explains.
+4. **Frontend timing.** Netlify publishes only the `release` branch. Move it (`git push origin <release-sha>:refs/heads/release`, fast-forward only) once the API in step 6 is deployed and verified, as the deploy order explains.
 5. **Move the release pointer.** `git push origin <release-sha>:refs/heads/hafapass-staging` (fast-forward only).
 6. **Deploy the API** on Render (`hafapass-api` → Manual deploy of that commit, or the Render API with `{"commitId": "<release-sha>"}`). The pre-deploy command `bin/release-migrate` runs migrations first. Watch it succeed.
 7. **Check the API.** `/up` returns 200, and `/api/v1/health` reports the new `revision`.
