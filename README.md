@@ -276,7 +276,7 @@ Do not reuse another project’s production credentials. Compatible sandbox cred
 ### Deployment
 
 - **API:** one Render web service, deployed by hand from the `hafapass-staging` branch after it is fast-forwarded to the reviewed `main` commit. The pre-deploy step runs `bin/release-migrate`.
-- **Frontend:** Netlify publishes `main` automatically.
+- **Frontend:** Netlify publishes the `release` branch, deployed by hand like the API: `git push origin <commit>:refs/heads/release` (fast-forward only). A merge to `main` publishes nothing.
 - Deploy order, rollback and post-deploy checks: [operations runbook](docs/OPERATIONS_RUNBOOK.md#deploy-order). A daily `Scheduled checks` workflow fails if production stops matching `main` or a new dependency advisory appears.
 
 ## License

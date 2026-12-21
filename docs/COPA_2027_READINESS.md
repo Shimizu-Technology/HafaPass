@@ -134,12 +134,12 @@ The full rules are in [Operations runbook → Deploy order](OPERATIONS_RUNBOOK.m
 1. **Pick the time.** Not during an on-sale, not during door hours, and not while a waiting room is on. Migrations that add columns take short table locks, and the readiness warm-up (step 8) takes several minutes.
 2. **Record what's live.** `GET https://hafapass-api.onrender.com/api/v1/health` (`revision`) and `https://hafapass.shimizu-technology.com/release.json`.
 3. **Know what's shipping.** List the merged PRs and migrations between the live revision and the release commit: `git log --oneline <live>..<release>` and `git diff --stat <live>..<release> -- hafapass_api/db/migrate`.
-4. **Frontend timing.** Netlify publishes `main` on every merge. If a frontend change needs the new API, lock Netlify auto-publishing before merging, as the deploy order explains.
+4. **Frontend timing.** Netlify publishes only the `release` branch. Move it (`git push origin <release-sha>:refs/heads/release`, fast-forward only) once the API in step 6 is deployed and verified, as the deploy order explains.
 5. **Move the release pointer.** `git push origin <release-sha>:refs/heads/hafapass-staging` (fast-forward only).
 6. **Deploy the API** on Render (`hafapass-api` → Manual deploy of that commit, or the Render API with `{"commitId": "<release-sha>"}`). The pre-deploy command `bin/release-migrate` runs migrations first. Watch it succeed.
 7. **Check the API.** `/up` returns 200, and `/api/v1/health` reports the new `revision`.
 8. **Wait out the readiness warm-up.** `/api/v1/readiness` returns **503 for up to about 7 minutes after a deploy. That is normal.** Readiness waits until every recurring task has run once under the new revision (the Stripe fee recovery runs about every 5 minutes). Don't call a deploy unhealthy, or roll back, before 7 minutes have passed. The uptime monitor may alert during this window (section 6).
-9. **Publish the frontend** if it was locked, and unlock auto-publishing. Confirm `/release.json` shows the release.
+9. **Publish the frontend** if frontend inputs changed: `git push origin <release-sha>:refs/heads/release` (fast-forward only). Confirm `/release.json` shows the release.
 10. **Smoke test:** open a public event and start checkout (no need to pay), the organizer dashboard, Check-in and Box office. Check Admin → Monitoring & alerts (Stripe webhooks healthy) and Admin → Operations (no new failed webhooks or jobs).
 11. **Record** the release SHA, Render deploy ID, deploy time and the time readiness turned 200.
 

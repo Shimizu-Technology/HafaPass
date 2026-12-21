@@ -242,13 +242,14 @@ HåfaPass stores only a keyed hash of the checkout IP address (`checkout_ip_dige
 
 ## Deploy order
 
-The API deploys by hand, but Netlify auto-publishes `main` as soon as a merge lands. A frontend change that needs a new API must therefore never reach `main` while the old API is still live. Every merge waits for the gate and CI to pass.
+Both halves deploy by hand. Render runs the API from `hafapass-staging`, and Netlify publishes the frontend from `release` (since Dec 21, 2026). A merge to `main` publishes nothing. Every merge waits for the gate and CI to pass.
+
+To publish the frontend: `git push origin <commit>:refs/heads/release` (fast-forward only, never force). Netlify builds that commit, or skips the build when no frontend input changed (`hafapass_frontend/scripts/netlify-ignore-build.sh`). Confirm the live `/release.json` revision afterwards. Each production deploy costs 15 credits from the team pool that every Shimizu site shares, so batch frontend changes into one release and never loop releases. Only the lead or the named merge owner releases. The daily `Scheduled checks` run flags frontend changes on `main` that have not been released.
 
 To deploy the API: fast-forward `hafapass-staging` to the release commit (`git push origin <commit>:hafapass-staging`, fast-forward only), then deploy `hafapass-api` on Render. The pre-deploy command runs `bin/release-migrate`. Confirm the exact `revision` from `GET /api/v1/health` and complete [deployment verification](#deployment-verification) before advancing the release.
 
-- **API-only or frontend-only release:** merge, then deploy and verify the API if it changed.
-- **Frontend depends on new API, option A (preferred): split the PRs.** Merge the API-only PR first, deploy and verify the API, then merge the frontend PR.
-- **Frontend depends on new API, option B: one PR with the Netlify publish locked.** Before merging, open Netlify → Deploys → **Lock to stop auto publishing**. Merge, deploy and verify the API, then publish the new deploy from Netlify and unlock auto publishing. Do not leave publishing locked after the release.
+- **API-only or frontend-only release:** merge, then deploy and verify the API if it changed, or move `release` if the frontend changed.
+- **Frontend depends on new API:** merge, deploy and verify the API, then move `release` to the same commit. No Netlify lock is needed.
 
 Make API changes expand-then-contract so either order is survivable: add new fields, endpoints and columns in one release and keep the old ones working; switch the frontend; remove the old ones in a later release. A migration must work with the code that is already running, because the old release keeps serving while the pre-deploy migration runs. `strong_migrations` checks every migration added after `20261024310000` and sets `lock_timeout` 10 s and `statement_timeout` 1 h for migrations.
 
@@ -360,10 +361,10 @@ The Participant import workspace calls new organizer API routes under `/api/v1/o
 
 Roll back when an error spike, failed readiness or broken buyer or door flow lines up with a release. Write down the bad and last-good revisions first: `GET /api/v1/health` (`revision`) and `/release.json`.
 
-1. **Frontend (Netlify).** Deploys → open the last good published deploy → **Publish deploy**. Netlify then locks auto publishing. Confirm `/release.json` shows the old revision. After the fix merges, publish the new deploy and **unlock auto publishing**, or later merges silently won't go live.
+1. **Frontend (Netlify).** Deploys → open the last good published deploy → **Publish deploy**. Netlify then locks auto publishing. Confirm `/release.json` shows the old revision. After the fix merges on `main`, fast-forward `release` to the fix (`git push origin <fix-sha>:refs/heads/release`), publish the new deploy, and **unlock auto publishing**, or later `release` pushes silently won't go live.
 2. **API (Render).** `hafapass-api` → Events → the last good deploy → **Rollback**, or start a deploy of a specific commit (Render API `POST /v1/services/<service id>/deploys` with `{"commitId": "<sha>"}`). Confirm the health `revision` and readiness 200. Also complete [the embedded worker handoff check](#render-embedded-worker-handoff) when using that profile.
 3. **Migrations are never reversed by a rollback.** Expand-then-contract keeps the old code compatible with the new schema. If a migration itself is the problem, take a Neon branch snapshot first, then run only its reviewed down step as a one-off job.
-4. **Keep the branch honest.** After a Render rollback, `hafapass-staging` still points at the bad commit, and a casual "deploy latest commit" would ship it again. Fix forward on `main`, then fast-forward `hafapass-staging` to the fix and deploy.
+4. **Keep the branches honest.** After a rollback, `hafapass-staging` (and `release`, if the frontend rolled back) still points at the bad commit, and a casual "deploy latest commit" would ship it again. Fix forward on `main`, then fast-forward `hafapass-staging` and/or `release` to the fix and deploy.
 5. **Reconcile the window.** Check Admin → Operations for failed or exhausted deliveries and reconciliation exceptions created while the bad release was live, and check Sentry for the release.
 
 The daily `Scheduled checks` workflow (`.github/workflows/scheduled-checks.yml`) fails when the live API or frontend no longer matches `main`, or readiness isn't 200. A failure after a rollback is expected until the fix is deployed.
