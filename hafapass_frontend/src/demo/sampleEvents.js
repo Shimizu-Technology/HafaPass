@@ -25,6 +25,8 @@ const at = (days, time) => {
   const guam = new Date(Date.now() + 10 * 3600_000 + days * 86_400_000)
   return `${guam.getUTCFullYear()}-${pad(guam.getUTCMonth() + 1)}-${pad(guam.getUTCDate())}T${time}:00+10:00`
 }
+// Tonight's sample, until tonight is over: then it is tomorrow's.
+const tonight = until => (new Date(Date.now() + 10 * 3600_000).toISOString().slice(11, 16) >= until ? 1 : 0)
 // Days until the next given weekday (0 = Sunday), never today.
 const next = (weekday, weeks = 0) => {
   const today = new Date(Date.now() + 10 * 3600_000).getUTCDay()
@@ -75,10 +77,10 @@ const CLASS = ['workshop', 'Classes & Workshops']
 const make = ([category, label], details) => event({ category, label, ...details })
 
 const all = [
-  make(FEST, { slug: 'lantern-market', title: 'Lantern Market', short: 'Food stalls, makers and live music under the lights.', days: next(6), from: '17:00', to: '22:00', venue: plaza, art: lanternMarket, featured: true, attendees: 214,
+  make(FEST, { slug: 'lantern-market', title: 'Lantern Market', short: 'Food stalls, makers and live music under the lights.', days: next(6), from: '17:00', to: '22:00', venue: plaza, art: lanternMarket, featured: true, attendees: 290,
     types: [type('General admission', 1200, { left: 186, sold: 214 }), type('Family of four', 4000, { left: 24, sold: 36 }), type('Under 5', 0, { left: 90, sold: 40 })],
     sections: [{ type: 'schedule', enabled: true, items: [{ time: '5:00 PM', title: 'Gates and food stalls open', note: '' }, { time: '7:00 PM', title: 'Lanterns lit', note: '' }, { time: '7:30 PM', title: 'Live music', note: '' }] }] }),
-  make(NIGHT, { slug: 'open-mic-night', title: 'Open Mic Night', short: 'Five minutes each. Sign up at the door.', days: 0, from: '19:00', to: '23:30', venue: pavilion, types: [type('Entry', 500)] }),
+  make(NIGHT, { slug: 'open-mic-night', title: 'Open Mic Night', short: 'Five minutes each. Sign up at the door.', days: tonight('23:00'), from: '19:00', to: '23:30', venue: pavilion, types: [type('Entry', 500)] }),
   make(NIGHT, { slug: 'low-tide', title: 'Low Tide: All Night', short: 'House, disco and island edits until late.', days: next(5), from: '21:00', to: '23:59', venue: pavilion, art: lowTide, types: [type('Advance', 2000, { left: 9, sold: 191 }), type('Table for six', 18000, { left: 2, sold: 6 })] }),
   make(SPORT, { slug: 'reef-run-5k', title: 'Reef Run 5K', short: 'A sunrise 5K along the water, with a kids’ mile after.', days: next(0), from: '06:00', to: '09:00', venue: plaza, organizer: alumni, art: reefRun, types: [type('5K runner', 2500), type('Kids’ mile', 0)] }),
   make(MUSIC, { slug: 'uke-circle', title: 'Uke Circle', short: 'Bring a ukulele or borrow one. Beginners welcome.', days: next(3), from: '18:00', to: '19:30', venue: pavilion, art: ukeCircle, types: [type('Free seat', 0)] }),
@@ -116,7 +118,7 @@ const EDGE_EVENTS = [
   edge('postponed', 'Moved to Later', null, { status: 'postponed', purchasable: false }),
   edge('long', 'The Forty-Third Annual Island-Wide Celebration of Weaving, Song, Food and Outrigger Paddling', null, {
     venue_name: 'Governor Joseph Flores Memorial Beach Park Upper Pavilion and Overflow Lawn', venue: null,
-    ends_at: at(11, '22:00'), doors_open_at: at(9, '17:15'),
+    starts_at: at(next(5, 1), '18:00'), ends_at: at(next(5, 1) + 2, '22:00'), doors_open_at: at(next(5, 1), '17:15'),
     ticket_types: [type('Three-day pass', 6000), type('Friday only', 2500), type('Saturday only, with the long table lunch included', 4800), type('Sunday only', 2500), type('Early entry', 3000, { left: 0, sold: 200 }), type('Under 5', 0)],
   }),
 ]
@@ -140,7 +142,7 @@ export function listedSampleEvents(classic) {
 // get its ticket, get scanned at its door.
 const lantern = all.find(item => item.slug === 'lantern-market')
 const lanternTicket = (number, name) => ({
-  id: 93000 + number, display_credential: `demo-ticket-lantern-market-${number}`, scan_credential: `HP-DEMO-QR-V1-LANTERN-000${number}-FICTIONAL`,
+  id: 9499 + number, display_credential: `demo-ticket-lantern-market-${number}`, scan_credential: `HP-DEMO-QR-V1-LANTERN-000${number}-FICTIONAL`,
   status: 'issued', admission_allowed: true, admission_block_reason: null, attendee_name: name, attendee_email: `guest${number}@example.invalid`,
   refundable_cents: 0, ticket_type: { id: lantern.ticket_types[0].id, name: lantern.ticket_types[0].name }, event: lantern, seller: lantern.seller,
   wallet_availability: { apple: false, google: false },

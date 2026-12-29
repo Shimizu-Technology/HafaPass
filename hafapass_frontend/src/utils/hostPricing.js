@@ -57,10 +57,14 @@ export function describeFee({ basisPoints, flatCents }, t) {
 }
 
 // Accepts what people type into a price box: "25", "12.5", "$1,250.00".
+// A comma only ever groups thousands: "12,50" is unclear, so it is refused
+// instead of being read as $1,250.
 // Returns integer cents, or null when the value is not a usable price.
 export function parsePriceInput(input) {
   if (typeof input !== 'string') return null
-  const text = input.trim().replace(/^\$/, '').replace(/,/g, '').trim()
+  const typed = input.trim().replace(/^\$/, '').trim()
+  if (typed.includes(',') && !/^[1-9]\d{0,2}(,\d{3})+(\.\d{0,2})?$/.test(typed)) return null
+  const text = typed.replace(/,/g, '')
   if (!/^(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(text)) return null
   const [dollars, fraction = ''] = text.split('.')
   const cents = Number(dollars || 0) * 100 + Number(fraction.padEnd(2, '0'))

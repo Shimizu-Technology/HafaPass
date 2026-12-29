@@ -36,14 +36,19 @@ it('announces loading, then renders an empty rack without placeholder events', (
 })
 
 it.each([
-  [{}, ['blank'], 'Add a ticket and it shows up here.'],
   [{ 1: 2, 2: 1 }, ['base', 'base', 'free'], '3 tickets. Yours after checkout.'],
   [{ 1: 10 }, Array(8).fill('base'), '10 tickets. Yours after checkout.'],
 ])('fans the selection %j, capping the drawing only', (quantities, tiers, note) => {
-  render(<TicketFan event={event} types={types} quantities={quantities} prices={type => type.price_cents} />)
+  render(<TicketFan event={event} types={types} quantities={quantities} />)
   const fan = screen.getByTestId('ticket-fan')
   expect([...fan.querySelectorAll('[data-tier]')].map(card => card.dataset.tier)).toEqual(tiers)
   expect(screen.getByText(note)).toBeVisible()
+})
+
+it('asks for a ticket in one line while nothing is picked', () => {
+  render(<TicketFan event={event} types={types} quantities={{}} />)
+  expect(screen.getByText('Add a ticket and it shows up here.')).toBeVisible()
+  expect(screen.queryByTestId('ticket-fan')).not.toBeInTheDocument()
 })
 
 function receipt(orderId, age = 0) {

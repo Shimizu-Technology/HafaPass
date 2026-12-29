@@ -49,15 +49,15 @@ function CtaGroup({ targets }) {
 
 // Fictional guests waiting at the door.
 const DEMO_GUESTS = {
-  adult: [{ name: 'Avery Lindqvist' }, { name: 'Bram Okafor' }, { name: 'Dashiell Pruitt' }],
-  alumni: [{ name: 'Calla Yorke', gradYear: '1998' }, { name: 'Elowen Marsh', gradYear: '2004' }, { name: 'Fenwick Abara', gradYear: '2011' }],
+  general: ['Avery Lindqvist', 'Bram Okafor', 'Dashiell Pruitt'],
+  under5: ['Calla Yorke', 'Elowen Marsh', 'Fenwick Abara'],
 }
 const SCAN_MS = 420
 
 /**
  * The door, to try. Tap a guest's ticket: the phone reads it, and an admitted
- * guest turns the whole first screen green. A free alumni ticket stops for an
- * ID check first, as the real scanner does. Reduced motion skips the beam and
+ * guest turns the whole first screen green. An Under 5 ticket stops for a check
+ * first, as the real scanner does for any ticket type set to verify. Reduced motion skips the beam and
  * the spreading green; the result is the same.
  */
 function DoorDemo({ onState }) {
@@ -67,8 +67,8 @@ function DoorDemo({ onState }) {
   // ready | scanning | admitted | hold | cancelled
   const [screen, setScreen] = useState('ready')
   const [guest, setGuest] = useState(null)
-  const [line, setLine] = useState({ adult: 0, alumni: 0 })
-  const [checkedCount, setCheckedCount] = useState(186)
+  const [line, setLine] = useState({ general: 0, under5: 0 })
+  const [checkedCount, setCheckedCount] = useState(188)
   const result = useRef(null)
   const focusResult = useRef(false)
   const scanTimer = useRef(0)
@@ -82,14 +82,14 @@ function DoorDemo({ onState }) {
 
   const finish = (next, kind) => {
     setScreen(next)
-    if (next === 'admitted') setCheckedCount(count => Math.min(240, count + 1))
+    if (next === 'admitted') setCheckedCount(count => Math.min(290, count + 1))
     // That guest has been dealt with; the next one steps up.
     if (next !== 'hold') setLine(current => ({ ...current, [kind]: (current[kind] + 1) % DEMO_GUESTS[kind].length }))
   }
   const scan = kind => {
     clearTimeout(scanTimer.current)
-    setGuest({ ...DEMO_GUESTS[kind][line[kind]], kind })
-    const next = kind === 'adult' ? 'admitted' : 'hold'
+    setGuest({ name: DEMO_GUESTS[kind][line[kind]], kind })
+    const next = kind === 'general' ? 'admitted' : 'hold'
     if (reducedMotion) return finish(next, kind)
     setScreen('scanning')
     scanTimer.current = window.setTimeout(() => finish(next, kind), SCAN_MS)
@@ -99,10 +99,19 @@ function DoorDemo({ onState }) {
 
   return (
     <div className="ho-door">
+      <p id={`${id}-try`} className="ho-try">{t('public.host.tryDoor')}</p>
+      <div role="group" aria-labelledby={`${id}-try`} className="ho-line">
+        {['general', 'under5'].map(kind => <button key={kind} type="button" onClick={() => scan(kind)} className="ho-ticket tactile-press">
+          <span aria-hidden="true" className="tk-paper"><img src="/images/app/lantern-market.webp" alt="" /></span>
+          <img src="/images/app/lantern-market.webp" alt="" width="800" height="450" className="ho-poster" />
+          <span className="ho-guest font-display">{DEMO_GUESTS[kind][line[kind]]}</span>
+          <small>{label(kind)}</small>
+        </button>)}
+      </div>
       <div className="ho-phone">
         <div ref={result} tabIndex={-1} aria-live="polite" data-door-state={screen} className="ho-screen">
           <p className="ho-bar"><span>{t('buyerDiscovery.host.doorScanner')}</span>
-            <span data-testid="door-checked-counter" className="tabular-nums"><span className="sr-only">{t('buyerDiscovery.host.checkedIn')} </span><b data-testid="door-checked-count">{checkedCount}</b> {t('buyerDiscovery.host.of240')}</span></p>
+            <span data-testid="door-checked-counter" className="tabular-nums"><span className="sr-only">{t('buyerDiscovery.host.checkedIn')} </span><b data-testid="door-checked-count">{checkedCount}</b> {t('public.host.ofSold', { count: 290 })}</span></p>
           {(screen === 'ready' || screen === 'scanning') && <div className="ho-view">
             <div aria-hidden="true" className="ho-finder" />
             <p>{t(screen === 'ready' ? 'public.host.ready' : 'public.host.reading')}</p>
@@ -114,8 +123,8 @@ function DoorDemo({ onState }) {
           </div>}
           {screen === 'hold' && <div className="ho-view">
             <p className="sr-only">{t('buyerDiscovery.host.doorDemo.verifyFirst')}</p>
-            <p className="ho-word font-display">{t('public.host.checkId')}</p>
-            <p className="ho-name">{guest.name}<br />{label(guest.kind)} · {t('public.host.classOf', { year: guest.gradYear })}</p>
+            <p className="ho-word font-display">{t('public.host.checkAge')}</p>
+            <p className="ho-name">{guest.name}<br />{label(guest.kind)}</p>
             <div className="ho-decide">
               <button type="button" onClick={() => decide('admitted')}>{t('buyerDiscovery.host.doorDemo.confirmAdmit')}</button>
               <button type="button" onClick={() => decide('cancelled')}>{t('buyerDiscovery.host.doorDemo.cancel')}</button>
@@ -127,15 +136,6 @@ function DoorDemo({ onState }) {
           </div>}
         </div>
       </div>
-      <p id={`${id}-try`} className="ho-try">{t('public.host.tryDoor')}</p>
-      <div role="group" aria-labelledby={`${id}-try`} className="ho-line">
-        {['adult', 'alumni'].map(kind => <button key={kind} type="button" onClick={() => scan(kind)} className="ho-ticket tactile-press">
-          <span aria-hidden="true" className="tk-paper"><img src="/images/app/lantern-market.webp" alt="" /></span>
-          <img src="/images/app/lantern-market.webp" alt="" width="800" height="450" className="ho-poster" />
-          <span className="ho-guest font-display">{DEMO_GUESTS[kind][line[kind]].name}</span>
-          <small>{label(kind)}</small>
-        </button>)}
-      </div>
       <p className="ho-note">{t('buyerDiscovery.host.doorDemo.fictional')}</p>
     </div>
   )
@@ -145,7 +145,7 @@ function ResultRow({ label, value, strong = false }) {
   return <div data-strong={strong || undefined}><dt>{label}</dt><dd className={`tabular-nums ${strong ? 'font-display' : ''}`}>{value}</dd></div>
 }
 
-function FeeCalculator({ pricing }) {
+function FeeCalculator({ pricing, reserve }) {
   const { t } = useTranslation()
   const id = useId()
   const [priceInput, setPriceInput] = useState('25')
@@ -215,6 +215,8 @@ function FeeCalculator({ pricing }) {
           </dl>
         </section>)}
       </div>
+      <p className="mt-4">{t('public.host.splitNote')}</p>
+      {reserve && <p className="mt-3 font-semibold">{reserve}</p>}
       {absorbsMoreThanPrice && <p className="mt-4">{t('buyerDiscovery.host.atThisPriceTheFeeIsMore')}</p>}
       {!ready && !priceError && !quantityError && <p className="mt-4">{t('buyerDiscovery.host.enterATicketPriceAndNumberOf')}</p>}
       <p className="mt-5 text-sm text-ink-muted">{t('buyerDiscovery.host.estimateForOneOrderBeforePromoCodes')}{pricing.processingIncluded === true
@@ -225,7 +227,7 @@ function FeeCalculator({ pricing }) {
   )
 }
 
-function PricingSection({ configState, payoutSummary }) {
+function PricingSection({ configState, payoutSummary, reserve }) {
   const { t } = useTranslation()
   const pricing = configState.status === 'loaded' ? parseHostPricing(configState.config) : null
   const points = ['noSetupOrMonthlyFees', 'freeTicketsAreAlwaysFree', 'chooseWhetherBuyersPayTheFeeOr']
@@ -259,7 +261,7 @@ function PricingSection({ configState, payoutSummary }) {
           <p className="mt-5 text-ink-muted">{payoutSummary} {t('buyerDiscovery.host.cancellationPromise')}</p>
         </div>
         <div className="min-w-0">
-          {pricing ? <FeeCalculator pricing={pricing} /> : configState.status === 'loading' ? <div aria-hidden="true" className="h-[34rem] rounded-2xl bg-white" /> : null}
+          {pricing ? <FeeCalculator pricing={pricing} reserve={reserve} /> : configState.status === 'loading' ? <div aria-hidden="true" className="h-[34rem] rounded-2xl bg-white" /> : null}
         </div>
       </div>
     </section>
@@ -309,14 +311,14 @@ function HostContent({ targets }) {
         <div className="pp-wrap ho-grid">
           <div className="min-w-0">
             <h1 id="host-heading" className="pp-h1 font-display">{t('public.host.title')}</h1>
-            <p className="pp-lede ho-lede">{h('sellTicketsOnlineCheckGuestsInFrom')}</p>
+            <p className="pp-lede ho-lede">{t('public.host.lede')}</p>
             <div className="mt-5"><CtaGroup targets={targets} /></div>
           </div>
           <DoorDemo onState={setDoor} />
         </div>
       </section>
 
-      <PricingSection configState={configState} payoutSummary={payout.summary} />
+      <PricingSection configState={configState} payoutSummary={payout.summary} reserve={payout.reserve} />
 
       <section aria-labelledby="publish-heading" className="pp-dark surface-dark pp-sec">
         <div className="pp-wrap">
@@ -337,8 +339,9 @@ function HostContent({ targets }) {
       </section>
 
       <section aria-labelledby="door-heading" className="pp-sec">
-        <div className="pp-wrap">
+        <div className="pp-wrap ho-doorway">
           <h2 id="door-heading" className="pp-h2 font-display">{h('runTheDoor')}</h2>
+          <div className="pp-phone"><img src="/images/app/box-office.webp" alt={t('public.host.boxOfficeAlt')} width="780" height="1500" loading="lazy" decoding="async" /></div>
           <ul role="list" className="ho-tools">
             {DOOR_TOOLS.map(([title, body]) => <li key={title}><h3 className="pp-h3 font-display">{h(title)}</h3><p>{h(body)}</p></li>)}
           </ul>

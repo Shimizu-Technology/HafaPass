@@ -24,8 +24,8 @@ function guamDate(offsetDays = 0) {
 
 function FilterSelect({ id, label, value, active, onChange, children }) {
   return <div className="chip-select-wrap" data-active={active ? 'true' : undefined}>
-    <label htmlFor={id} className="chip-select-prefix">{label}:</label>
-    <select id={id} aria-label={label} value={value} onChange={event => onChange(event.target.value)} className="chip-select">{children}</select>
+    <label htmlFor={id} className="chip-select-prefix max-sm:sr-only">{label}:</label>
+    <select id={id} aria-label={label} value={value} onChange={event => onChange(event.target.value)} className="chip-select max-sm:!pl-3.5">{children}</select>
   </div>
 }
 
@@ -140,9 +140,10 @@ export default function EventsPage() {
       <div className="pp-wrap pb-16 pt-5 md:pt-8">
         {showEmptyInventory ? <EmptyInventory actions={false} /> : <>
           <h2 className="sr-only">{t('pass.buyer.eventResults')}</h2>
-          {/* Two single-line rows at every width: what, then when, price and where. */}
+          {/* Two rows: what, then when, price and where. On phones the choices
+              speak for themselves, so all three filters show. */}
           <div className="flex flex-col gap-2">
-            <ChipRow role="group" ariaLabel={t('buyer.Events.category')} activeKey={activeCategory}>
+            <ChipRow role="group" ariaLabel={t('buyer.Events.category')} activeKey={activeCategory} className="lg:flex-wrap">
               {[{ value: 'all', label: t('buyer.Events.allEvents') }, ...categories].map(({ value, label }) => (
                 <button key={value} type="button" onClick={() => changeCategory(value)} aria-pressed={activeCategory === value} className="chip">{label}</button>
               ))}

@@ -5,32 +5,43 @@ import { TicketPaper } from './EventTicket'
 
 const SHOWN = 8
 
+// Cards of one type sit close together; the last of them, face out, carries
+// the name and how many. Types are spread so every name can be read.
+function deal(groups) {
+  const each = Math.max(1, Math.floor(SHOWN / groups.length))
+  const hands = groups.map(group => ({ ...group, drawn: Math.min(group.count, each) }))
+  const cards = hands.flatMap(({ type, count, drawn }) => Array.from({ length: drawn }, (_, index) => ({ type, count, top: index === drawn - 1, key: `${type.id}-${index}` })))
+  const inner = groups.length > 1 ? Math.min(12, 34 / Math.max(1, cards.length - groups.length)) : Math.min(40, 116 / Math.max(1, cards.length - 1))
+  const outer = groups.length > 1 ? Math.min(80, (146 - inner * (cards.length - groups.length)) / (groups.length - 1)) : 0
+  let x = 0
+  const placed = cards.map((card, index) => {
+    if (index) x += cards[index - 1].top ? outer : inner
+    return { ...card, x }
+  })
+  return placed.map(card => ({ ...card, x: card.x - x / 2, turn: (card.x - x / 2) / 9, room: card.top && card !== placed.at(-1) && groups.length > 1 ? outer : null }))
+}
+
 /** The tickets being picked, held like a hand of cards. A drawing of the
- *  selection below it, never a ticket: no code, and it says so. */
-export default function TicketFan({ event, types, quantities, prices }) {
+ *  selection above it, never a ticket: no code, and it says so. */
+export default function TicketFan({ event, types, quantities }) {
   const { t } = useTranslation()
-  const picked = types.flatMap(type => Array.from({ length: quantities[type.id] || 0 }, (_, index) => ({ key: `${type.id}-${index}`, type })))
-  const cards = picked.slice(0, SHOWN)
-  const middle = (cards.length - 1) / 2
-  const turn = Math.min(9, 18 / Math.max(cards.length - 1, 1))
-  const step = Math.min(66, 116 / Math.max(cards.length - 1, 1))
+  const groups = types.flatMap(type => (quantities[type.id] ? [{ type, count: quantities[type.id] }] : []))
+  const total = groups.reduce((sum, group) => sum + group.count, 0)
+  if (!total) return <p className="tf-note" data-empty="">{t('public.ticket.none')}</p>
   return (
-    <div data-testid="ticket-fan" className="tf" data-count={picked.length}>
+    <div data-testid="ticket-fan" className="tf" data-count={total}>
       <div aria-hidden="true" className="tf-hand">
-        {(cards.length ? cards : [{ key: 'blank' }]).map(({ key, type }, index) => {
-          const offset = type ? index - middle : 0
-          return <div key={key} className="tf-card" data-tier={type ? ticketTier(type, types) : 'blank'}
-            style={{ transform: `translate(${offset * step}px, ${middle ? (offset / middle) ** 2 * 7 : 0}px) rotate(${offset * turn}deg)` }}>
-            <div className="tf-in" style={type && ticketTier(type, types) !== 'base' ? undefined : stockStyle(event)}>
-              <TicketPaper event={event} />
-              <div className="tf-art"><EventCover bare event={event} /></div>
-              <p className="tf-name font-display">{type ? type.name : event.title}</p>
-              <p className="tf-price tabular-nums">{type ? prices(type) : t('public.ticket.pick')}</p>
-            </div>
+        {deal(groups).map(({ key, type, count, top, x, turn, room }) => <div key={key} className="tf-card" data-tier={ticketTier(type, types)}
+          style={{ transform: `translate(${x}px, ${(x / 60) ** 2 * 5}px) rotate(${turn}deg)` }}>
+          <div className="tf-in" style={ticketTier(type, types) !== 'base' ? undefined : stockStyle(event)}>
+            <TicketPaper event={event} />
+            <div className="tf-art"><EventCover bare event={event} /></div>
+            {top && <p className="tf-name font-display" data-covered={room ? '' : undefined} style={room ? { maxWidth: room - 3 } : undefined}>{type.name}</p>}
+            <p className="tf-count font-display tabular-nums">{top && `×${count}`}</p>
           </div>
-        })}
+        </div>)}
       </div>
-      <p className="tf-note">{picked.length ? t('public.ticket.picked', { count: picked.length }) : t('public.ticket.none')}</p>
+      <p className="tf-note">{t('public.ticket.picked', { count: total })}</p>
     </div>
   )
 }

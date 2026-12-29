@@ -236,6 +236,9 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
           {/* Mobile menu button */}
           <div className={`flex items-center gap-1 ${mobileDisplay}`}>
           <LanguageSwitcher isDarkMode={isDarkMode} />
+          <Link to="/events" aria-label={t('nav.searchEvents')} className={`flex h-11 w-11 items-center justify-center rounded-xl transition-colors ${isDarkMode ? 'text-neutral-300 hover:bg-white/10 hover:text-white' : 'text-neutral-600 hover:bg-neutral-100/80 hover:text-neutral-900'}`}>
+            <Search aria-hidden="true" className="h-5 w-5" />
+          </Link>
           <button
             ref={menuTrigger}
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -281,7 +284,7 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
                         ? 'bg-white/10 text-white'
                         : 'bg-brand-50/80 text-brand-600'
                       : isDarkMode
-                        ? 'text-neutral-400 hover:bg-white/5 hover:text-white'
+                        ? 'text-neutral-200 hover:bg-white/5 hover:text-white'
                         : 'text-neutral-600 hover:bg-neutral-50 hover:text-neutral-900'
                   }`}
                 >
@@ -293,7 +296,7 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
             {!isSignedIn && (
               <div className={`pt-3 border-t space-y-2 ${isDarkMode ? 'border-white/10' : 'border-neutral-200/50'}`}>
                 <Link to="/sign-in" className={`block px-4 py-3 rounded-xl text-sm font-medium ${
-                  isDarkMode ? 'text-neutral-400 hover:bg-white/5' : 'text-neutral-600 hover:bg-neutral-50'
+                  isDarkMode ? 'text-neutral-200 hover:bg-white/5' : 'text-neutral-600 hover:bg-neutral-50'
                 }`}>
                   {t('nav.signIn')}
                 </Link>

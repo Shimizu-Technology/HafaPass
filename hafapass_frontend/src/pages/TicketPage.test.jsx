@@ -68,7 +68,7 @@ describe('ticket download recovery', () => {
       expect(screen.queryByText('Valid', { exact: true })).not.toBeInTheDocument()
       expect(screen.getAllByText(reason, { exact: false })[0]).toBeInTheDocument()
       expect(screen.queryByText('Entry QR')).not.toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Download PDF' })).toBeDisabled()
+      expect(screen.queryByRole('button', { name: 'Download PDF' })).not.toBeInTheDocument()
     })
   }
 

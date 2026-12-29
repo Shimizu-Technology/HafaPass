@@ -553,10 +553,10 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
                 )}
               </div>
             )}
-            {/* Download PDF */}
-            <button
+            {/* Download PDF: only for a ticket that still gets someone in. */}
+            {showCredential && <button
               onClick={handleDownload}
-              disabled={downloading || !showCredential}
+              disabled={downloading}
               className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl min-h-12 bg-action-teal hover:bg-action-teal-hover text-content-inverse text-base font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
             >
               {downloading ? (
@@ -565,7 +565,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
                 <Download aria-hidden="true" className="w-5 h-5" />
               )}
               <span>{downloading ? t('buyerAccount.ticketPage.generating') : t('buyerAccount.ticketPage.downloadPDF')}</span>
-            </button>
+            </button>}
             {downloadError && <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">{downloadError}</p>}
             {showCredential && !downloadError && <p className="text-center text-sm text-neutral-600">{t('buyerAccount.ticketPage.saveForWeakSignal')}</p>}
 

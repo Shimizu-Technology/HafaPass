@@ -79,7 +79,7 @@ describe('EventDetailPage all-in pricing and seller identity', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => { vi.unstubAllGlobals(); sessionStorage.clear() })
 
   it('advertises all-in prices in the closing action and structured data and names the seller', async () => {
     mount({
@@ -105,7 +105,7 @@ describe('EventDetailPage buyer polish', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => { vi.unstubAllGlobals(); sessionStorage.clear() })
 
   it('explains a withdrawn offer link and does not offer its claim button', async () => {
     apiClient.get.mockImplementation(url => url.startsWith('/waitlist_offers/')
@@ -396,7 +396,8 @@ it.each([
   mount({ ...baseEvent, status, purchasable: false, ticket_types: baseEvent.ticket_types.map(ticket => ({ ...ticket, on_sale: false })) })
   await screen.findByRole('heading', { name: 'Reef Night' })
   expect(screen.getByRole('status')).toHaveTextContent(banner)
-  expect(screen.getAllByText('Ticket sales are closed for this event.')).toHaveLength(2)
+  expect(screen.getByText('Ticket sales are closed for this event.')).toBeVisible()
+  expect(screen.getAllByText(status === 'cancelled' ? 'Cancelled' : 'Postponed').length).toBeGreaterThan(0)
   expect(screen.getByRole('link', { name: 'Already bought a ticket? Find your order' })).toHaveAttribute('href', '/orders/recover')
   expect(screen.queryByRole('link', { name: 'Choose tickets' })).not.toBeInTheDocument()
   expect(screen.queryByText('VIP')).not.toBeInTheDocument()

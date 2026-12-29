@@ -241,26 +241,8 @@
         "context": "Organizer dashboard statement listing financial activity for one event."
       },
       "doorDemo": {
-        "tryIt": {
-          "context": "Instruction above two example buttons on the organizer page that show what door staff see when they scan a ticket. Illustration only."
-        },
-        "adultTicket": {
-          "context": "Example ticket type name in a door-scanner demo: a regular paid ticket for an adult."
-        },
-        "alumniTicket": {
-          "context": "Example ticket type name in a door-scanner demo: a free ticket for former students (alumni) whose ID is checked at the door."
-        },
         "verifyFirst": {
           "context": "Banner on the door scanner telling staff to check the guest before letting them in. Shown in capital letters by the design."
-        },
-        "alumniAlert": {
-          "context": "Organizer's alert on the door scanner: this is a free alumni ticket, so staff must check the guest's ID. Shown in capital letters by the design."
-        },
-        "for": {
-          "context": "Label before the name of the person the ticket is for, on the door scanner."
-        },
-        "gradYear": {
-          "context": "Label before the graduation year the guest gave, shown to door staff to verify alumni status."
         },
         "confirmAdmit": {
           "context": "Door staff button: the guest checked out, let them in and mark the ticket used."

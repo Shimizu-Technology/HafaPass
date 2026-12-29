@@ -28,6 +28,22 @@ describe('ticket selection with changing availability', () => {
     expect(checkout).toHaveBeenCalledExactlyOnceWith([{ ticket_type_id: 2, quantity: 1 }])
   })
 
+  it('has the picks back after checkout, limited to what is still for sale', async () => {
+    const event = { slug: 'back-from-checkout', title: 'Lantern Market' }
+    const type = { id: 1, name: 'Entry', price_cents: 1000, quantity_remaining: 5, on_sale: true }
+    const user = userEvent.setup()
+    const first = render(<TicketTypesSection event={event} ticketTypes={[type]} onCheckout={vi.fn()} />)
+    for (let count = 0; count < 3; count += 1) await user.click(screen.getByRole('button', { name: 'Increase quantity for Entry' }))
+    await user.click(screen.getByRole('button', { name: /Checkout/ }))
+    first.unmount()
+
+    const checkout = vi.fn()
+    render(<TicketTypesSection event={event} ticketTypes={[{ ...type, quantity_remaining: 2 }]} onCheckout={checkout} />)
+    await user.click(screen.getByRole('button', { name: /Checkout/ }))
+    expect(checkout).toHaveBeenCalledWith([{ ticket_type_id: 1, quantity: 2 }])
+    sessionStorage.clear()
+  })
+
   it('clears closed selections from the displayed total and checkout request', async () => {
     const checkout = vi.fn()
     const a = { id: 1, name: 'VIP table admission', price_cents: 2000, current_price_cents: 1250, quantity_remaining: 2, on_sale: true }

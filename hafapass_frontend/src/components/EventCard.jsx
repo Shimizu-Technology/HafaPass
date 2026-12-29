@@ -3,7 +3,7 @@ import { Link, useLocation } from 'react-router-dom'
 import useTranslatedContent from '../hooks/useTranslatedContent'
 import { listingState } from '../utils/eventListing'
 import { DEFAULT_EVENT_TIME_ZONE, eventTimeZone, formatEventDate, formatEventTime } from '../utils/eventTime'
-import { formatTicketPrice, priceSummary, ticketServiceFeeCents } from '../utils/ticketPricing'
+import { formatTicketPrice, isTicketPurchasable, priceSummary, ticketAllInCents, ticketServiceFeeCents } from '../utils/ticketPricing'
 import { stockStyle, ticketStock } from '../utils/ticketStock'
 import EventCover from './EventCover'
 import { TicketPaper } from './EventTicket'
@@ -33,6 +33,10 @@ export default function EventCard({ event, size, eager = false }) {
   const state = listingState(event, t)
   const feeCents = summary?.ticket ? ticketServiceFeeCents(summary.ticket) : 0
 
+  // A paid event with a free ticket type says so, and says which one.
+  const free = summary?.kind === 'from' && summary.hasFree ? event.ticket_types.filter(type => isTicketPurchasable(type) && ticketAllInCents(type) === 0) : []
+  const freeNote = free.length === 1 && free[0].name ? t('public.freeType', { name: free[0].name }) : free.length ? t('events.freeTicketsAvailable') : null
+
   return (
     <Link to={`/events/${event.slug || event.id}`} state={{ browseFrom: `${location.pathname}${location.search}` }} className="et pass-public"
       data-size={size} data-stock={ticketStock(event).art ? 'dyed' : 'solid'} style={stockStyle(event)}>
@@ -47,6 +51,7 @@ export default function EventCard({ event, size, eager = false }) {
               {event.starts_at && <>{formatEventTime(event.starts_at, zone, { includeZone: zone !== DEFAULT_EVENT_TIME_ZONE })}<br /></>}
               {event.venue_name}
             </p>
+            {freeNote && <p className="et-free">{freeNote}</p>}
             {content.notice && <MachineTranslationNotice {...content.notice} labelOnly className="mt-1" />}
           </div>
         </div>
@@ -57,7 +62,6 @@ export default function EventCard({ event, size, eager = false }) {
         {summary && <p className="et-price tabular-nums">
           {summary.kind === 'free' ? t('events.free') : t('events.fromPrice', { price: formatTicketPrice(summary.cents) })}
           {feeCents > 0 && <small>{t('buyer.SeatSelector.feeIncluded', { fee: formatTicketPrice(feeCents) })}</small>}
-          {summary.kind === 'from' && summary.hasFree && <small className="block">{t('events.freeTicketsAvailable')}</small>}
         </p>}
       </div>
     </Link>

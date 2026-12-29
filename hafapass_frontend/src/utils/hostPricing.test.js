@@ -39,11 +39,11 @@ describe('fee wording', () => {
 })
 
 describe('input parsing', () => {
-  it.each([['25', 2500], ['12.5', 1250], ['12.50', 1250], ['$1,250.00', 125000], ['.99', 99], ['0', 0], [' 7 ', 700]])('reads %j as %i cents', (input, cents) => {
+  it.each([['25', 2500], ['12.5', 1250], ['12.50', 1250], ['$1,250.00', 125000], ['1,250', 125000], ['.99', 99], ['0', 0], [' 7 ', 700]])('reads %j as %i cents', (input, cents) => {
     expect(parsePriceInput(input)).toBe(cents)
   })
 
-  it.each([[''], ['abc'], ['-5'], ['12.345'], ['1e3'], ['10000.01'], ['.']])('rejects %j', input => {
+  it.each([[''], ['abc'], ['-5'], ['12.345'], ['1e3'], ['10000.01'], ['.'], ['12,50'], ['1,25'], ['1,2500'], ['12,500,0'], [',250'], ['25,']])('rejects %j', input => {
     expect(parsePriceInput(input)).toBeNull()
   })
 

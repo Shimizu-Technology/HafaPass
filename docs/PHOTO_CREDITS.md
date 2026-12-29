@@ -23,7 +23,7 @@ photographer, licence and changes.
 ## Sunset from a hotel balcony, Tumon
 
 - Files: `hafapass_frontend/public/images/guam/tumon-sunset-*.webp`
-- Used on: Home and Host an event, behind a heading
+- Used on: Host an event, behind a heading
 - Photographer: Daniel Ramirez
 - Source: <https://commons.wikimedia.org/wiki/File:Sunset_from_the_hotel%27s_balcony._(49271977241).jpg>
 - Licence: [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/). Commercial use and changes allowed with credit.

@@ -317,10 +317,12 @@ export async function handle(ctx) {
   // Event stats (EventOverviewPage live headcount)
   if (method === 'get' && rest === '/stats') {
     const counts = eventCounts(reEntry, event)
+    // The sample market's dashboard matches its public page: 290 sold.
+    const types = event.slug === 'lantern-market' ? event.ticket_types : null
     return json({
-      total_tickets_sold: 520,
-      total_revenue_cents: 884000,
-      tickets_checked_in: 418,
+      total_tickets_sold: types ? types.reduce((sum, tt) => sum + tt.quantity_sold, 0) : 520,
+      total_revenue_cents: types ? types.reduce((sum, tt) => sum + tt.quantity_sold * tt.price_cents, 0) : 884000,
+      tickets_checked_in: types ? 188 : 418,
       live_headcount: counts.live_headcount,
       currently_inside: counts.currently_inside,
       exits_count: counts.exits,

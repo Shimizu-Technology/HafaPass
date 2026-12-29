@@ -52,7 +52,7 @@ function HostFee() {
     loadPublicConfig().then(response => { if (active) setPricing(parseHostPricing(response?.data)) }).catch(() => {})
     return () => { active = false }
   }, [])
-  return <p className="min-h-[3.5rem] text-xl font-bold sm:min-h-[1.75rem]">{pricing && t('public.home.hostFee', { fee: describeFee(pricing, t) })}</p>
+  return <p className="mt-4 min-h-[3.5rem] text-xl font-bold sm:min-h-[1.75rem]">{pricing && t('public.home.hostFee', { fee: describeFee(pricing, t) })}</p>
 }
 
 function eventFacts(event) {
@@ -170,14 +170,14 @@ export default function HomePage() {
         </div>
       </section>
 
-      <section aria-labelledby="host-heading" className="pp-photo-band surface-dark">
-        <GuamPhoto photo="tumonSunset" />
-        <div className="pp-wrap pp-photo-band-in">
-          <h2 id="host-heading" className="pp-h1 font-display max-w-4xl">{t('public.home.hostTitle')}</h2>
-          <div>
+      <section aria-labelledby="host-heading" className="hm-sell pass-public">
+        <div className="pp-wrap hm-sell-in">
+          <div className="hm-sell-say">
+            <h2 id="host-heading" className="pp-h1 font-display">{t('public.home.hostTitle')}</h2>
             <HostFee />
             <Link to="/host" className="btn-primary mt-4 gap-2 text-lg">{t('nav.hostEvent')}<ArrowRight aria-hidden="true" className="h-5 w-5" /></Link>
           </div>
+          <div className="pp-phone hm-sell-phone"><img src="/images/app/sales.webp" alt={t('public.host.salesAlt')} width="780" height="1500" loading="lazy" decoding="async" /></div>
         </div>
       </section>
     </div>

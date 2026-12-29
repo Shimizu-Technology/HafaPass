@@ -157,9 +157,9 @@ describe('completed-order email status updates', () => {
     await mount(<NavigateOrder />)
     await advance(10_000)
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open next order' })) })
-    expect(screen.getAllByRole('heading', { name: 'New order event' })).toHaveLength(2)
+    expect(screen.getAllByRole('heading', { name: 'New order event' })).toHaveLength(1)
     await act(async () => { finish({ data: withDelivery('failed') }) })
-    expect(screen.getAllByRole('heading', { name: 'New order event' })).toHaveLength(2)
+    expect(screen.getAllByRole('heading', { name: 'New order event' })).toHaveLength(1)
     expect(screen.queryByText(/delivery needs attention/)).not.toBeInTheDocument()
     const before = requests().length
     await advance(120_000)

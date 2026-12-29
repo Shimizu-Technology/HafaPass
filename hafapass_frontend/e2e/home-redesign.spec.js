@@ -110,7 +110,7 @@ test.describe('Home redesign — ticket, filters and buyer flow', () => {
     await page.goto('/?sample=classic')
     const reef = page.getByRole('list', { name: 'Next on Guam' }).getByRole('link', { name: /Reef Cup Volleyball 2027/ })
     await expect(reef.locator('.et-price')).toContainText('From $11.50')
-    await expect(reef.getByText('Free tickets available', { exact: true })).toBeVisible()
+    await expect(reef.getByText('Free: Kids’ mile', { exact: true })).toBeVisible()
   })
 
   test('dragging the sample stub reveals the phone and moves focus to the event', async ({ page }) => {

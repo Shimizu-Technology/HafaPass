@@ -11,6 +11,7 @@ import { formatScheduleTime, getServerNow } from '../utils/serverClock'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate } from '../utils/eventTime'
 import { AgeBadge, PassAgeNotice } from './AgeDisclosureBadge'
 import TicketFan from './TicketFan'
+import { readPicks, savePicks } from '../utils/ticketPicks'
 
 // Rows and the buy button lead with all-in prices (ticket + the buyer's
 // service fee), with the breakdown as a smaller secondary line.
@@ -20,7 +21,7 @@ import TicketFan from './TicketFan'
 // machine-translated ticket names.
 export default function TicketTypesSection({ event, ticketTypes = [], onCheckout, showOriginal = false, showTranslationNotice = true, onSelectionChange, primaryAction, onPrimaryAction }) {
   const { t } = useTranslation()
-  const [quantities, setQuantities] = useState({})
+  const [quantities, setQuantities] = useState(() => readPicks(event?.slug))
   const [expandedPasses, setExpandedPasses] = useState({})
 
   const togglePassSchedule = (id) => setExpandedPasses(prev => ({ ...prev, [id]: !prev[id] }))
@@ -44,7 +45,9 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
   const paidAdminOnly = usePaidCheckoutAdminOnly(totalCents > 0)
 
   const handleCheckout = () => {
-    if (lineItems.length > 0) onCheckout(lineItems)
+    if (!lineItems.length) return
+    savePicks(event?.slug, lineItems)
+    onCheckout(lineItems)
   }
 
   const selectionKey = JSON.stringify(lineItems)
@@ -64,8 +67,6 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
       <h2 className="pp-h3 font-display mb-2 text-ink">{t('eventActions.tickets')}</h2>
       {primaryAction?.kind === 'notify' && <p className="mb-4 text-sm text-neutral-700">{t('eventActions.salesOpen', { date: formatEventDate(primaryAction.opensAt, ticketTypes[0]?.pricing_schedule?.timezone) })}</p>}
       {primaryAction?.kind === 'notify' && <button type="button" className="btn-primary event-buy mb-4 min-h-12 w-full" onClick={onPrimaryAction}>{t(primaryAction.labelKey)}</button>}
-      {event && ticketTypes.some(tt => getMaxQty(tt) > 0) && <TicketFan event={event} types={ticketTypes} prices={tt => formatPrice(ticketAllInCents(tt))}
-        quantities={Object.fromEntries(ticketTypes.map(tt => [tt.id, getClampedQty(tt)]))} />}
       <div className="divide-y divide-perforation">
         {ticketTypes.map(tt => {
           const saleUnavailable = isTicketSaleUnavailable(tt)
@@ -232,7 +233,7 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
                 </div>
 
                 {(!soldOut || (saleUnavailable && qty > 0)) && (
-                  <div className="ml-auto flex shrink-0 items-center gap-1">
+                  <div className="relative ml-auto flex shrink-0 items-center gap-1">
                     <button
                       onClick={() => setQty(tt.id, qty - 1)}
                       disabled={qty === 0}
@@ -248,6 +249,10 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
                     >
                       <Plus aria-hidden="true" className="w-5 h-5" />
                     </button>
+                    {/* Why plus stopped. It hangs under the buttons so nothing moves. */}
+                    <p aria-live="polite" className="absolute right-0 top-full mt-0.5 whitespace-nowrap text-sm text-neutral-700 max-[374px]:right-full max-[374px]:top-1/2 max-[374px]:mr-3 max-[374px]:mt-0 max-[374px]:-translate-y-1/2">
+                      {!saleUnavailable && qty > 0 && qty >= maxQty && t(maxQty >= available ? 'public.ticket.lastOnes' : maxQty === tt.max_per_buyer ? 'public.ticket.limitBuyer' : 'public.ticket.limit', { count: maxQty })}
+                    </p>
                   </div>
                 )}
               </div>
@@ -262,6 +267,9 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
           {t(submitAction.key, submitAction.values)}
         </button>
       </PaidCheckoutGate></div>}
+      {/* Under the controls, so a growing hand never moves the buttons being pressed. */}
+      {event && ticketTypes.some(tt => getMaxQty(tt) > 0) && <TicketFan event={event} types={ticketTypes}
+        quantities={Object.fromEntries(ticketTypes.map(tt => [tt.id, getClampedQty(tt)]))} />}
     </div>
   )
 }

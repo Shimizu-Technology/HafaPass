@@ -996,11 +996,11 @@
       "addCompsPerformersAndVIPsSoThey": "Add comps, performers and VIPs so they’re checked in like everyone else.",
       "runTheDoor": "Run the door",
       "doorScannerOnAnyPhone": "Door scanner on any phone",
-      "scanTicketsInThePhoneSBrowser": "Scan tickets in the phone’s browser, with no app to install. Keeps scanning if the Wi‑Fi drops and syncs when it’s back. Each device must be prepared online before the event.",
+      "scanTicketsInThePhoneSBrowser": "No app to install. If the Wi‑Fi drops, it keeps scanning and syncs when it’s back. Prepare each phone online before the event.",
       "cashBoxOffice": "Cash box office",
-      "sellTicketsAtTheDoorForCash": "Sell tickets at the door for cash and keep them in the same count as online sales.",
+      "sellTicketsAtTheDoorForCash": "Sell to walk-ups for cash, in the same count as online sales.",
       "teamRoles": "Team roles",
-      "inviteManagersFinanceMarketingBoxOfficeAnd": "Invite managers, finance, marketing, box office and door staff with only the access they need.",
+      "inviteManagersFinanceMarketingBoxOfficeAnd": "Give managers, finance, box office and door staff only the access they need.",
       "knowYourNumbers": "Know your numbers",
       "salesAnalytics": "Sales analytics",
       "seeTicketsSoldRevenueAndCheckIns": "See tickets sold, revenue and check-ins for each event as they happen.",
@@ -1013,7 +1013,6 @@
       "alreadyHaveAnAccount": "Already have an account? ",
       "signIn": "Sign in",
       "checkedIn": "Checked in",
-      "of240": "of 240",
       "offlineScansSyncLater": " Offline scans sync later",
       "doorScanner": "Door scanner",
       "admitted": "Admitted",
@@ -1079,7 +1078,6 @@
       "sellTicketsForYourGuamEventWith": "Sell tickets for your Guam event with HåfaPass. Ticket tiers, promo codes, a door scanner on any phone, cash box office and clear payouts. No setup fees.",
       "forEventOrganizersOnGuam": "For event organizers on Guam",
       "hostYourEventWithHåfaPass": "Host your event with HåfaPass",
-      "sellTicketsOnlineCheckGuestsInFrom": "Sell tickets online, check guests in from any phone and get paid after your event. No setup fees, and free events stay free.",
       "seePricing": "See pricing ",
       "howItWorks": "How it works",
       "step": "Step {{number}}",
@@ -1110,20 +1108,16 @@
       "payoutAgreementLink": "See the current Organizer Agreement for your contractual payout terms.",
       "tryATicketPrice": "Try a ticket price",
       "doorDemo": {
-        "tryIt": "Tap a ticket to try the door scanner",
-        "adultTicket": "Adult",
-        "alumniTicket": "Free alumni",
         "verifyFirst": "Verify before admitting",
-        "alumniAlert": "Free alumni — check ID",
-        "for": "For:",
-        "gradYear": "Grad year:",
         "confirmAdmit": "Admit",
         "cancel": "Cancel",
         "notAdmitted": "Not admitted",
         "notUsed": "The ticket wasn’t used. Ready for the next guest.",
         "fictional": "Example · names are fictional",
-        "scanning": "Scanning QR pass…"
-      }
+        "generalTicket": "General admission",
+        "under5Ticket": "Under 5"
+      },
+      "reserveNote": "We hold about 10% of eligible proceeds for chargebacks and release what remains 30 days after your event, subject to open refunds and disputes."
     },
     "organizer": {
       "thisOrganizerCouldnTLoadPleaseTry": "This organizer couldn’t load. Please try again.",
@@ -1247,7 +1241,6 @@
         "other": "Payment recorded"
       },
       "refundHistory": "Refund history",
-      "noRefunds": "No refunds have been requested.",
       "refundStatus": {
         "pending": "Pending",
         "succeeded": "Confirmed",
@@ -1549,7 +1542,7 @@
       "tryAnotherOrder": "Try another email or order",
       "orderReference": "Order reference",
       "orderReferenceOptional": "Order reference (optional)",
-      "orderReferenceHelp": "Leave blank to receive links for your most recent guest orders (up to 100). Enter an order reference to recover an older order, and wait at least two minutes between requests for the same email.",
+      "orderReferenceHelp": "Leave it blank to get links to your 100 latest guest orders. Add it to find an older one.",
       "hPAB12CD34": "e.g. HP-AB12CD34",
       "emailAddress": "Email address",
       "sending": "Sending…",
@@ -3026,10 +3019,10 @@
       "pickAlt": "A HåfaPass event page on a phone, with the poster, date, venue and a Get tickets button.",
       "keepTitle": "Keep",
       "keepBody": "Your ticket arrives by email. You don’t need an account.",
-      "keepAlt": "A HåfaPass ticket on a phone, with a large QR code and the guest’s name.",
+      "keepAlt": "A sample HåfaPass ticket on a phone, with the guest’s name and its QR code covered by the word Sample.",
       "showTitle": "Show",
       "showBody": "Door staff scan it from your phone and you’re in.",
-      "showAlt": "The HåfaPass door scanner on a phone, with an Entry button and the camera ready.",
+      "showAlt": "The HåfaPass door scanner on a phone, with a guest’s entry confirmed.",
       "screensNote": "Real HåfaPass screens, with a sample event.",
       "hostTitle": "You bring the crowd. We’ll do the tickets.",
       "hostFee": "{{fee}}. Free events are free."
@@ -3070,16 +3063,18 @@
       "title": "Sell it out. Scan them in.",
       "ready": "Ready for the next guest",
       "reading": "Reading the ticket…",
-      "checkId": "Check ID",
-      "classOf": "class of {{year}}",
       "tryDoor": "Two guests are at your door. Tap a ticket.",
       "pricingTitle": "You only pay when you sell.",
       "createAlt": "The HåfaPass event form on a phone, with a title and description filled in.",
       "salesAlt": "An event dashboard on a phone, showing tickets sold, revenue and guests checked in.",
-      "doorAlt": "The HåfaPass door scanner on a phone, confirming a guest’s entry."
+      "doorAlt": "The HåfaPass door scanner on a phone, confirming a guest’s entry.",
+      "checkAge": "Check age",
+      "ofSold": "of {{count}}",
+      "lede": "Sell online, scan at the door, get paid after. No setup fees.",
+      "boxOfficeAlt": "The HåfaPass box office on a phone, selling two tickets for cash at the door.",
+      "splitNote": "You can also split the fee with your buyers, event by event."
     },
     "ticket": {
-      "pick": "Pick below",
       "picked_one": "{{count}} ticket. It’s yours after checkout.",
       "picked_other": "{{count}} tickets. Yours after checkout.",
       "yoursAfter": "It’s yours, with your entry QR, after checkout.",
@@ -3090,10 +3085,21 @@
       "name": "Name",
       "admitted": "Admitted",
       "show_one": "Show my ticket",
-      "show_other": "Show my tickets"
+      "show_other": "Show my tickets",
+      "limit_one": "Limit {{count}} per order",
+      "limit_other": "Limit {{count}} per order",
+      "lastOnes_one": "That’s the last one",
+      "lastOnes_other": "Those are the last {{count}}",
+      "limitBuyer_one": "Limit {{count}} per buyer",
+      "limitBuyer_other": "Limit {{count}} per buyer"
     },
     "recover": {
       "lede": "Enter your email. We’ll send a link that opens your tickets."
+    },
+    "freeType": "Free: {{name}}",
+    "event": {
+      "cancelled": "Cancelled",
+      "postponed": "Postponed"
     }
   }
 }

@@ -25,6 +25,7 @@ export function organizerPayoutCopy(t, terms) {
       ? t('buyerDiscovery.host.scheduledBankTransferPayouts', { schedule })
       : t('buyerDiscovery.host.bankTransferPayouts'),
     detail: t('buyerDiscovery.host.bankTransferPayoutTerms'),
+    reserve: t('buyerDiscovery.host.reserveNote'),
   }
 }
 

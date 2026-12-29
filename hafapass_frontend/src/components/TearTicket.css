@@ -50,12 +50,12 @@
 @media (prefers-reduced-motion: no-preference) {
   .tt-stub { transition: transform 260ms cubic-bezier(.23, 1, .32, 1); }
   .tt[data-dragging="true"] .tt-stub { transition: none; }
-  .tt[data-state="torn"] .tt-paper { transition: transform 720ms cubic-bezier(.3, 1.12, .4, 1) 300ms, opacity 140ms linear 960ms; }
+  .tt[data-state="torn"] .tt-paper { transition: transform 720ms cubic-bezier(.3, 1.12, .4, 1) 300ms, opacity 90ms linear 950ms; }
   .tt[data-state="torn"] .tt-stub { visibility: hidden; animation: tt-rip 860ms cubic-bezier(.45, 0, .75, .6) both; }
   .tt[data-state="torn"] .tt-app :is(.tt-art, .tk-paper) { transition: opacity 80ms linear 900ms; }
-  .tt[data-state="torn"] .tt-app > *:not(.tt-art, .tk-paper) { transition: opacity 220ms ease-out 940ms; }
+  .tt[data-state="torn"] .tt-app > *:not(.tt-art, .tk-paper) { transition: opacity 200ms ease-out 1030ms; }
   .tt .tt-qr { transform: scale(.82); }
-  .tt[data-state="torn"] .tt-app > .tt-qr { transition: opacity 200ms ease-out 1000ms, transform 420ms cubic-bezier(.23, 1.4, .4, 1) 1000ms; }
+  .tt[data-state="torn"] .tt-app > .tt-qr { transition: opacity 200ms ease-out 1040ms, transform 420ms cubic-bezier(.23, 1.4, .4, 1) 1040ms; }
   .tt[data-state="torn"] .tt-wait { transition: opacity 160ms ease-out; }
   @keyframes tt-rip {
     0% { visibility: visible; transform: rotate(var(--pull, 0deg)); }

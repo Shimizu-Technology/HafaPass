@@ -93,7 +93,7 @@ for (const [width, height] of [[375, 812], [768, 1024], [1280, 800]]) {
     await expect(page.getByRole('region', { name: 'You absorb the fee', exact: true })).toContainText('$55.05')
     await expect(page.getByRole('link', { name: 'Talk to us about your event' })).toHaveAttribute('href', /^mailto:public-pages-qa@example.test/)
     const door = page.locator('.ho-door')
-    const alumniButton = door.getByRole('button', { name: 'Calla Yorke Free alumni', exact: true })
+    const under5Button = door.getByRole('button', { name: 'Calla Yorke Under 5', exact: true })
     if (width >= 640) {
       const [frontBox, backBox] = await Promise.all([
         door.locator('.ho-phone').boundingBox(),
@@ -108,8 +108,8 @@ for (const [width, height] of [[375, 812], [768, 1024], [1280, 800]]) {
         frontBox.y + frontBox.height > backBox.y
       expect(overlaps).toBe(false)
     }
-    expect((await alumniButton.boundingBox()).height).toBeGreaterThanOrEqual(44)
-    await alumniButton.click()
+    expect((await under5Button.boundingBox()).height).toBeGreaterThanOrEqual(44)
+    await under5Button.click()
     await expect(door.locator('[data-door-state]')).toHaveAttribute('data-door-state', 'hold')
     await expect(door).toContainText('Verify before admitting')
     await expect(door).toContainText('Calla Yorke')
@@ -118,7 +118,7 @@ for (const [width, height] of [[375, 812], [768, 1024], [1280, 800]]) {
     }
     await door.getByRole('button', { name: 'Admit', exact: true }).click()
     await expect(door).toContainText('Admitted')
-    await door.getByRole('button', { name: 'Avery Lindqvist Adult', exact: true }).click()
+    await door.getByRole('button', { name: 'Avery Lindqvist General admission', exact: true }).click()
     await expect(door).toContainText('Avery Lindqvist')
     const faq = page.locator('summary').filter({ hasText: 'Does my door staff need an app?' })
     await faq.focus()

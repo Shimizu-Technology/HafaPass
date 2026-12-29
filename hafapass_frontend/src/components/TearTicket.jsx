@@ -19,9 +19,11 @@ export default function TearTicket({ cover, paper, stock, title, date, time, pla
   const drag = useRef(null)
   const next = useRef(null)
 
-  const tear = () => {
+  // Pulled or tapped, the page stays where it is. From the keyboard the next
+  // action has to be on screen, because that is where the focus goes.
+  const tear = (byKeyboard = false) => {
     setState('torn')
-    requestAnimationFrame(() => next.current?.querySelector('a, button')?.focus({ preventScroll: true }))
+    requestAnimationFrame(() => next.current?.querySelector('a, button')?.focus({ preventScroll: !byKeyboard }))
   }
   const setPull = degrees => root.current?.style.setProperty('--pull', `${degrees}deg`)
 
@@ -72,7 +74,7 @@ export default function TearTicket({ cover, paper, stock, title, date, time, pla
             </div>
           </div>
           <button type="button" className="tt-stub font-display" aria-label={label('label')}
-            onClick={tear} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}>
+            onClick={event => tear(event.detail === 0)} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}>
             {label('tear')}<small aria-hidden="true" className="font-sans">{label('note')}</small>
           </button>
         </div>
