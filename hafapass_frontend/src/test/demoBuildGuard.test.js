@@ -18,6 +18,8 @@ for (const context of ['production', '', 'branch-deploy']) {
 // handler registry, no demo staff identity. Each string below is distinctive
 // text from a demo file; add one when you add a fixture file (src/demo/README.md).
 const DEMO_STRINGS = [
+  // The unused export can be tree-shaken. Also scan for a value used by the sample tickets.
+  'HAFAPASS_DEMO_SAMPLE_EVENTS_SENTINEL', 'HP-DEMO-QR-V1-LANTERN-',
   'DEMO-BOX-OFFICE-PRINT-',
   'DEMO-DOOR-CARD-',
   'HAFAPASS_DEMO_FIXTURE_SENTINEL', 'HAFAPASS_DEMO_STAFF_SENTINEL', 'HAFAPASS_DEMO_PAYOUT_SENTINEL',
@@ -62,7 +64,7 @@ function buildFound(env) {
 
 it('the string scan is not vacuous: a deploy-preview demo build does contain the demo layer', () => {
   const found = buildFound({ CONTEXT: 'deploy-preview', VITE_HAFAPASS_DEMO_DATA: '1' }).join('\n')
-  for (const needle of ['DEMO-BOX-OFFICE-PRINT-', 'HAFAPASS_DEMO_STAFF_SENTINEL', 'HAFAPASS_DEMO_PAYOUT_SENTINEL', 'HAFAPASS_DEMO_RE_ENTRY_SENTINEL', 'Isla Demo Sports League', 'demo_staff_user']) expect(found).toContain(needle)
+  for (const needle of ['HP-DEMO-QR-V1-LANTERN-', 'DEMO-BOX-OFFICE-PRINT-', 'HAFAPASS_DEMO_STAFF_SENTINEL', 'HAFAPASS_DEMO_PAYOUT_SENTINEL', 'HAFAPASS_DEMO_RE_ENTRY_SENTINEL', 'Isla Demo Sports League', 'demo_staff_user']) expect(found).toContain(needle)
 }, 240_000)
 
 it('ships no demo layer, handler or staff fixture in a production build, and keeps the demo staff identity off', () => {

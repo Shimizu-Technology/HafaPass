@@ -5,6 +5,7 @@ const json = (route, data) => route.fulfill({ contentType: 'application/json', b
 const config = { payment_mode: 'live', service_fee_percent: '5.0', service_fee_flat_cents: 100, processing_fee_bearer: 'platform', payout_schedule_text: 'within 3 to 5 business days after your event', support_email: 'public-pages-qa@example.test' }
 
 const checkPayout = 'Payouts are made by check on the schedule in your Organizer Agreement, unless another method is approved and recorded for you.'
+const cancellation = 'If an event is cancelled, we automatically start eligible card refunds, including the service fee.'
 const bankPayout = 'Standard payout target: bank transfer within 2–3 business days after your event.'
 
 for (const width of [390, 1440]) {
@@ -20,7 +21,7 @@ for (const width of [390, 1440]) {
       } : { ...config, organizer_payout_terms: null }))
       await page.goto('/host')
       const expectedPayout = activated ? bankPayout : checkPayout
-      await expect(page.getByText(expectedPayout, { exact: true })).toBeVisible()
+      await expect(page.locator('#pricing').getByText(`${expectedPayout} ${cancellation}`, { exact: true })).toBeVisible()
       const faq = page.locator('summary').filter({ hasText: 'When do I get paid?' })
       await faq.focus()
       await page.keyboard.press('Enter')
@@ -32,7 +33,7 @@ for (const width of [390, 1440]) {
         await expect(answer).toContainText(reserve)
       } else {
         await expect(answer).not.toContainText(/bank transfer|reserve/i)
-        await expect(page.getByText(bankPayout, { exact: true })).toHaveCount(0)
+        await expect(page.getByText(bankPayout, { exact: false })).toHaveCount(0)
       }
       await expect(answer.getByRole('link', { name: /current Organizer Agreement/ })).toHaveAttribute('href', '/policies/organizer-agreement')
       await expect(page.getByText(/3 to 5 business days/)).toHaveCount(0)
@@ -48,24 +49,18 @@ for (const [width, height] of [[375, 812], [768, 1024], [1280, 800]]) {
     await page.route('**/api/v1/config', route => json(route, config))
     await page.route('**/api/v1/events*', () => {}) // Deliberately leave inventory pending.
     await page.goto('/')
-    await expect(page.getByRole('status').filter({ hasText: 'Loading upcoming events' })).toBeVisible()
-    await expect(page.getByRole('heading', { name: 'The first events are on their way.' })).toHaveCount(0)
-    await expect(page.getByTestId('hero-fanned-deck').getByRole('link')).toHaveAttribute('href', '/events')
+    await expect(page.getByRole('status').filter({ hasText: 'Tickets for Guam events, on your phone.' })).toBeVisible()
+    await expect(page.getByText('No public events are on sale right now. Go ahead, tear this sample.')).toHaveCount(0)
+    await expect(page.locator('footer a[href="/events"]')).toHaveAttribute('href', '/events')
     const footer = page.locator('footer')
-    if (width < 768) {
-      const policies = footer.locator('summary').filter({ hasText: 'Other policies' })
-      await policies.focus()
-      await page.keyboard.press('Enter')
-      await expect(policies.locator('..')).toHaveAttribute('open', '')
-    }
     for (const policy of ['privacy', 'buyer-terms', 'refunds', 'organizer-agreement', 'accessibility', 'cookies']) {
       await expect(footer.locator(`a[href="/policies/${policy}"]:visible`)).toBeVisible()
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
-    const host = page.getByRole('link', { name: 'Start hosting', exact: true })
+    const host = page.locator('main').getByRole('link', { name: 'Host an event', exact: true })
     await host.focus()
     await page.keyboard.press('Enter')
-    await expect(page.getByRole('heading', { level: 1, name: 'Host your event with HåfaPass' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Sell it out. Scan them in.' })).toBeVisible()
     await page.goto('/')
     await footer.locator('a[href="/policies/privacy"]').click()
     await expect(page).toHaveURL(/\/policies\/privacy$/)
@@ -78,10 +73,10 @@ for (const [width, height] of [[375, 812], [768, 1024], [1280, 800]]) {
     await page.route('**/api/v1/config', route => json(route, config))
     await page.route('**/api/v1/events*', route => json(route, { events: [] }))
     await page.goto('/')
-    await expect(page.getByRole('heading', { name: 'The first events are on their way.' })).toBeVisible()
-    await expect(page.locator('main img')).toHaveCount(0)
-    await expect(page.locator('footer summary').filter({ hasText: 'Photo credits' })).toHaveCount(0)
-    const hosting = page.getByRole('link', { name: 'Start hosting', exact: true })
+    await expect(page.getByText('No public events are on sale right now. Go ahead, tear this sample.')).toBeVisible()
+    await expect(page.locator('.hm-screens img')).toHaveCount(3)
+    await expect(page.locator('footer .ft-credits')).toContainText('Photos show Guam, not HåfaPass events.')
+    const hosting = page.locator('main').getByRole('link', { name: 'Host an event', exact: true })
     await hosting.focus()
     await expect(hosting).toBeFocused()
     await expect(hosting).toHaveCSS('outline-style', 'solid')
@@ -97,12 +92,12 @@ for (const [width, height] of [[375, 812], [768, 1024], [1280, 800]]) {
     await expect(page.getByRole('region', { name: 'Buyer pays the fee', exact: true })).toContainText('$62.95')
     await expect(page.getByRole('region', { name: 'You absorb the fee', exact: true })).toContainText('$55.05')
     await expect(page.getByRole('link', { name: 'Talk to us about your event' })).toHaveAttribute('href', /^mailto:public-pages-qa@example.test/)
-    const door = page.getByRole('region', { name: 'Run the door', exact: true })
-    const alumniButton = door.getByRole('button', { name: 'Free alumni', exact: true })
+    const door = page.locator('.ho-door')
+    const alumniButton = door.getByRole('button', { name: 'Calla Yorke Free alumni', exact: true })
     if (width >= 640) {
       const [frontBox, backBox] = await Promise.all([
-        door.locator('.host-preview-front').boundingBox(),
-        door.locator('.host-preview-back').boundingBox(),
+        door.locator('.ho-phone').boundingBox(),
+        door.locator('.ho-line').boundingBox(),
       ])
       expect(frontBox).not.toBeNull()
       expect(backBox).not.toBeNull()
@@ -113,13 +108,17 @@ for (const [width, height] of [[375, 812], [768, 1024], [1280, 800]]) {
         frontBox.y + frontBox.height > backBox.y
       expect(overlaps).toBe(false)
     }
+    expect((await alumniButton.boundingBox()).height).toBeGreaterThanOrEqual(44)
     await alumniButton.click()
-    await expect(alumniButton).toHaveAttribute('aria-pressed', 'true')
+    await expect(door.locator('[data-door-state]')).toHaveAttribute('data-door-state', 'hold')
     await expect(door).toContainText('Verify before admitting')
     await expect(door).toContainText('Calla Yorke')
+    for (const name of ['Admit', 'Cancel']) {
+      expect((await door.getByRole('button', { name, exact: true }).boundingBox()).height).toBeGreaterThanOrEqual(48)
+    }
     await door.getByRole('button', { name: 'Admit', exact: true }).click()
     await expect(door).toContainText('Admitted')
-    await door.getByRole('button', { name: 'Adult', exact: true }).click()
+    await door.getByRole('button', { name: 'Avery Lindqvist Adult', exact: true }).click()
     await expect(door).toContainText('Avery Lindqvist')
     const faq = page.locator('summary').filter({ hasText: 'Does my door staff need an app?' })
     await faq.focus()
@@ -151,18 +150,19 @@ for (const [width, height] of [[375, 812], [768, 1024], [1280, 800]]) {
       return json(route, { events })
     })
     for (const populated of [false, true]) {
-      events = populated ? [{ id: 1, slug: 'qa-music-night', title: 'QA music night', is_featured: true, starts_at: '2099-10-11T08:00:00Z', timezone: 'Pacific/Guam', ticket_types: [] }] : []
+      events = populated ? [{ id: 1, slug: 'qa-music-night', title: 'QA music night', is_featured: true, starts_at: '2099-10-11T08:00:00Z', timezone: 'Pacific/Guam', ticket_types: [] }, { id: 2, slug: 'qa-other', title: 'QA other', starts_at: '2099-10-12T08:00:00Z', ticket_types: [] }] : []
       await page.goto('/')
-      await expect(page.getByRole('heading', { name: populated ? 'QA music night' : 'The first events are on their way.', exact: true })).toBeVisible()
+      await expect(populated ? page.getByRole('heading', { name: 'QA music night', exact: true }) : page.getByText('No public events are on sale right now. Go ahead, tear this sample.')).toBeVisible()
       if (populated) {
-        // The list card stays free of empty artwork boxes. The hero's featured pass
-        // names the same event; without art it shows the date in its art frame.
-        const card = page.locator('a.event-card').filter({ hasText: 'QA music night' })
+        // An event without a poster gets drawn artwork on both tickets.
+        const card = page.locator('a.et').filter({ hasText: 'QA music night' })
         await expect(card.locator('img')).toHaveCount(0)
         await expect(card.locator('[class*="aspect-"]')).toHaveCount(0)
-        const pass = page.locator('[data-card-kind="event"]')
+        const pass = page.getByTestId('tear-ticket')
         await expect(pass).toContainText('QA music night')
         await expect(pass.locator('img')).toHaveCount(0)
+        await expect(pass.locator('.tt-face').getByTestId('cover-pattern')).toBeVisible()
+        await expect(card.getByTestId('cover-pattern')).toBeVisible()
         await expect(card.getByLabel('Sunday, Oct 11, 2099')).toContainText('11')
         await expect(page.locator('time[datetime="2099-10-11T08:00:00Z"]')).toHaveCount(1)
       }

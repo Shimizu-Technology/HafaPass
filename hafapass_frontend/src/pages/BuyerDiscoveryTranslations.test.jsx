@@ -37,17 +37,18 @@ beforeEach(() => {
     if (url === '/config') return Promise.resolve({ data: { service_fee_percent: '5.0', service_fee_flat_cents: 100, buyer_terms_version: '2026-10-22', policy_status: 'approved', policy_effective_date: '2026-10-22', policies: { 'buyer-terms': { title: 'Authoritative English policy', summary: 'English policy summary', sections: [{ heading: 'English legal heading', body: 'English legal body' }] } } } })
     if (url === '/marketplace_collections') return Promise.resolve({ data: { collections: [] } })
     if (url.startsWith('/me/')) return Promise.resolve({ data: { events: [], organizers: [], reminders: [] } })
-    return Promise.resolve({ data: { name: 'Fixture name', title: 'Fixture title', events: [], meta: {}, completed_events: 2, tickets_issued: 3, followers: 4 } })
+    const events = /^\/(organizers|venues)\//.test(url) ? [{ id: 1, title: 'Fixture event', slug: 'fixture' }] : []
+    return Promise.resolve({ data: { name: 'Fixture name', title: 'Fixture title', events, meta: {}, completed_events: 2, tickets_issued: 3, followers: 4 } })
   })
 })
 
 describe('buyer discovery pages translate visible chrome with a fake locale', () => {
   it.each([
-    [HostPage, 'host.hostYourEventWithHåfaPass'],
+    [HostPage, 'public.host.title'],
     [OrganizerPage, 'organizer.upcomingEvents', '/organizers/fixture', '/organizers/:slug'],
     [VenuePage, 'venue.upcomingEvents', '/venues/fixture', '/venues/:slug'],
     [SavedPage, 'saved.saved'],
-    [CollectionsPage, 'collections.discoverGuam'],
+    [CollectionsPage, 'public.noEventsNow'],
     [CollectionPage, null, '/collections/fixture', '/collections/:slug'],
     [PrivatePreviewPage, 'privatePreview.pleaseTryConnectingAgain'],
     [SignInPage, 'signIn.signIn'],
@@ -55,10 +56,9 @@ describe('buyer discovery pages translate visible chrome with a fake locale', ()
     [PolicyPage, 'policy.otherPolicies', '/policies/buyer-terms', '/policies/:policy'],
   ])('renders %s in the selected language', async (Component, heading, route, path) => {
     const view = await renderPage(Component, route, path)
-    if (Component === CollectionsPage) expect(await screen.findByText('TEST:pass.home.firstEvents')).toBeInTheDocument()
-    else if (heading) expect(await screen.findByText(`TEST:buyerDiscovery.${heading}`)).toBeInTheDocument()
+    if (heading) expect(await screen.findByText(`TEST:${heading.startsWith('public.') ? '' : 'buyerDiscovery.'}${heading}`)).toBeInTheDocument()
     else expect(await screen.findByText('Fixture title')).toBeInTheDocument()
-    expect(view.container.textContent).not.toMatch(/Upcoming events|Favorite events|Sign-in is temporarily unavailable|Account registration is temporarily unavailable|Please try connecting again\.|Other policies|Host your event with HåfaPass/)
+    expect(view.container.textContent).not.toMatch(/Upcoming events|Favorite events|Sign-in is temporarily unavailable|Account registration is temporarily unavailable|Please try connecting again\.|Other policies|Sell it out. Scan them in./)
     if (Component === PolicyPage) expect(await screen.findByText('English legal body')).toBeInTheDocument()
   })
 })

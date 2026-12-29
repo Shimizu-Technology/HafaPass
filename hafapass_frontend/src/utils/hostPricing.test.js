@@ -1,3 +1,4 @@
+import i18n from '../i18n'
 import { describe, expect, it } from 'vitest'
 import parity from './__fixtures__/serviceFeeParity.json'
 import {
@@ -29,10 +30,10 @@ describe('parseHostPricing', () => {
 
 describe('fee wording', () => {
   it('describes the configured fee without inventing parts', () => {
-    expect(describeFee(launch)).toBe('5% + $1.00 per paid ticket')
-    expect(describeFee({ basisPoints: 325, flatCents: 0 })).toBe('3.25% per paid ticket')
-    expect(describeFee({ basisPoints: 0, flatCents: 75 })).toBe('$0.75 per paid ticket')
-    expect(describeFee({ basisPoints: 0, flatCents: 0 })).toBe('No fee on tickets')
+    expect(describeFee(launch, i18n.t)).toBe('5% + $1.00 per paid ticket')
+    expect(describeFee({ basisPoints: 325, flatCents: 0 }, i18n.t)).toBe('3.25% per paid ticket')
+    expect(describeFee({ basisPoints: 0, flatCents: 75 }, i18n.t)).toBe('$0.75 per paid ticket')
+    expect(describeFee({ basisPoints: 0, flatCents: 0 }, i18n.t)).toBe('No fee on tickets')
     expect(formatPercent(350)).toBe('3.5%')
   })
 })

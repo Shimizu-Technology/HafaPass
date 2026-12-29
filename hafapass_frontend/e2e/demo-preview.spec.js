@@ -20,7 +20,7 @@ test.describe('preview-only demo-data mode', () => {
     page.on('pageerror', error => pageErrors.push(error.message))
 
     // 1. Events list shows demo banner and Reef Cup Volleyball 2027 (demo)
-    await page.goto('/events')
+    await page.goto('/events?sample=classic')
     await expect(page.getByTestId('demo-preview-banner')).toContainText('Demo preview · fictional data')
     await expect(page.getByRole('heading', { name: 'Reef Cup Volleyball 2027 (demo)' })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Island Alumni Basketball Tournament — Night 1 (demo)' })).toBeVisible()
@@ -50,7 +50,7 @@ test.describe('preview-only demo-data mode', () => {
     await page.getByRole('link', { name: 'View sample confirmation' }).click()
     await expect(page).toHaveURL(/\/orders\/demo-reef-cup-2027\/confirmation/)
     await expect(page.getByText('HP-DEMO-REEF27')).toBeVisible()
-    await page.getByRole('link', { name: /open ticket/i }).first().click()
+    await page.getByRole('link', { name: 'Show my tickets', exact: true }).first().click()
     await expect(page).toHaveURL(/\/tickets\/demo-ticket-reef-cup-adult-1/)
     await expect(page.getByText('Avery Lindqvist', { exact: true })).toBeVisible()
     await expect(page.locator('svg').first()).toBeVisible()
@@ -88,7 +88,7 @@ for (const width of [390, 1440]) test(`public email preview flows at ${width}px`
   }
   const external = []
   page.on('request', request => { if (/onrender\.com|stripe\.com|clerk\./.test(request.url())) external.push(request.url()) })
-  await page.goto('/')
+  await page.goto('/?sample=0')
   const band = page.getByTestId('email-signup-home')
   await expect(band).toBeVisible()
   await expect(page.getByTestId('email-signup-home')).toHaveCount(1)
@@ -97,12 +97,12 @@ for (const width of [390, 1440]) test(`public email preview flows at ${width}px`
   for (const source of ['home', 'footer']) {
     const signup = page.getByTestId(`email-signup-${source}`)
     if (source === 'footer') {
-      await page.goto('/events')
+      await page.goto('/events?sample=classic')
       await shot('footer-signup', signup)
     }
     const before = await signup.boundingBox()
     await signup.getByRole('textbox').fill('preview@example.test')
-    await signup.getByRole('button', { name: 'Subscribe', exact: true }).click()
+    await signup.getByRole('button', { name: 'Email me', exact: true }).click()
     await expect(signup.getByRole('status')).toContainText('check your inbox')
     expect(Math.abs((await signup.boundingBox()).height - before.height)).toBeLessThan(1)
   }

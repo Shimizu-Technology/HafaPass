@@ -162,7 +162,7 @@ describe('guest order recovery actions', () => {
     render(<MemoryRouter initialEntries={['/orders/922/confirmation?guest_token=guest-token']}><Routes>
       <Route path="/orders/:id/confirmation" element={<OrderConfirmationPage />} />
     </Routes></MemoryRouter>)
-    await screen.findByText('Free Event')
+    await screen.findByText('Free Event', { selector: '.tk-title' })
     await userEvent.click(screen.getByRole('button', { name: 'Resend', exact: true }))
     await waitFor(() => expect(apiClient.post).toHaveBeenCalled())
     expect(apiClient.post.mock.calls[0][2].headers['X-Guest-Order-Token']).toBe('guest-token')
@@ -564,11 +564,12 @@ describe('confirmation ticket hierarchy and outcome', () => {
   const mount = value => { apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { launch_capabilities: {} } : value })); render(<MemoryRouter initialEntries={['/orders/924/confirmation?guest_token=guest-token']}><Routes><Route path='/orders/:id/confirmation' element={<OrderConfirmationPage />} /></Routes></MemoryRouter>) }
   it('leads with one clearly named ticket action before delivery and receipt', async () => {
     mount(order)
-    const open = await screen.findByRole('link', { name: 'Open ticket: Entry' })
+    const open = await screen.findByRole('link', { name: 'Show my ticket' })
     expect(open).toHaveAttribute('href', '/tickets/display?order=924')
     expect(screen.queryByRole('link', { name: 'Download ticket' })).not.toBeInTheDocument()
     const tickets = document.getElementById('order-tickets')
     const email = screen.getByRole('heading', { name: 'Ticket email' })
+    expect(open.compareDocumentPosition(tickets) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(tickets.compareDocumentPosition(email) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
   it.each([
@@ -592,16 +593,17 @@ describe('confirmation ticket hierarchy and outcome', () => {
     mount({ ...order, status, tickets: [] })
     expect(await screen.findByRole('heading', { name: title })).toBeInTheDocument()
     expect(screen.queryByLabelText('Order confirmed')).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /Open ticket:/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Open ticket:|Show my tickets?/ })).not.toBeInTheDocument()
   })
   it('shows status access without a misleading admission action when tickets are blocked', async () => {
     mount({ ...order, ticket_access_blocked: true })
     expect(await screen.findByRole('link', { name: 'View ticket' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /Open ticket:/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Open ticket:|Show my tickets?/ })).not.toBeInTheDocument()
   })
   it('distinguishes a paused ticket from an admitted sibling in the same unblocked order', async () => {
     mount({ ...order, tickets: [order.tickets[0], { ...order.tickets[0], id: 2, display_credential: 'paused-display', admission_allowed: false, admission_block_reason: 'Ticket access is paused while its refund is pending', ticket_type: { id: 8, name: 'Refund-paused entry' } }] })
     expect(await screen.findByRole('link', { name: 'Open ticket: Entry' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Show my ticket' })).toHaveAttribute('href', '/tickets/display?order=924')
     expect(screen.getByRole('link', { name: 'View ticket' })).toHaveAttribute('href', '/tickets/paused-display?order=924')
     expect(screen.getByText('Ticket access is paused while its refund is pending')).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Open ticket: Refund-paused entry' })).not.toBeInTheDocument()
@@ -650,7 +652,7 @@ describe('pending ticket transfer on the order page', () => {
     render(<MemoryRouter initialEntries={['/orders/922/confirmation?guest_token=guest-token']}><Routes>
       <Route path="/orders/:id/confirmation" element={<OrderConfirmationPage />} />
     </Routes></MemoryRouter>)
-    await screen.findByText('Started Event')
+    await screen.findByText('Started Event', { selector: '.tk-title' })
     expect(screen.queryByRole('button', { name: 'Transfer' })).not.toBeInTheDocument()
   })
 

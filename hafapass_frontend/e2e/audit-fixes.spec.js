@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { prepare } from '../scripts/qa/buyer-pages-fixtures.mjs'
-import { prepareRound2, verifySelect, verifyCardRows, openCheckout, verifyCheckout } from '../scripts/qa/audit-round-2-fixtures.mjs'
+import { prepareRound2, verifySelect, openCheckout, verifyCheckout } from '../scripts/qa/audit-round-2-fixtures.mjs'
 
 test('guest header offers ticket recovery and optional account creation at 1024', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 })
@@ -34,7 +34,7 @@ test('mobile one-line filters persist through reload and clear', async ({ page }
   await page.getByRole('button', { name: 'Clear filters', exact: true }).click()
   await expect(page).toHaveURL(/\/events$/)
   await expect(page.getByLabel('When', { exact: true })).toHaveValue('upcoming')
-  await expect(page.locator('.event-card')).toHaveCount(3)
+  await expect(page.locator('.et')).toHaveCount(3)
 })
 
 test('mobile guest links support recovery and keyboard menu close', async ({ page }) => {
@@ -58,16 +58,32 @@ for (const width of [320, 390, 1024, 1280]) {
     await page.setViewportSize({ width, height: 844 })
     await prepareRound2(page)
     await page.goto('/events')
-    const cards = await verifyCardRows(page)
-    expect(new Set(cards.map(card => Math.round(card.left))).size).toBe(1)
+    const cards = page.locator('a.et')
+    await expect(cards).toHaveCount(3)
+    const columns = new Set()
+    for (const card of await cards.all()) {
+      const box = await card.boundingBox()
+      columns.add(Math.round(box.x))
+      const date = card.locator('.et-stub time')
+      await expect(date).toHaveAttribute('aria-label', 'Friday, Nov 20, 2099')
+      await expect(date).toHaveAttribute('datetime', '2099-11-20T08:00:00Z')
+      const day = await date.boundingBox()
+      const details = await card.locator('.et-meta p').boundingBox()
+      expect(day.width).toBeGreaterThan(0)
+      expect(details.width).toBeGreaterThan(0)
+      expect(details.x + details.width).toBeLessThanOrEqual(box.x + box.width)
+      expect(details.y + details.height <= day.y || details.x + details.width <= day.x).toBe(true)
+      await expect(card.locator('.et-meta p br')).toHaveCount(1)
+      expect(await card.locator('.et-meta p').evaluate(p => p.scrollWidth <= p.clientWidth)).toBe(true)
+    }
+    expect(columns.size).toBe(width >= 1024 ? 3 : 1)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
     for (const id of ['event-date-range', 'event-price', 'event-village']) await verifySelect(page.locator(`#${id}`))
     await page.goto('/')
-    // At sm+ Home keeps the date and village selects inline; phones use one-tap quick filter chips.
-    if (width >= 640) {
-      for (const id of ['home-when', 'home-where']) await verifySelect(page.locator(`#${id}`))
-    } else {
-      await expect(page.getByRole('button', { name: 'Choose a date or village' })).toHaveCount(0)
-    }
+    const filters = page.getByRole('group', { name: 'Quick filters' })
+    await expect(filters.getByRole('link', { name: 'Tonight' })).toHaveAttribute('href', '/events?date=tonight')
+    await expect(filters.getByRole('link', { name: 'This weekend' })).toHaveAttribute('href', '/events?date=weekend')
+    await expect(page.getByRole('button', { name: 'Choose a date or village' })).toHaveCount(0)
   })
 }
 

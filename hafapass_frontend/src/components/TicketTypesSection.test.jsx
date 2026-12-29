@@ -61,8 +61,11 @@ describe('ticket selection with changing availability', () => {
       { id: 1, name: 'Entry', price_cents: 1250, quantity_remaining: 3, on_sale: true },
       { id: 2, name: 'Early bird', price_cents: 2000, current_price_cents: 1500, active_tier: { name: 'Early' }, quantity_remaining: 3, on_sale: true },
     ]} onCheckout={vi.fn()} />)
-    for (const price of [screen.getByText('$12.50'), screen.getByText('Early — $15.00')]) {
-      expect(price).toHaveClass('text-neutral-900', 'font-semibold')
+    const regular = screen.getByText('$12.50')
+    const tier = screen.getByText('Early — $15.00')
+    expect(regular).toHaveClass('text-ink', 'font-bold')
+    expect(tier).toHaveClass('text-neutral-900', 'font-semibold')
+    for (const price of [regular, tier]) {
       expect(price.className).not.toMatch(/accent|red|action/)
     }
   })
@@ -73,7 +76,7 @@ describe('ticket selection with changing availability', () => {
       { id: 1, name: 'General', price_cents: 1999, current_price_cents: 1999, all_in_price_cents: 2199, service_fee_cents: 200, quantity_remaining: 9, on_sale: true },
       { id: 2, name: 'Child', price_cents: 0, current_price_cents: 0, all_in_price_cents: 0, service_fee_cents: 0, quantity_remaining: 9, on_sale: true },
     ]} onCheckout={checkout} />)
-    expect(screen.getByText('$21.99')).toHaveClass('font-semibold')
+    expect(screen.getByText('$21.99')).toHaveClass('font-bold', 'text-lg')
     expect(screen.getByText('$19.99 ticket + $2.00 service fee')).toBeInTheDocument()
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Increase quantity for General' }))

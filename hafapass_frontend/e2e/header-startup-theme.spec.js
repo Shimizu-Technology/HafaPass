@@ -6,7 +6,7 @@ import { expect, test } from '@playwright/test'
 for (const [path, dark, darkPage = false] of [
   ['/', true, true], ['/host', true, true], ['/events', true], ['/discover', true],
   ['/collections/this-weekend', true], ['/my-tickets', true], ['/saved', true],
-  ['/tickets/display-qa', true, true], ['/events/community-night', false],
+  ['/tickets/display-qa', true, true], ['/events/community-night', true],
   ['/dashboard', false], ['/admin/events', false], ['/scan', false],
 ]) {
   test(`startup header theme before React: ${path}`, async ({ page }) => {

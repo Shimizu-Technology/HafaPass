@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import apiClient from '../api/client'
 import { resetSupportContactForTests } from '../utils/supportContact'
-import Footer from './Footer'
+import Footer from './PublicFooter'
 import { guamPhotos } from '../config/photoCredits'
 vi.mock('../config/photoCredits', () => ({ guamPhotos: {} }))
 
@@ -51,25 +51,25 @@ it('sends people to in-app ticket help instead of a broken mailto when no contac
 
 it('points organizers to the host landing page with pricing', () => {
   render(<MemoryRouter><Footer /></MemoryRouter>)
-  expect(screen.getByRole('link', { name: "For organizers" })).toHaveAttribute('href', '/host')
+  expect(screen.getByRole('link', { name: "Host an event" })).toHaveAttribute('href', '/host')
   screen.getAllByRole('link', { name: 'Organizer Agreement' }).forEach(link => expect(link).toHaveAttribute('href', '/policies/organizer-agreement'))
 })
 
 
-it('keeps every existing navigation link and hides photo credits without credited photos', () => {
+it('keeps buyer and policy links without credit links when no photos are configured', () => {
   render(<MemoryRouter><Footer /></MemoryRouter>)
-  for (const path of ['/events', '/host', '/sign-in', '/orders/recover', '/policies/privacy', '/policies/buyer-terms', '/policies/refunds', '/policies/organizer-agreement', '/policies/accessibility', '/policies/cookies']) {
+  for (const path of ['/events', '/host', '/orders/recover', '/policies/privacy', '/policies/buyer-terms', '/policies/refunds', '/policies/organizer-agreement', '/policies/accessibility', '/policies/cookies']) {
     expect(document.querySelector(`footer a[href="${path}"]`)).not.toBeNull()
   }
-  expect(screen.queryByText('Photo credits')).not.toBeInTheDocument()
+  expect(document.querySelector('.ft-credits a')).not.toBeInTheDocument()
 })
 
 it('shows source, author and license when a credited photo is configured', () => {
   guamPhotos.qa = { file: 'qa-photo', title: 'QA photo source', author: 'QA photographer', license: 'QA photo license', sourceUrl: 'https://example.test/photo', licenseUrl: 'https://example.test/license' }
   render(<MemoryRouter><Footer /></MemoryRouter>)
-  expect(screen.getByText('Photo credits', { selector: 'summary' })).toBeInTheDocument()
-  expect(screen.getByRole('link', { name: 'QA photo source', hidden: true })).toHaveAttribute('href', guamPhotos.qa.sourceUrl)
-  expect(screen.getByRole('link', { name: 'QA photo license', hidden: true })).toHaveAttribute('href', guamPhotos.qa.licenseUrl)
+  expect(screen.getByText(/^Photos show Guam, not HåfaPass events\./)).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'QA photo source (opens in a new tab)' })).toHaveAttribute('href', guamPhotos.qa.sourceUrl)
+  expect(screen.getByRole('link', { name: 'QA photo license (opens in a new tab)' })).toHaveAttribute('href', guamPhotos.qa.licenseUrl)
   expect(screen.getByText(/QA photographer/)).toBeInTheDocument()
 })
 

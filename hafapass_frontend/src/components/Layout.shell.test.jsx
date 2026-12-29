@@ -6,7 +6,6 @@ import Layout from './Layout'
 
 vi.mock('./Navbar', () => ({ default: () => <nav aria-label="Navbar stub" /> }))
 vi.mock('./Footer', () => ({
-  default: () => <footer>Account footer</footer>,
   WorkspaceFooter: () => <footer>Workspace footer</footer>,
 }))
 vi.mock('./PublicFooter', () => ({ default: () => <footer>Marketing footer</footer> }))
@@ -30,14 +29,14 @@ it.each(['/events', '/orders/recover'])('keeps the marketing footer on public ro
   expect(screen.queryByText('Workspace footer')).not.toBeInTheDocument()
 })
 
-it.each(['/my-tickets', '/orders/12/confirmation', '/events/event/preview', '/dashboards-are-public'])('keeps the account footer on %s', path => {
+it.each(['/my-tickets', '/orders/12/confirmation', '/events/event/preview', '/dashboards-are-public'])('uses the shared public footer on %s', path => {
   mount(path)
-  expect(screen.getByText('Account footer')).toBeInTheDocument()
+  expect(screen.getByText('Marketing footer')).toBeInTheDocument()
 })
 
-it('leaves the home page to render its own footer', () => {
+it('renders one shared footer on the home page', () => {
   mount('/')
-  expect(screen.queryByRole('contentinfo')).not.toBeInTheDocument()
+  expect(screen.getByRole('contentinfo')).toHaveTextContent('Marketing footer')
 })
 
 it('omits marketing navigation during checkout', () => {

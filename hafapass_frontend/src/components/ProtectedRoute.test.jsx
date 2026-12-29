@@ -38,7 +38,7 @@ describe('ProtectedRoute', () => {
 
   it('demo mode keeps the sign-in-is-off notice on buyer account routes', async () => {
     await renderAt('/my-tickets', { demo: true })
-    expect(await screen.findByText('Your tickets in this preview')).toBeInTheDocument()
+    expect(await screen.findByText('Sign-in is off in this preview. These are sample tickets.')).toBeInTheDocument()
     expect(screen.queryByText('private page')).not.toBeInTheDocument()
   })
 

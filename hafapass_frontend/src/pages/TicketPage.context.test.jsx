@@ -12,7 +12,7 @@ vi.mock('@clerk/clerk-react', () => ({
   useUser: () => ({ isLoaded: auth.userLoaded, isSignedIn: Boolean(auth.userId), user: auth.userId ? { id: auth.userId } : null }),
 }))
 vi.mock('../components/Navbar', () => ({ default: () => null }))
-vi.mock('../components/Footer', () => ({ default: () => null }))
+vi.mock('../components/PublicFooter', () => ({ default: () => null }))
 vi.mock('../components/EnvironmentBanner', () => ({ default: () => null }))
 vi.mock('../components/SEO', () => ({ default: () => null }))
 vi.mock('../components/QRCode', () => ({ default: ({ value }) => <div role="img" aria-label="Entry QR" data-credential={value} /> }))

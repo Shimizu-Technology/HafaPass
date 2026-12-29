@@ -44,13 +44,13 @@ describe('account-bound navbar with the real API authentication interceptor', ()
     document.head.append(theme)
     function RouteControls() {
       const navigate = useNavigate()
-      return <>{['/', '/host', '/events', '/discover', '/collections/weekend', '/my-tickets', '/saved', '/sign-in', '/sign-up', '/sign-in/factor-one', '/about', '/tickets/guest-pass'].map(path =>
+      return <>{['/', '/host', '/events', '/discover', '/events/reef', '/collections/weekend', '/my-tickets', '/saved', '/sign-in', '/sign-up', '/sign-in/factor-one', '/about', '/tickets/guest-pass'].map(path =>
         <button key={path} onClick={() => navigate(path)}>Go to {path}</button>)}</>
     }
     const user = userEvent.setup()
     const assertTheme = async dark => {
       await waitFor(() => {
-        expect(screen.getByRole('banner')).toHaveClass(dark ? 'bg-brand-950' : 'bg-white')
+        expect(screen.getByRole('banner')).toHaveClass(dark ? 'bg-brand-950' : 'bg-paper')
         expect(theme).toHaveAttribute('content', dark ? '#032827' : '#ffffff')
       })
     }
@@ -63,11 +63,11 @@ describe('account-bound navbar with the real API authentication interceptor', ()
     try {
       render(<MemoryRouter initialEntries={['/events']}><Navbar /><RouteControls /></MemoryRouter>)
       await assertTheme(true)
-      for (const path of ['/', '/host', '/events', '/discover', '/collections/weekend', '/my-tickets', '/saved', '/sign-in', '/sign-up', '/sign-in/factor-one', '/tickets/guest-pass']) {
+      for (const path of ['/', '/host', '/events', '/discover', '/events/reef', '/collections/weekend', '/my-tickets', '/saved', '/sign-in', '/sign-up', '/sign-in/factor-one', '/tickets/guest-pass']) {
         await user.click(screen.getByRole('button', { name: `Go to ${path}`, exact: true }))
         await assertTheme(true)
         await scroll(100)
-        await assertTheme(path.startsWith('/tickets/') || path.startsWith('/sign-'))
+        await assertTheme(true)
         await scroll(0)
         await assertTheme(true)
         await user.click(screen.getByRole('button', { name: 'Go to /about', exact: true }))
@@ -79,59 +79,17 @@ describe('account-bound navbar with the real API authentication interceptor', ()
     }
   })
 
-  it('keeps the header dark over a dark band, fades on scroll, and swaps instantly on route changes', async () => {
-    Object.assign(auth, { isSignedIn: false, userId: null, sessionId: null, user: null })
-    let y = 0
-    const band = document.createElement('section')
-    band.dataset.headerBand = 'dark'
-    const sheet = document.createElement('div')
-    // The light sheet is tucked 24px over the band's lower edge, like Home.
-    band.getBoundingClientRect = () => ({ top: 64 - y, bottom: 564 - y, height: 500 })
-    sheet.getBoundingClientRect = () => ({ top: 540 - y, bottom: 1540 - y, height: 1000 })
-    document.body.append(band, sheet)
-    function RouteControls() {
-      const navigate = useNavigate()
-      return <button onClick={() => navigate('/about')}>Go to about</button>
-    }
-    const scroll = async next => {
-      await act(async () => {
-        y = next
-        Object.defineProperty(window, 'scrollY', { configurable: true, value: next })
-        window.dispatchEvent(new Event('scroll'))
-        await new Promise(resolve => requestAnimationFrame(resolve))
-      })
-    }
-    try {
-      render(<MemoryRouter initialEntries={['/']}><Navbar /><RouteControls /></MemoryRouter>)
-      await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)) })
+  it.each([['/', false], ['/events/reef', false], ['/checkout/reef', true], ['/dashboard', true]])(
+    'uses sticky navigation only in checkout and the workspace on %s', (path, sticky) => {
+      render(<MemoryRouter initialEntries={[path]}><Navbar /></MemoryRouter>)
       const banner = screen.getByRole('banner')
-      expect(banner).toHaveClass('bg-brand-950')
-      expect(banner).not.toHaveClass('app-nav-fade')
-      // Header bottom is 0 in jsdom: the sheet reaches it at 540px.
-      await scroll(300)
-      expect(banner).toHaveClass('bg-brand-950')
-      await scroll(560)
-      await waitFor(() => expect(banner).toHaveClass('bg-white'))
-      expect(banner).toHaveClass('app-nav-fade')
-      // The fade class is dropped once it has run, keeping hover colors instant.
-      await waitFor(() => expect(banner).not.toHaveClass('app-nav-fade'))
-      await scroll(0)
-      await waitFor(() => expect(banner).toHaveClass('bg-brand-950'))
-      await scroll(900)
-      await waitFor(() => expect(banner).toHaveClass('bg-white'))
-      band.remove()
-      sheet.remove()
-      await userEvent.setup().click(screen.getByRole('button', { name: 'Go to about' }))
-      // Layout resets scroll after the route change; that is not a reader's scroll.
-      await scroll(0)
-      await waitFor(() => expect(screen.getByRole('banner')).toHaveClass('bg-white'))
-      expect(screen.getByRole('banner')).not.toHaveClass('app-nav-fade')
-    } finally {
-      band.remove()
-      sheet.remove()
-      await scroll(0)
-    }
-  })
+      if (sticky) expect(banner).toHaveClass('sticky', 'top-0')
+      else {
+        expect(banner).toHaveClass('relative')
+        expect(banner).not.toHaveClass('sticky')
+      }
+    },
+  )
 
   it('waits for real bootstrap and asynchronous token retrieval before loading desktop and mobile admin navigation', async () => {
     let finishToken

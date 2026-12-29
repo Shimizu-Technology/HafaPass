@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 describe('preview-only demo-data mode', () => {
   afterEach(() => {
+    window.history.replaceState({}, '', '/')
+    window.sessionStorage.removeItem('hafapass_demo_sample')
     vi.unstubAllEnvs()
     vi.resetModules()
     vi.restoreAllMocks()
@@ -38,6 +40,14 @@ describe('preview-only demo-data mode', () => {
     const { default: apiClient } = await import('../api/client')
     const { DEMO_SAMPLE_ORDER_ID, DEMO_SAMPLE_PASS_ORDER_ID, DEMO_SAMPLE_TICKET_CREDENTIAL } = await import('./demoFixtures')
 
+    expect((await apiClient.get('/events')).data.meta.total_count).toBe(20)
+    for (const count of [0, 1, 3, 20]) {
+      window.history.replaceState({}, '', '/?sample=' + count)
+      const { data } = await apiClient.get('/events')
+      expect(data.meta.total_count).toBe(count)
+      if (count === 1) expect(data.events.map(event => event.slug)).toEqual(['lantern-market'])
+    }
+    window.history.replaceState({}, '', '/?sample=classic')
     const eventsRes = await apiClient.get('/events')
     expect(eventsRes.data.events.length).toBeGreaterThanOrEqual(3)
     expect(eventsRes.data.events[0].title).toBe('Reef Cup Volleyball 2027 (demo)')

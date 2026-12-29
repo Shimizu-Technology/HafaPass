@@ -53,7 +53,9 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
 
 test('buyer account pages keep the sign-in-is-off notice', async ({ page }) => {
   await page.goto('/my-tickets')
-  await expect(page.getByRole('heading', { name: 'Your tickets in this preview' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'My tickets', exact: true })).toBeVisible()
+  await expect(page.getByText('Sign-in is off in this preview. These are sample tickets.')).toBeVisible()
+  await expect(page.getByText('Used', { exact: true })).toBeVisible()
 })
 
 for (const [mode, control] of [

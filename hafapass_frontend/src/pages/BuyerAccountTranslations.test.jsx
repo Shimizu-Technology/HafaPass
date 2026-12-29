@@ -77,11 +77,11 @@ describe('buyer account pages in another language', () => {
     expect(screen.queryByText('Your order is confirmed')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Download PDF' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'My tickets' })).not.toBeInTheDocument()
-    expect(screen.getByText(event.title)).toBeInTheDocument()
+    expect(screen.getAllByText(event.title)).toHaveLength(name === 'order confirmation' ? 2 : 1)
     await userEvent.click(screen.getByRole('button', { name: translated('translation.showOriginal') }))
-    expect(screen.getByText('Organizer original event')).toBeInTheDocument()
+    expect(screen.getAllByText('Organizer original event')).toHaveLength(name === 'order confirmation' ? 2 : 1)
     await userEvent.click(screen.getByRole('button', { name: translated('translation.showTranslation') }))
-    expect(screen.getByText(event.title)).toBeInTheDocument()
+    expect(screen.getAllByText(event.title)).toHaveLength(name === 'order confirmation' ? 2 : 1)
   })
 
   it('extracts order recovery labels, placeholders and success copy', async () => {

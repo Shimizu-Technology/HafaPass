@@ -12,20 +12,19 @@ test('public browsing starts before health resolves and preserves the shell and 
   await page.route('**/api/v1/config', route => json(route, {}))
   await page.route('**/api/v1/events', route => json(route, { events: [{ id: 1, slug: 'recovery-event', title: 'Service recovery event', starts_at: '2099-10-11T08:00:00Z', timezone: 'Pacific/Guam', ticket_types: [] }] }))
   await page.goto('/')
-  // The event card in the list (the hero's featured pass names it too).
-  await expect(page.locator('a.event-card').filter({ hasText: 'Service recovery event' })).toBeVisible()
-  await expect(page.locator('[data-card-kind="event"]')).toContainText('Service recovery event')
+  await expect(page.getByTestId('tear-ticket')).toContainText('Service recovery event')
+  await expect(page.getByRole('link', { name: 'See tickets' })).toHaveAttribute('href', '/events/recovery-event')
   await page.evaluate(() => { window.originalShell = document.querySelector('.app-shell') })
-  const search = page.getByRole('searchbox', { name: 'Event or venue' })
-  await search.fill('Friday night')
+  const email = page.getByRole('textbox', { name: 'Email for event alerts' })
+  await email.fill('visitor@example.invalid')
   await expect.poll(() => Boolean(finishHealth)).toBe(true)
   finishHealth()
   await expect(page.getByRole('alert').filter({ hasText: 'We’re having trouble reaching HåfaPass' })).toBeVisible()
-  await expect(search).toHaveValue('Friday night')
+  await expect(email).toHaveValue('visitor@example.invalid')
   healthy = true
   await page.getByRole('button', { name: 'Try again', exact: true }).click()
   await expect(page.getByText('We’re having trouble reaching HåfaPass', { exact: false })).toHaveCount(0)
-  await expect(search).toHaveValue('Friday night')
+  await expect(email).toHaveValue('visitor@example.invalid')
   expect(await page.evaluate(() => window.originalShell === document.querySelector('.app-shell'))).toBe(true)
 })
 
@@ -70,15 +69,15 @@ for (const width of [375, 1280]) {
       await json(route, { collections: [] })
     })
     await page.goto('/discover')
-    await expect(page.locator('main .animate-spin')).toBeVisible()
-    // The route fallback also has a spinner. Measure only once Collections
+    await expect(page.getByRole('status', { name: 'Loading collection' })).toBeVisible()
+    // Measure only once Collections
     // itself has mounted and issued its held request, then settle its layout.
     await expect.poll(() => Boolean(finishCollections)).toBe(true)
     await page.evaluate(() => document.fonts.ready)
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     const footerTop = await page.locator('footer').evaluate(element => element.getBoundingClientRect().top)
     finishCollections()
-    await expect(page.getByRole('heading', { name: 'The first events are on their way.' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'No public events are on sale right now.' })).toBeVisible()
     // Read the settled layout after React commits the new utility classes.
     // The empty state drops the listing min-height on purpose so the footer
     // does not float under a blank gap; it may rise, but must never drop.

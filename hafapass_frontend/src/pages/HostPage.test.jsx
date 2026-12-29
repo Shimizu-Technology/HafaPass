@@ -41,7 +41,8 @@ async function load({ clerkKey = 'pk_test_host_fixture' } = {}) {
   </Routes></MemoryRouter>)
 }
 
-const pricing = () => screen.getByRole('region', { name: 'Host your event with HåfaPass' })
+const cancellation = 'If an event is cancelled, we automatically start eligible card refunds, including the service fee.'
+const pricing = () => screen.getByRole('region', { name: 'You only pay when you sell.' })
 
 beforeEach(() => {
   apiClient.get.mockReset()
@@ -148,7 +149,7 @@ describe('host page pricing', () => {
     apiClient.get.mockResolvedValue({ data: { ...platformConfig, organizer_payout_terms: 'bank_transfer_with_reserve', payout_schedule_text: 'within 2–3 business days after your event' } })
     await load()
     const timing = 'Standard payout target: bank transfer within 2–3 business days after your event.'
-    expect(await within(pricing()).findByText(timing)).toBeInTheDocument()
+    expect(await within(pricing()).findByText(`${timing} ${cancellation}`)).toBeInTheDocument()
     const payoutQuestion = screen.getByText('When do I get paid?')
     await user().click(payoutQuestion)
     const answer = within(payoutQuestion.closest('details'))
@@ -200,7 +201,7 @@ describe('host page pricing', () => {
     const faq = within(screen.getByText('When do I get paid?').closest('details'))
     expect(faq.getByText(/Payout method and timing are set in your Organizer Agreement/)).toBeVisible()
     expect(faq.getByRole('link', { name: /current Organizer Agreement/ })).toHaveAttribute('href', '/policies/organizer-agreement')
-    expect(within(pricing()).getByText('Payout method and timing are set in your Organizer Agreement.')).toBeVisible()
+    expect(within(pricing()).getByText(`Payout method and timing are set in your Organizer Agreement. ${cancellation}`)).toBeVisible()
     expect(screen.queryByText(/Payouts are made by check|Standard payout target|remaining reserve/)).not.toBeInTheDocument()
   })
 
@@ -213,7 +214,7 @@ describe('host page pricing', () => {
     const faq = within(screen.getByText('When do I get paid?').closest('details'))
     expect(faq.getByText(/Payout method and timing are set in your Organizer Agreement/)).toBeVisible()
     expect(faq.getByRole('link', { name: /current Organizer Agreement/ })).toHaveAttribute('href', '/policies/organizer-agreement')
-    expect(within(pricing()).getByText('Payout method and timing are set in your Organizer Agreement.')).toBeVisible()
+    expect(within(pricing()).getByText(`Payout method and timing are set in your Organizer Agreement. ${cancellation}`)).toBeVisible()
     expect(screen.queryByText(/Payouts are made by check|Standard payout target|remaining reserve/)).not.toBeInTheDocument()
   })
 })
@@ -265,12 +266,13 @@ describe('host page calls to action', () => {
 })
 
 describe('door scanner demo', () => {
-  const door = () => screen.getByRole('region', { name: 'Run the door' })
-  const tryIt = () => within(door()).getByRole('group', { name: 'Tap a ticket to try the door scanner' })
+  const door = () => document.querySelector('.ho-door')
+  const tryIt = () => within(door()).getByRole('group', { name: 'Two guests are at your door. Tap a ticket.' })
 
   it('admits an adult ticket at once and shows the ticket type and guest', async () => {
     await load()
-    expect(within(tryIt()).getByRole('button', { name: 'Adult', pressed: true })).toHaveClass('min-h-11')
+    await userEvent.click(within(tryIt()).getByRole('button', { name: 'Avery Lindqvist Adult' }))
+    await within(door()).findByText('Admitted')
     expect(door()).toHaveTextContent('Admitted')
     expect(door()).toHaveTextContent('Avery Lindqvist')
     expect(door()).toHaveTextContent('Example · names are fictional')
@@ -279,16 +281,16 @@ describe('door scanner demo', () => {
   it('holds a free alumni ticket for an ID check, admits or cancels, and cycles guests', async () => {
     await load()
     const user = userEvent.setup()
-    await user.click(within(tryIt()).getByRole('button', { name: 'Free alumni', pressed: false }))
-    expect(within(tryIt()).getByRole('button', { name: 'Free alumni', pressed: true })).toBeInTheDocument()
+    await user.click(within(tryIt()).getByRole('button', { name: 'Calla Yorke Free alumni' }))
+    expect(screen.getByTestId('door-checked-count')).toHaveTextContent('186')
     expect(await within(door()).findByText('Verify before admitting')).toBeInTheDocument()
-    expect(door()).toHaveTextContent('Free alumni — check ID')
-    expect(door()).toHaveTextContent('For:Calla Yorke')
-    expect(door()).toHaveTextContent('Grad year:1998')
+    expect(door()).toHaveTextContent('Check ID')
+    expect(door()).toHaveTextContent('Calla YorkeFree alumni')
+    expect(door()).toHaveTextContent('class of 1998')
     expect(door()).not.toHaveTextContent('Admitted')
     const confirm = within(door()).getByRole('button', { name: 'Admit' })
-    expect(confirm).toHaveClass('min-h-12')
-    expect(within(door()).getByRole('button', { name: 'Cancel' })).toHaveClass('min-h-12')
+    expect(confirm).toBeEnabled()
+    expect(within(door()).getByRole('button', { name: 'Cancel' })).toBeEnabled()
     await user.click(confirm)
     expect(door()).toHaveTextContent('Admitted')
     expect(screen.getByTestId('door-checked-count')).toHaveTextContent('187')
@@ -298,13 +300,13 @@ describe('door scanner demo', () => {
     expect(door()).toHaveTextContent('Free alumni')
     expect(within(door()).queryByRole('button', { name: 'Admit' })).not.toBeInTheDocument()
 
-    await user.click(within(tryIt()).getByRole('button', { name: 'Free alumni' }))
+    await user.click(within(tryIt()).getByRole('button', { name: 'Elowen Marsh Free alumni' }))
     await user.click(await within(door()).findByRole('button', { name: 'Cancel' }))
     expect(door()).toHaveTextContent('Not admitted')
     expect(document.activeElement).toHaveTextContent('Not admitted')
     expect(door()).toHaveTextContent('The ticket wasn’t used. Ready for the next guest.')
 
-    await user.click(within(door()).getByRole('button', { name: 'Next guest' }))
-    expect(await within(door()).findByText('Bram Okafor')).toBeInTheDocument()
+    await user.click(within(tryIt()).getByRole('button', { name: 'Avery Lindqvist Adult' }))
+    expect(await within(tryIt()).findByRole('button', { name: 'Bram Okafor Adult' })).toBeVisible()
   })
 })

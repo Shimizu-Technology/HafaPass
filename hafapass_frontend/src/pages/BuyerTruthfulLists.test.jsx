@@ -42,8 +42,8 @@ it('shows a discover failure with retry, then the genuine empty state', async ()
 it('shows hosting on Discover when both collections and public inventory are empty', async () => {
   api.get.mockImplementation(url => Promise.resolve({ data: url === '/events' ? { events: [], meta: { total_count: 0 } } : { collections: [] } }))
   show(CollectionsPage)
-  expect(await screen.findByRole('heading', { name: 'The first events are on their way.' })).toBeInTheDocument()
-  expect(screen.getByRole('link', { name: 'Sell tickets' })).toHaveAttribute('href', '/host')
+  expect(await screen.findByRole('heading', { name: 'No public events are on sale right now.' })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Host an event' })).toHaveAttribute('href', '/host')
   expect(screen.queryByRole('link', { name: 'Browse events' })).not.toBeInTheDocument()
 })
 
@@ -51,7 +51,7 @@ it('keeps curated Discover content when collections contain public events', asyn
   api.get.mockResolvedValue({ data: { collections: [{ id: 1, slug: 'weekend', title: 'Weekend picks', events: [{ id: 1, title: 'Live music' }] }] } })
   show(CollectionsPage)
   expect(await screen.findByText('Live music')).toBeInTheDocument()
-  expect(screen.getByRole('link', { name: 'View all' })).toHaveAttribute('href', '/collections/weekend')
+  expect(screen.getByRole('link', { name: 'View all : Weekend picks' })).toHaveAttribute('href', '/collections/weekend')
   expect(api.get).toHaveBeenCalledTimes(1)
 })
 

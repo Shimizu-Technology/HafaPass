@@ -16,10 +16,10 @@ describe('ErrorFallback', () => {
     expect(resetError).toHaveBeenCalledOnce()
   })
 
-  it('shows the branded ticket with reload and a plain link home', () => {
+  it('shows the branded page with reload and a plain link home', () => {
     const { container } = render(<ErrorFallback error={new Error('test failure')} resetError={vi.fn()} />)
-    expect(screen.getByRole('main')).toHaveClass('bg-brand-950')
-    expect(container.querySelector('.ticket-top')).toContainElement(screen.getByRole('heading'))
+    expect(screen.getByRole('main')).toHaveClass('bg-paper')
+    expect(screen.getByRole('region', { name: /something interrupted this page/i })).toContainElement(screen.getByRole('heading'))
     expect(screen.getByRole('button', { name: /try again/i })).toHaveClass('btn-primary')
     expect(screen.getByRole('button', { name: 'Reload HåfaPass' })).toHaveClass('btn-secondary')
     expect(screen.getByRole('link', { name: 'Go to the home page' })).toHaveAttribute('href', '/')

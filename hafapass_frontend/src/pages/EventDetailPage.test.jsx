@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -21,16 +21,6 @@ const baseEvent = {
     { id: 2, name: 'General', price_cents: 1500, on_sale: true, quantity_remaining: 20 },
   ],
 }
-
-// Lets each test decide which observed elements (hero button, ticket panel, page end) are in view.
-let observers = []
-class FakeIntersectionObserver {
-  constructor(callback) { this.callback = callback; this.elements = []; observers.push(this) }
-  observe(element) { this.elements.push(element) }
-  disconnect() {}
-}
-const reportAllOutOfView = (top = 900) => act(() => observers.forEach(observer =>
-  observer.callback(observer.elements.map(target => ({ target, isIntersecting: false, boundingClientRect: { top } })))))
 
 function mount(event) {
   apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'simulate' } : event }))
@@ -88,12 +78,10 @@ it('replaces a legacy query preview with a fragment before requesting event data
 describe('EventDetailPage all-in pricing and seller identity', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    observers = []
-    vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
   })
   afterEach(() => vi.unstubAllGlobals())
 
-  it('advertises all-in prices in the buy bar and structured data and names the seller', async () => {
+  it('advertises all-in prices in the closing action and structured data and names the seller', async () => {
     mount({
       ...baseEvent,
       service_fee_includes_processing: true,
@@ -104,11 +92,7 @@ describe('EventDetailPage all-in pricing and seller identity', () => {
       ],
     })
     await screen.findByRole('heading', { name: 'Reef Night' })
-    await waitFor(() => {
-      reportAllOutOfView()
-      expect(screen.getByTestId('mobile-buy-bar')).toHaveAttribute('data-visible', 'true')
-    })
-    expect(within(screen.getByTestId('mobile-buy-bar')).getByText('From $16.75')).toBeInTheDocument()
+    expect(within(screen.getByTestId('event-closing-cta')).getByText('From $16.75')).toBeInTheDocument()
     expect(screen.getByText('$48.25')).toBeInTheDocument()
     expect(screen.getByTestId('seller-line')).toHaveTextContent('Tickets by')
     expect(screen.getByTestId('all-in-note')).toHaveTextContent('Prices include all mandatory fees.')
@@ -120,8 +104,6 @@ describe('EventDetailPage all-in pricing and seller identity', () => {
 describe('EventDetailPage buyer polish', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    observers = []
-    vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
   })
   afterEach(() => vi.unstubAllGlobals())
 
@@ -222,30 +204,31 @@ describe('EventDetailPage buyer polish', () => {
     expect(handoff).toMatchObject({ lineItems: [{ ticket_type_id: 1, quantity: 1 }], waitlistOfferToken: 'signed-offer', waitlistOffer: offer })
   })
 
+  it.each([[true, 10, '10 people going'], [false, 10, null], [true, 0, null]])(
+    'shows only a public positive attendance count (visible %s, count %i)', async (show_attendees, attendee_count, label) => {
+      mount({ ...baseEvent, show_attendees, attendee_count, attendees_preview: ['Private guest'] })
+      await screen.findByRole('heading', { name: 'Reef Night' })
+      expect(screen.queryByText(/Private guest/)).not.toBeInTheDocument()
+      if (label) expect(screen.getByText(label)).toBeVisible()
+      else expect(screen.queryByText(/people going/)).not.toBeInTheDocument()
+    },
+  )
+
   it('keeps the back link on its own row above the category label', async () => {
     mount(baseEvent)
     const back = await screen.findByRole('link', { name: 'All events' })
-    expect(back).toHaveClass('flex', 'mb-3')
-    expect(screen.getByText('Nightlife')).toHaveClass('block')
+    expect(back).toHaveClass('flex', 'mb-1')
+    expect(screen.getByText('Nightlife')).toHaveClass('tk-kind')
   })
 
-  it('shows the phone buy bar with the lowest price once the ticket panel scrolls away', async () => {
+  it('shows the phone closing action with the lowest price below the event', async () => {
     mount(baseEvent)
     await screen.findByRole('heading', { name: 'Reef Night' })
-    const bar = screen.getByTestId('mobile-buy-bar')
-    expect(bar).toHaveAttribute('data-visible', 'false')
-    expect(bar).toHaveAttribute('inert')
+    const bar = screen.getByTestId('event-closing-cta')
     expect(bar).toHaveClass('lg:hidden')
-    // Late page data can re-render the bar on a slow runner; report again and
-    // re-query until the settled bar reacts, instead of holding a stale node.
-    await waitFor(() => {
-      reportAllOutOfView()
-      expect(screen.getByTestId('mobile-buy-bar')).toHaveAttribute('data-visible', 'true')
-    })
-    const shownBar = screen.getByTestId('mobile-buy-bar')
-    expect(shownBar).not.toHaveAttribute('inert')
-    expect(within(shownBar).getByText('From $15.00')).toBeInTheDocument()
-    const link = within(shownBar).getByRole('link', { name: /Get tickets/ })
+    expect(bar).not.toHaveAttribute('inert')
+    expect(within(bar).getByText('From $15.00')).toBeInTheDocument()
+    const link = within(bar).getByRole('link', { name: /Get tickets/ })
     expect(link).toHaveAttribute('href', '#tickets')
     const panel = document.getElementById('tickets')
     panel.scrollIntoView = vi.fn()
@@ -257,46 +240,30 @@ describe('EventDetailPage buyer polish', () => {
     expect(panel).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-focus')
   })
 
-  it('keeps the buy bar hidden while only the ticket panel is in view', async () => {
-    mount(baseEvent)
-    await screen.findByRole('heading', { name: 'Reef Night' })
-    const panel = document.getElementById('tickets')
-    act(() => observers.forEach(observer => observer.callback(observer.elements.map(target =>
-      ({ target, isIntersecting: target === panel, boundingClientRect: { top: target === panel ? 100 : 900 } })))))
-    expect(screen.getByTestId('mobile-buy-bar')).toHaveAttribute('data-visible', 'false')
-  })
-
-  it('does not render the buy bar when no ticket type is on sale and seating is not assigned', async () => {
+  it('does not render the closing action when no ticket type is on sale and seating is not assigned', async () => {
     mount({ ...baseEvent, purchasable: true, assigned_seating: false,
       ticket_types: baseEvent.ticket_types.map(ticket => ({ ...ticket, on_sale: false })) })
     await screen.findByRole('heading', { name: 'Reef Night' })
-    expect(screen.queryByTestId('mobile-buy-bar')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('event-closing-cta')).not.toBeInTheDocument()
   })
 
-  it('hides the buy bar after the visitor scrolls past the end of the event content', async () => {
-    mount(baseEvent)
-    await screen.findByRole('heading', { name: 'Reef Night' })
-    reportAllOutOfView(-200)
-    expect(screen.getByTestId('mobile-buy-bar')).toHaveAttribute('data-visible', 'false')
-  })
-
-  it('labels free events and hides the buy bar while tickets are not on sale', async () => {
+  it('labels free events and hides the closing action while tickets are not on sale', async () => {
     const free = { ...baseEvent, ticket_types: [{ id: 3, name: 'Free entry', price_cents: 0, on_sale: true, quantity_remaining: 3 }] }
     const { unmount } = mount(free)
     await screen.findByRole('heading', { name: 'Reef Night' })
-    expect(within(screen.getByTestId('mobile-buy-bar')).getByText('Free')).toBeInTheDocument()
+    expect(within(screen.getByTestId('event-closing-cta')).getByText('Free')).toBeInTheDocument()
     unmount()
 
     mount({ ...baseEvent, purchasable: false })
     await screen.findByRole('heading', { name: 'Reef Night' })
-    expect(screen.queryByTestId('mobile-buy-bar')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('event-closing-cta')).not.toBeInTheDocument()
   })
 
   it('shows the venue as an address row with a Get directions chooser and getting-there notes instead of a map placeholder', async () => {
     const user = userEvent.setup()
     mount({ ...baseEvent, latitude: 13.514321, longitude: 144.806543, getting_there_notes: 'Park free in the north lot.' })
     await screen.findByRole('heading', { name: 'Reef Night' })
-    const location = document.querySelector('.event-bento')
+    const location = document.querySelector('.evp-head')
     expect(within(location).getByText('Tumon Bay Pavilion')).toBeInTheDocument()
     expect(within(location).getByText('123 Pale San Vitores Rd, Tumon')).toBeInTheDocument()
     expect(within(location).getByText(/Park free in the north lot\./)).toBeInTheDocument()
@@ -321,7 +288,7 @@ describe('EventDetailPage buyer polish', () => {
       },
     })
     await screen.findByRole('heading', { name: 'Reef Night' })
-    const location = document.querySelector('.event-bento')
+    const location = document.querySelector('.evp-head')
     const mapImage = within(location).getByAltText('Map of Tumon Bay Pavilion. Get directions')
     expect(mapImage).toHaveAttribute('width', '1200')
     expect(mapImage).toHaveAttribute('height', '600')
@@ -365,7 +332,7 @@ describe('EventDetailPage buyer polish', () => {
     const user = userEvent.setup()
     mount({ ...baseEvent, venue: { slug: 'tumon-bay-pavilion' } })
     await screen.findByRole('heading', { name: 'Reef Night' })
-    const location = document.querySelector('.event-bento')
+    const location = document.querySelector('.evp-head')
     expect(within(location).getByRole('link', { name: 'Tumon Bay Pavilion' })).toHaveAttribute('href', '/venues/tumon-bay-pavilion')
     await user.click(within(location).getByRole('button', { name: 'Get directions' }))
     const dialog = screen.getByRole('dialog', { name: 'Get directions' })
@@ -380,7 +347,7 @@ describe('EventDetailPage buyer polish', () => {
         sections: [{ type: 'lineup', enabled: true, items: [{ name: 'Mia Cruz', role: 'Singer' }] },
           { type: 'faq', enabled: true, items: [{ question: 'When?', answer: 'Tonight' }] }] } })
     await screen.findByRole('heading', { name: 'Reef Night' })
-    expect(document.querySelector(`img[src="${cover}"]`)).toHaveStyle({ objectPosition: '25% 70%' })
+    expect(document.querySelector(`.tk-art img[src="${cover}"]`)).toHaveStyle({ objectPosition: '25% 70%' })
     expect(screen.getByText(/Plain first line/)).toHaveClass('whitespace-pre-wrap')
     expect(screen.getByRole('heading', { name: 'Lineup' })).toBeInTheDocument()
     expect(screen.getByText('Mia Cruz')).toBeInTheDocument()
@@ -426,11 +393,10 @@ it.each([
   ['cancelled', 'Cancelled — refunds are automatic for online card payments.', 'https://schema.org/EventCancelled'],
 ])('shows a %s event status with no way to buy', async (status, banner, schemaStatus) => {
   vi.clearAllMocks()
-  window.IntersectionObserver = FakeIntersectionObserver
   mount({ ...baseEvent, status, purchasable: false, ticket_types: baseEvent.ticket_types.map(ticket => ({ ...ticket, on_sale: false })) })
   await screen.findByRole('heading', { name: 'Reef Night' })
   expect(screen.getByRole('status')).toHaveTextContent(banner)
-  expect(screen.getByText('Ticket sales are closed for this event.')).toBeInTheDocument()
+  expect(screen.getAllByText('Ticket sales are closed for this event.')).toHaveLength(2)
   expect(screen.getByRole('link', { name: 'Already bought a ticket? Find your order' })).toHaveAttribute('href', '/orders/recover')
   expect(screen.queryByRole('link', { name: 'Choose tickets' })).not.toBeInTheDocument()
   expect(screen.queryByText('VIP')).not.toBeInTheDocument()
@@ -442,7 +408,6 @@ it.each([
 
 it('shows Multi-Night Pass tier badge and included nights schedule on EventDetailPage', async () => {
   vi.clearAllMocks()
-  window.IntersectionObserver = FakeIntersectionObserver
   mount({
     ...baseEvent,
     ticket_types: [

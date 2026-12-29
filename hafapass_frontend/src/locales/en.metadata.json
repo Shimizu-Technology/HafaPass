@@ -448,83 +448,14 @@
   },
   "pass": {
     "home": {
-      "firstEvents": {
-        "context": "Heading on the Home page and event list while no events are on sale yet. Do not promise dates."
-      },
-      "checkBack": {
-        "context": "Explains the empty event list: events appear once organizers publish them. Buyers pay quickly and keep tickets on their phone."
-      },
       "findTicket": {
         "context": "Link for guests who already bought a ticket; opens the page to recover a guest order with the order reference and email."
-      },
-      "howItWorks": {
-        "context": "Heading over three short steps explaining how buying and using a HåfaPass ticket works. 'Pass' means the buyer's ticket."
-      },
-      "stepFindTitle": {
-        "context": "Title of step 1 of 3 in 'How your pass works': the buyer finds an event on HåfaPass. Keep it short, like a card heading."
-      },
-      "stepFindBody": {
-        "context": "Event times are shown in Guam time (Pacific/Guam)."
-      },
-      "stepBuyTitle": {
-        "context": "Title of step 2 of 3 in 'How your pass works': checkout takes about a minute. Keep it short, like a card heading."
-      },
-      "stepBuyBody": {
-        "context": "Guest checkout: buyers pay by card and receive tickets by email without creating an account."
-      },
-      "stepDoorTitle": {
-        "context": "Title of step 3 of 3 in 'How your pass works': the buyer shows the ticket QR code at the door and is admitted without waiting. Keep it short, like a card heading."
-      },
-      "stepDoorBody": {
-        "context": "Door staff scan the QR code on the buyer's phone at the event entrance."
-      },
-      "comingUpOnGuam": {
-        "context": "Home page heading over the list of upcoming events on Guam. Guam is the island; keep the name."
       },
       "quickFilters": {
         "context": "Label for a row of one-tap buttons (tonight, this weekend, village names) that open the event list filtered."
       },
-      "featuredOnGuam": {
-        "context": "Small label above an event the organizer or HåfaPass featured."
-      },
-      "nextUpOnGuam": {
-        "context": "Small label above the next upcoming event on the home page."
-      },
       "seeTickets": {
         "context": "Button-style label on the featured event pass; opens the event page where tickets can be chosen."
-      },
-      "storyTitle": {
-        "context": "Heading for a short three-step explanation of how a HåfaPass ticket works, from buying to entering the event."
-      },
-      "storyPickTitle": {
-        "context": "Step 1 of how a ticket works: choose an event to go to."
-      },
-      "storyPickBody": {
-        "context": "Step 1 body."
-      },
-      "storyPassTitle": {
-        "context": "Step 2 of how a ticket works: the ticket, with its QR code, arrives right after purchase."
-      },
-      "storyPassBody": {
-        "context": "Step 2 body. Buying as a guest does not require creating an account."
-      },
-      "storyDoorTitle": {
-        "context": "Step 3 of how a ticket works: event staff scan the QR code at the entrance."
-      },
-      "storyDoorBody": {
-        "context": "Step 3 body. 'Staff' are the event's door staff."
-      },
-      "storyExampleEvent": {
-        "context": "Placeholder event name on an illustrated example ticket when no real event is available."
-      },
-      "storyAdmitted": {
-        "context": "Green confirmation on an illustrated ticket: the ticket was accepted at the door and the guest may enter."
-      },
-      "dateAndVillage": {
-        "context": "Button on phones that shows the date and village filters for the event search on the home page."
-      },
-      "carousel": {
-        "context": "Screen-reader role description (aria-roledescription) for the rotating featured-events deck on the home page. Lowercase noun."
       }
     },
     "install": {

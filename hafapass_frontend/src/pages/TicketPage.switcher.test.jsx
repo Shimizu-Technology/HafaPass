@@ -109,7 +109,7 @@ describe('group order ticket switcher', () => {
     await user.click(await screen.findByRole('link', { name: 'Next ticket' }))
     await screen.findByText('Ticket 2 of 3 — Bram Okafor')
     await screen.findByRole('img', { name: 'Ticket entry QR code' })
-    const card = document.querySelector('.wallet-tilt').parentElement
+    const card = screen.getByTestId('ticket-card')
     expect(card.style.transform || 'none').toBe('none')
   })
 

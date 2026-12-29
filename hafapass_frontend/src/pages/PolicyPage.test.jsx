@@ -90,7 +90,9 @@ describe('public policy pages', () => {
       </I18nextProvider>,
     )
 
-    const heading = await screen.findByRole('heading', { name: 'Buyer Terms', level: 1 })
+    const title = await screen.findByRole('heading', { name: 'Buyer Terms', level: 1 })
+    const heading = title.querySelector('span')
+    expect(heading.textContent).toBe(title.textContent)
     expect(heading).toHaveAttribute('translate', 'no')
     expect(heading).toHaveAttribute('lang', 'en')
     expect(heading).toHaveClass('notranslate')
