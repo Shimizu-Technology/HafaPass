@@ -15,7 +15,7 @@ export default function SignUpPage() {
   return <>
     <SEO title={t('buyerDiscovery.signUp.documentTitle')} noIndex />
     {!clerkPubKey ? (
-      <section translate="no" aria-label={t('auth.signUpRegion')} className="notranslate min-h-[calc(100dvh-4rem)] flex items-center justify-center bg-neutral-50 px-4 py-8">
+      <section translate="no" aria-label={t('auth.signUpRegion')} className="notranslate min-h-[calc(100lvh-4rem)] flex items-center justify-center bg-neutral-50 px-4 py-8">
         <div className="text-center p-8 bg-white rounded-xl shadow-soft max-w-md">
           <h1 className="text-2xl font-bold text-neutral-800 mb-2">{t('buyerDiscovery.signUp.signUp')}</h1>
           <p role="alert" className="text-neutral-500">{t('buyerDiscovery.signUp.accountRegistrationIsTemporarilyUnavailablePleaseTry')}</p>
@@ -29,7 +29,7 @@ function SignUpJourney() {
   const { t } = useTranslation()
   const returnTo = useAuthReturnPath('/sign-up')
   return (
-    <section translate="no" aria-label={t('auth.signUpRegion')} className="notranslate min-h-[calc(100dvh-4rem)] flex flex-col items-center justify-center bg-surface px-4 py-8">
+    <section translate="no" aria-label={t('auth.signUpRegion')} className="notranslate min-h-[calc(100lvh-4rem)] flex flex-col items-center justify-center bg-surface px-4 py-8">
       <SignUp
         routing="path"
         path="/sign-up"

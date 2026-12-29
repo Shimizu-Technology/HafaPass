@@ -1,12 +1,12 @@
 import { useTranslation } from 'react-i18next'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Loader2 } from 'lucide-react'
 import apiClient from '../api/client'
 import useTranslatedContent from '../hooks/useTranslatedContent'
 import MachineTranslationNotice from '../components/MachineTranslationNotice'
 import { formatEventDateTime } from '../utils/eventTime'
-import EventCard from '../components/EventCard'
+import EventRack, { RackLoading } from '../components/EventRack'
+import PublicMessage from '../components/PublicMessage'
 import SEO from '../components/SEO'
 import BuyerTitleBand from '../components/BuyerTitleBand'
 
@@ -24,29 +24,35 @@ export default function SavedPage() {
       .catch(() => { if (active) setError(true) })
     return () => { active = false }
   }, [attempt])
-  return <div className="public-listing-min-height bg-surface">
+  const pending = data?.reminders.filter(item => item.status === 'pending') || []
+  return <div className="public-listing-min-height pass-public bg-paper">
     <SEO title={t('buyerDiscovery.saved.savedEvents')} description={t('buyerDiscovery.saved.yourHåfaPassFavoritesFollowedOrganizersAndEvent')} noIndex />
     <BuyerTitleBand title={t('buyerDiscovery.saved.saved')} description={t('pass.buyer.savedDescription')} />
-    <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
-      {error ? <div className="rounded-2xl border border-neutral-200 bg-white p-6"><p role="alert">{t('buyerDiscovery.saved.loadError')}</p><button type="button" className="btn-primary mt-4" onClick={() => setAttempt(value => value + 1)}>{t('buyerDiscovery.saved.tryAgain')}</button></div>
-        : !data ? <div role="status" aria-label={t('pass.buyer.loadingSaved')} className="flex min-h-48 items-center justify-center"><Loader2 aria-hidden="true" className="h-8 w-8 animate-spin text-brand-700" /></div>
-        : <>
-          <section aria-labelledby="saved-events-heading">
-            <h2 id="saved-events-heading" className="font-display text-2xl font-bold text-neutral-950">{t('buyerDiscovery.saved.favoriteEvents')}</h2>
-            {data.events.length ? <div className="mt-5 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">{data.events.map(event => <EventCard key={event.id} event={event} />)}</div> : <p className="mt-3 text-neutral-600">{t('pass.buyer.saveHelp')}</p>}
-          </section>
-          <div className="mt-9 grid gap-8 md:grid-cols-2">
-            <section aria-labelledby="followed-organizers-heading">
-              <h2 id="followed-organizers-heading" className="font-display text-xl font-bold text-neutral-950">{t('buyerDiscovery.saved.followedOrganizers')}</h2>
-              <div className="mt-3 space-y-2">{data.organizers.map(item => <Link key={item.id} to={`/organizers/${item.slug}`} className="ticket-link flex min-h-11 items-center rounded-xl border border-neutral-200 bg-white p-4 font-semibold text-brand-800 [overflow-wrap:anywhere]">{item.name}</Link>)}{!data.organizers.length && <p className="text-neutral-600">{t('pass.buyer.followHelp')}</p>}</div>
+    <div className="pp-wrap pb-16 pt-8 md:pt-12">
+      {error ? <PublicMessage role="alert" className="!pt-2" title={t('buyerDiscovery.saved.loadError')}
+        actions={<button type="button" className="btn-primary" onClick={() => setAttempt(value => value + 1)}>{t('buyerDiscovery.saved.tryAgain')}</button>} />
+        : !data ? <RackLoading label={t('pass.buyer.loadingSaved')} />
+          : <>
+            <section aria-labelledby="saved-events-heading">
+              <h2 id="saved-events-heading" className="pp-h2 font-display text-ink">{t('buyerDiscovery.saved.favoriteEvents')}</h2>
+              {data.events.length ? <div className="mt-6"><EventRack events={data.events} /></div> : <>
+                <p className="pp-lede mt-3 text-ink-muted">{t('pass.buyer.saveHelp')}</p>
+                <Link to="/events" className="btn-primary mt-5">{t('buyerDiscovery.collections.browseEvents')}</Link>
+              </>}
             </section>
-            <section aria-labelledby="reminders-heading">
-              <h2 id="reminders-heading" className="font-display text-xl font-bold text-neutral-950">{t('buyerDiscovery.saved.reminders')}</h2>
-              <div className="mt-3 space-y-2">{data.reminders.filter(item => item.status === 'pending').map(item => <SavedReminder key={item.id} item={item} />)}{!data.reminders.some(item => item.status === 'pending') && <p className="text-neutral-600">{t('pass.buyer.reminderHelp')}</p>}</div>
-            </section>
-          </div>
-          {!data.events.length && <Link to="/events" className="btn-primary mt-8">{t('buyerDiscovery.collections.browseEvents')}</Link>}
-        </>}
+            <div className="mt-14 grid gap-10 md:grid-cols-2">
+              <section aria-labelledby="followed-organizers-heading">
+                <h2 id="followed-organizers-heading" className="pp-h3 font-display text-ink">{t('buyerDiscovery.saved.followedOrganizers')}</h2>
+                {data.organizers.length ? <ul role="list" className="pp-rows mt-3">{data.organizers.map(item => <li key={item.id}><Link to={`/organizers/${item.slug}`}>{item.name}</Link></li>)}</ul>
+                  : <p className="mt-2 text-ink-muted">{t('pass.buyer.followHelp')}</p>}
+              </section>
+              <section aria-labelledby="reminders-heading">
+                <h2 id="reminders-heading" className="pp-h3 font-display text-ink">{t('buyerDiscovery.saved.reminders')}</h2>
+                {pending.length ? <ul role="list" className="pp-rows mt-3">{pending.map(item => <SavedReminder key={item.id} item={item} />)}</ul>
+                  : <p className="mt-2 text-ink-muted">{t('pass.buyer.reminderHelp')}</p>}
+              </section>
+            </div>
+          </>}
     </div>
   </div>
 }
@@ -54,11 +60,11 @@ export default function SavedPage() {
 function SavedReminder({ item }) {
   const { t } = useTranslation()
   const content = useTranslatedContent(item.event)
-  return <div className="rounded-xl border border-neutral-200 bg-white p-4">
-    <Link to={`/events/${item.event.slug}`} className="ticket-link block min-h-11 rounded-lg [overflow-wrap:anywhere]">
-      <span className="font-semibold">{content.title}</span>
-      <span className="mt-1 block text-sm text-neutral-600">{t('buyerDiscovery.saved.reminder', { date: formatEventDateTime(item.remind_at, item.event.time_zone, { month: 'numeric', day: 'numeric', year: 'numeric', second: '2-digit' }) })}</span>
+  return <li>
+    <Link to={`/events/${item.event.slug}`}>
+      {content.title}
+      <span className="mt-0.5 block text-base font-normal text-ink-muted">{t('buyerDiscovery.saved.reminder', { date: formatEventDateTime(item.remind_at, item.event.time_zone, { month: 'short', day: 'numeric', year: 'numeric' }) })}</span>
     </Link>
     <MachineTranslationNotice {...content.notice} />
-  </div>
+  </li>
 }

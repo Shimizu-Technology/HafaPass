@@ -14,8 +14,8 @@ test('opens the public marketplace when backend services are available', async (
 
   await page.goto('/')
 
-  await expect(page.getByRole('heading', { name: 'The first events are on their way.' })).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Start hosting', exact: true })).toBeVisible()
+  await expect(page.getByText('No public events are on sale right now. Go ahead, tear this sample.')).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Sell tickets', exact: true })).toBeVisible()
 })
 
 test('keeps public browsing mounted with a recoverable outage banner when the background health check fails', async ({ page }) => {
@@ -36,7 +36,7 @@ test('keeps public browsing mounted with a recoverable outage banner when the ba
   await page.goto('/')
 
   await expect(page.getByRole('alert').filter({ hasText: 'We’re having trouble reaching HåfaPass' })).toBeVisible()
-  await expect(page.getByRole('link', { name: /start hosting/i }).first()).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Host an event', exact: true }).first()).toBeVisible()
   await page.getByRole('button', { name: 'Try again', exact: true }).click()
   await expect.poll(() => healthChecks).toBeGreaterThan(1)
 })

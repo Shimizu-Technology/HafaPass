@@ -3,9 +3,13 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { ArrowRight, Calendar, ChevronDown, Download, MapPin, Sparkles, Ticket } from 'lucide-react'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
-import { childTicketHref, getChildNightStatus, selectSpotlightNight } from '../utils/passTicket'
+import { childTicketHref, getChildNightStatus, nightEnds, selectSpotlightNight } from '../utils/passTicket'
+import { getServerNow } from '../utils/serverClock'
+import useWhenPassed from '../hooks/useWhenPassed'
 import { PassAgeNotice, TicketAgeNotice } from './AgeDisclosureBadge'
 import GetDirections from './GetDirections'
+import { TicketPaper } from './EventTicket'
+import { stockStyle } from '../utils/ticketStock'
 import { hasDirections } from '../utils/directions'
 
 export default function PassTicketCard({
@@ -19,7 +23,9 @@ export default function PassTicketCard({
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const scheduleId = useId()
-  const currentTime = now || new Date()
+  const currentTime = now || new Date(getServerNow())
+  // Left open, the card moves on when a night ends.
+  useWhenPassed(nightEnds([ticket]))
   const Heading = showSummaryBanner ? 'h1' : 'h2'
 
   const parentEvent = ticket.event || fallbackEvent
@@ -49,7 +55,8 @@ export default function PassTicketCard({
       )}
 
       {/* Pass Header */}
-      <div className="border-b border-neutral-100 px-4 py-4 sm:px-5">
+      <div className="tk-head px-4 py-5 sm:px-5" style={parentEvent ? stockStyle(parentEvent) : undefined}>
+        {parentEvent && <TicketPaper event={parentEvent} />}
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-brand-200 bg-brand-50 px-2.5 py-0.5 text-xs font-semibold text-brand-900">
             <Sparkles aria-hidden="true" className="h-3.5 w-3.5" />
@@ -70,19 +77,19 @@ export default function PassTicketCard({
 
         <div className="mt-2 min-w-0">
           {passTitle && (
-            <Heading className="font-display text-xl font-bold leading-snug text-neutral-950 [overflow-wrap:anywhere]">
+            <Heading className="font-display text-3xl font-bold leading-none [overflow-wrap:anywhere]">
               {parentEvent?.slug ? (
-                <Link to={`/events/${parentEvent.slug}`} className="hover:text-brand-800 hover:underline">
+                <Link to={`/events/${parentEvent.slug}`} className="hover:underline">
                   {passTitle}
                 </Link>
               ) : passTitle}
             </Heading>
           )}
-          <p className="mt-0.5 text-sm font-semibold text-brand-800 [overflow-wrap:anywhere]">
+          <p className="mt-1.5 text-lg font-bold [overflow-wrap:anywhere]">
             {typeName}
           </p>
           {ticket.attendee_name && (
-            <p className="mt-0.5 text-xs text-neutral-600 [overflow-wrap:anywhere]">{ticket.attendee_name}</p>
+            <p className="text-base [overflow-wrap:anywhere]">{ticket.attendee_name}</p>
           )}
           {ticket.age_disclosure && (
             <div className="mt-2">
@@ -200,7 +207,7 @@ export default function PassTicketCard({
         <div className="bg-surface px-4 py-4 text-sm text-neutral-600 sm:px-5">
           {ticket.status === 'cancelled' || ticket.refund_pending || (ticket.admission_block_reason || '').toLowerCase().includes('refund')
             ? t('passTicket.card.passCancelled')
-            : t('passTicket.card.nightsPending')}
+            : t(ordered.length > 0 ? 'passTicket.card.nightsOver' : 'passTicket.card.nightsPending')}
         </div>
       )}
 

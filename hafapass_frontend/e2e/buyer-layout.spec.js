@@ -33,7 +33,7 @@ for (const [width, height] of [[375, 812], [1024, 768], [1280, 800], [1440, 900]
     await page.evaluate(() => document.fonts.ready)
     const layout = await page.evaluate(() => {
       const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON()
-      return { panel: rect('#tickets'), row: rect('#tickets h3'), image: rect('main img'),
+      return { panel: rect('#tickets'), row: rect('#tickets h3'), image: rect('.tk-art img'),
         title: rect('h1'), about: [...document.querySelectorAll('h2')].find(node => node.textContent === 'About').getBoundingClientRect().top,
         width: document.documentElement.clientWidth, content: document.documentElement.scrollWidth }
     })
@@ -41,20 +41,20 @@ for (const [width, height] of [[375, 812], [1024, 768], [1280, 800], [1440, 900]
     if (width >= 1024) {
       expect(layout.row.bottom).toBeLessThan(height)
       expect(layout.panel.left).toBeGreaterThan(layout.image.right)
-      await expect(page.getByRole('link', { name: 'Get tickets', exact: true })).toBeHidden()
-      await page.evaluate(() => window.scrollTo(0, 400))
-      const stickyTop = await page.locator('#tickets > div').evaluate(node => node.getBoundingClientRect().top)
-      expect(stickyTop).toBeCloseTo(96, 0)
+      // Nothing is pinned: the ticket's own stub, beside the picker, is the checkout.
+      await page.getByRole('button', { name: /^Increase quantity for/ }).first().click()
+      await expect(page.locator('a.tk-stub b')).toHaveText('Checkout')
+      await expect(page.locator('a.tk-stub b')).toBeInViewport()
     } else {
       expect(layout.image.bottom).toBeLessThan(layout.title.top)
       expect(layout.image.bottom).toBeLessThan(layout.panel.top)
       expect(layout.panel.top).toBeLessThan(layout.about)
-      await page.getByRole('link', { name: 'Get tickets', exact: true }).click()
+      await page.locator('a.tk-stub').click()
       await expect(page.locator('#tickets h2')).toBeInViewport()
       await page.getByRole('button', { name: 'Read more', exact: true }).click()
       await page.getByRole('heading', { name: 'About', exact: true }).evaluate(node => node.scrollIntoView({ block: 'start' }))
-      await expect(page.getByTestId('mobile-buy-bar')).toHaveAttribute('data-visible', 'true')
-      await page.getByTestId('mobile-buy-bar').getByRole('link', { name: 'Get tickets', exact: true }).click()
+      await expect(page.getByTestId('event-closing-cta')).toBeVisible()
+      await page.getByTestId('event-closing-cta').getByRole('link', { name: 'Get tickets', exact: true }).click()
       await expect(page.locator('#tickets')).toBeFocused()
       await expect(page.locator('#tickets h2')).toBeInViewport()
     }
@@ -142,7 +142,7 @@ test('opening an event preserves filters without rewriting the event URL from an
   const back = page.getByRole('link', { name: 'All events', exact: true })
   await expect(back).toHaveAttribute('href', '/events?search=Music')
   await back.click()
-  await expect(page.getByRole('textbox', { name: 'Search events and venues' })).toHaveValue('Music')
+  await expect(page.getByRole('searchbox', { name: 'Search events and venues' })).toHaveValue('Music')
 })
 
 test('busy checkout announces the retry and submits the same selection and key', async ({ page }) => {

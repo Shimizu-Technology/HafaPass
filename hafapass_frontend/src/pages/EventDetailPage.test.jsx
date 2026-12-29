@@ -3,9 +3,10 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import EventDetailPage from './EventDetailPage'
+import { readPicks } from '../utils/ticketPicks'
 import apiClient from '../api/client'
 
-vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }))
+vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() }, subscribeApiAuthContext: () => () => {}, getApiAuthContext: () => null }))
 vi.mock('@clerk/clerk-react', () => ({ useAuth: () => ({ isLoaded: true, userId: null }) }))
 const seo = vi.hoisted(() => ({ props: null }))
 vi.mock('../components/SEO', () => ({ default: props => { seo.props = props; return null } }))
@@ -21,16 +22,6 @@ const baseEvent = {
     { id: 2, name: 'General', price_cents: 1500, on_sale: true, quantity_remaining: 20 },
   ],
 }
-
-// Lets each test decide which observed elements (hero button, ticket panel, page end) are in view.
-let observers = []
-class FakeIntersectionObserver {
-  constructor(callback) { this.callback = callback; this.elements = []; observers.push(this) }
-  observe(element) { this.elements.push(element) }
-  disconnect() {}
-}
-const reportAllOutOfView = (top = 900) => act(() => observers.forEach(observer =>
-  observer.callback(observer.elements.map(target => ({ target, isIntersecting: false, boundingClientRect: { top } })))))
 
 function mount(event) {
   apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { payment_mode: 'simulate' } : event }))
@@ -88,12 +79,10 @@ it('replaces a legacy query preview with a fragment before requesting event data
 describe('EventDetailPage all-in pricing and seller identity', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    observers = []
-    vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
   })
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => { vi.unstubAllGlobals(); sessionStorage.clear() })
 
-  it('advertises all-in prices in the buy bar and structured data and names the seller', async () => {
+  it('advertises all-in prices in the closing action and structured data and names the seller', async () => {
     mount({
       ...baseEvent,
       service_fee_includes_processing: true,
@@ -104,11 +93,7 @@ describe('EventDetailPage all-in pricing and seller identity', () => {
       ],
     })
     await screen.findByRole('heading', { name: 'Reef Night' })
-    await waitFor(() => {
-      reportAllOutOfView()
-      expect(screen.getByTestId('mobile-buy-bar')).toHaveAttribute('data-visible', 'true')
-    })
-    expect(within(screen.getByTestId('mobile-buy-bar')).getByText('From $16.75')).toBeInTheDocument()
+    expect(within(screen.getByTestId('event-closing-cta')).getByText('From $16.75')).toBeInTheDocument()
     expect(screen.getByText('$48.25')).toBeInTheDocument()
     expect(screen.getByTestId('seller-line')).toHaveTextContent('Tickets by')
     expect(screen.getByTestId('all-in-note')).toHaveTextContent('Prices include all mandatory fees.')
@@ -120,10 +105,8 @@ describe('EventDetailPage all-in pricing and seller identity', () => {
 describe('EventDetailPage buyer polish', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    observers = []
-    vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
   })
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => { vi.unstubAllGlobals(); sessionStorage.clear() })
 
   it('explains a withdrawn offer link and does not offer its claim button', async () => {
     apiClient.get.mockImplementation(url => url.startsWith('/waitlist_offers/')
@@ -207,6 +190,29 @@ describe('EventDetailPage buyer polish', () => {
     expect(handoff).toMatchObject({ lineItems: [{ ticket_type_id: 2, quantity: 1 }], waitlistOfferToken: null, waitlistOffer: null })
   })
 
+  it('keeps the latest picks for Back, whichever way into checkout was used', async () => {
+    apiClient.get.mockResolvedValue({ data: baseEvent })
+    const routes = <Routes>
+      <Route path="/events/:slug" element={<EventDetailPage />} />
+      <Route path="/checkout/:slug" element={<CheckoutHandoff />} />
+    </Routes>
+    // The button under the tickets, the ticket's own stub, the bar at the end.
+    const ways = [
+      () => screen.getByRole('button', { name: /^Checkout/ }),
+      () => document.querySelector('a.tk-stub'),
+      () => within(screen.getByTestId('event-closing-cta')).getByRole('link', { name: 'Checkout' }),
+    ]
+    for (const [index, way] of ways.entries()) {
+      const view = render(<MemoryRouter initialEntries={['/events/reef-night']}>{routes}</MemoryRouter>)
+      fireEvent.click(await screen.findByRole('button', { name: 'Increase quantity for General' }))
+      fireEvent.click(way())
+      const handoff = JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)
+      expect(handoff.lineItems).toEqual([{ ticket_type_id: 2, quantity: index + 1 }])
+      expect(readPicks(baseEvent)).toEqual({ 2: index + 1 })
+      view.unmount()
+    }
+  })
+
   it('carries the current offer through its own claim button', async () => {
     const offer = { event_slug: 'reef-night', ticket_type_id: 1, ticket_type_name: 'VIP', quantity: 1, expires_at: '2099-10-01T09:00:00Z' }
     apiClient.get.mockImplementation(url => url.startsWith('/waitlist_offers/')
@@ -222,30 +228,31 @@ describe('EventDetailPage buyer polish', () => {
     expect(handoff).toMatchObject({ lineItems: [{ ticket_type_id: 1, quantity: 1 }], waitlistOfferToken: 'signed-offer', waitlistOffer: offer })
   })
 
+  it.each([[true, 10, '10 people going'], [false, 10, null], [true, 0, null]])(
+    'shows only a public positive attendance count (visible %s, count %i)', async (show_attendees, attendee_count, label) => {
+      mount({ ...baseEvent, show_attendees, attendee_count, attendees_preview: ['Private guest'] })
+      await screen.findByRole('heading', { name: 'Reef Night' })
+      expect(screen.queryByText(/Private guest/)).not.toBeInTheDocument()
+      if (label) expect(screen.getByText(label)).toBeVisible()
+      else expect(screen.queryByText(/people going/)).not.toBeInTheDocument()
+    },
+  )
+
   it('keeps the back link on its own row above the category label', async () => {
     mount(baseEvent)
     const back = await screen.findByRole('link', { name: 'All events' })
-    expect(back).toHaveClass('flex', 'mb-3')
-    expect(screen.getByText('Nightlife')).toHaveClass('block')
+    expect(back).toHaveClass('flex', 'mb-1')
+    expect(screen.getByText('Nightlife')).toHaveClass('tk-kind')
   })
 
-  it('shows the phone buy bar with the lowest price once the ticket panel scrolls away', async () => {
+  it('shows the phone closing action with the lowest price below the event', async () => {
     mount(baseEvent)
     await screen.findByRole('heading', { name: 'Reef Night' })
-    const bar = screen.getByTestId('mobile-buy-bar')
-    expect(bar).toHaveAttribute('data-visible', 'false')
-    expect(bar).toHaveAttribute('inert')
+    const bar = screen.getByTestId('event-closing-cta')
     expect(bar).toHaveClass('lg:hidden')
-    // Late page data can re-render the bar on a slow runner; report again and
-    // re-query until the settled bar reacts, instead of holding a stale node.
-    await waitFor(() => {
-      reportAllOutOfView()
-      expect(screen.getByTestId('mobile-buy-bar')).toHaveAttribute('data-visible', 'true')
-    })
-    const shownBar = screen.getByTestId('mobile-buy-bar')
-    expect(shownBar).not.toHaveAttribute('inert')
-    expect(within(shownBar).getByText('From $15.00')).toBeInTheDocument()
-    const link = within(shownBar).getByRole('link', { name: /Get tickets/ })
+    expect(bar).not.toHaveAttribute('inert')
+    expect(within(bar).getByText('From $15.00')).toBeInTheDocument()
+    const link = within(bar).getByRole('link', { name: /Get tickets/ })
     expect(link).toHaveAttribute('href', '#tickets')
     const panel = document.getElementById('tickets')
     panel.scrollIntoView = vi.fn()
@@ -257,46 +264,30 @@ describe('EventDetailPage buyer polish', () => {
     expect(panel).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-focus')
   })
 
-  it('keeps the buy bar hidden while only the ticket panel is in view', async () => {
-    mount(baseEvent)
-    await screen.findByRole('heading', { name: 'Reef Night' })
-    const panel = document.getElementById('tickets')
-    act(() => observers.forEach(observer => observer.callback(observer.elements.map(target =>
-      ({ target, isIntersecting: target === panel, boundingClientRect: { top: target === panel ? 100 : 900 } })))))
-    expect(screen.getByTestId('mobile-buy-bar')).toHaveAttribute('data-visible', 'false')
-  })
-
-  it('does not render the buy bar when no ticket type is on sale and seating is not assigned', async () => {
+  it('does not render the closing action when no ticket type is on sale and seating is not assigned', async () => {
     mount({ ...baseEvent, purchasable: true, assigned_seating: false,
       ticket_types: baseEvent.ticket_types.map(ticket => ({ ...ticket, on_sale: false })) })
     await screen.findByRole('heading', { name: 'Reef Night' })
-    expect(screen.queryByTestId('mobile-buy-bar')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('event-closing-cta')).not.toBeInTheDocument()
   })
 
-  it('hides the buy bar after the visitor scrolls past the end of the event content', async () => {
-    mount(baseEvent)
-    await screen.findByRole('heading', { name: 'Reef Night' })
-    reportAllOutOfView(-200)
-    expect(screen.getByTestId('mobile-buy-bar')).toHaveAttribute('data-visible', 'false')
-  })
-
-  it('labels free events and hides the buy bar while tickets are not on sale', async () => {
+  it('labels free events and hides the closing action while tickets are not on sale', async () => {
     const free = { ...baseEvent, ticket_types: [{ id: 3, name: 'Free entry', price_cents: 0, on_sale: true, quantity_remaining: 3 }] }
     const { unmount } = mount(free)
     await screen.findByRole('heading', { name: 'Reef Night' })
-    expect(within(screen.getByTestId('mobile-buy-bar')).getByText('Free')).toBeInTheDocument()
+    expect(within(screen.getByTestId('event-closing-cta')).getByText('Free')).toBeInTheDocument()
     unmount()
 
     mount({ ...baseEvent, purchasable: false })
     await screen.findByRole('heading', { name: 'Reef Night' })
-    expect(screen.queryByTestId('mobile-buy-bar')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('event-closing-cta')).not.toBeInTheDocument()
   })
 
   it('shows the venue as an address row with a Get directions chooser and getting-there notes instead of a map placeholder', async () => {
     const user = userEvent.setup()
     mount({ ...baseEvent, latitude: 13.514321, longitude: 144.806543, getting_there_notes: 'Park free in the north lot.' })
     await screen.findByRole('heading', { name: 'Reef Night' })
-    const location = document.querySelector('.event-bento')
+    const location = document.querySelector('.evp-head')
     expect(within(location).getByText('Tumon Bay Pavilion')).toBeInTheDocument()
     expect(within(location).getByText('123 Pale San Vitores Rd, Tumon')).toBeInTheDocument()
     expect(within(location).getByText(/Park free in the north lot\./)).toBeInTheDocument()
@@ -321,7 +312,7 @@ describe('EventDetailPage buyer polish', () => {
       },
     })
     await screen.findByRole('heading', { name: 'Reef Night' })
-    const location = document.querySelector('.event-bento')
+    const location = document.querySelector('.evp-head')
     const mapImage = within(location).getByAltText('Map of Tumon Bay Pavilion. Get directions')
     expect(mapImage).toHaveAttribute('width', '1200')
     expect(mapImage).toHaveAttribute('height', '600')
@@ -365,7 +356,7 @@ describe('EventDetailPage buyer polish', () => {
     const user = userEvent.setup()
     mount({ ...baseEvent, venue: { slug: 'tumon-bay-pavilion' } })
     await screen.findByRole('heading', { name: 'Reef Night' })
-    const location = document.querySelector('.event-bento')
+    const location = document.querySelector('.evp-head')
     expect(within(location).getByRole('link', { name: 'Tumon Bay Pavilion' })).toHaveAttribute('href', '/venues/tumon-bay-pavilion')
     await user.click(within(location).getByRole('button', { name: 'Get directions' }))
     const dialog = screen.getByRole('dialog', { name: 'Get directions' })
@@ -380,7 +371,7 @@ describe('EventDetailPage buyer polish', () => {
         sections: [{ type: 'lineup', enabled: true, items: [{ name: 'Mia Cruz', role: 'Singer' }] },
           { type: 'faq', enabled: true, items: [{ question: 'When?', answer: 'Tonight' }] }] } })
     await screen.findByRole('heading', { name: 'Reef Night' })
-    expect(document.querySelector(`img[src="${cover}"]`)).toHaveStyle({ objectPosition: '25% 70%' })
+    expect(document.querySelector(`.tk-art img[src="${cover}"]`)).toHaveStyle({ objectPosition: '25% 70%' })
     expect(screen.getByText(/Plain first line/)).toHaveClass('whitespace-pre-wrap')
     expect(screen.getByRole('heading', { name: 'Lineup' })).toBeInTheDocument()
     expect(screen.getByText('Mia Cruz')).toBeInTheDocument()
@@ -426,11 +417,11 @@ it.each([
   ['cancelled', 'Cancelled — refunds are automatic for online card payments.', 'https://schema.org/EventCancelled'],
 ])('shows a %s event status with no way to buy', async (status, banner, schemaStatus) => {
   vi.clearAllMocks()
-  window.IntersectionObserver = FakeIntersectionObserver
   mount({ ...baseEvent, status, purchasable: false, ticket_types: baseEvent.ticket_types.map(ticket => ({ ...ticket, on_sale: false })) })
   await screen.findByRole('heading', { name: 'Reef Night' })
   expect(screen.getByRole('status')).toHaveTextContent(banner)
-  expect(screen.getByText('Ticket sales are closed for this event.')).toBeInTheDocument()
+  expect(screen.getByText('Ticket sales are closed for this event.')).toBeVisible()
+  expect(screen.getAllByText(status === 'cancelled' ? 'Cancelled' : 'Postponed').length).toBeGreaterThan(0)
   expect(screen.getByRole('link', { name: 'Already bought a ticket? Find your order' })).toHaveAttribute('href', '/orders/recover')
   expect(screen.queryByRole('link', { name: 'Choose tickets' })).not.toBeInTheDocument()
   expect(screen.queryByText('VIP')).not.toBeInTheDocument()
@@ -442,7 +433,6 @@ it.each([
 
 it('shows Multi-Night Pass tier badge and included nights schedule on EventDetailPage', async () => {
   vi.clearAllMocks()
-  window.IntersectionObserver = FakeIntersectionObserver
   mount({
     ...baseEvent,
     ticket_types: [
@@ -465,4 +455,250 @@ it('shows Multi-Night Pass tier badge and included nights schedule on EventDetai
   await screen.findByRole('heading', { name: 'Reef Night' })
   expect(screen.getByText('Multi-Night Pass · 2 nights')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'View included nights (2)' })).toBeInTheDocument()
+})
+
+describe('EventDetailPage while it stays open', () => {
+  const general = { id: 2, name: 'General', price_cents: 1500, all_in_price_cents: 1675, on_sale: true, quantity_remaining: 20 }
+  const free = { id: 3, name: 'Under 5', price_cents: 0, all_in_price_cents: 0, on_sale: true, quantity_remaining: 20 }
+  const event = { ...baseEvent, starts_at: '2099-10-20T08:00:00Z', ends_at: '2099-10-20T12:00:00Z', server_now: '2099-10-01T00:00:00Z',
+    ticket_types: [{ ...general, pricing_schedule: { timezone: 'Pacific/Guam', sales_end_at: '2099-10-20T08:00:00Z' } }, free] }
+  let live
+  let config
+  const page = path => render(<MemoryRouter initialEntries={[path || '/events/reef-night']}><Routes>
+    <Route path="/events/:slug" element={<EventDetailPage />} />
+    <Route path="/checkout/:slug" element={<CheckoutHandoff />} />
+  </Routes></MemoryRouter>)
+  const add = name => userEvent.click(screen.getByRole('button', { name: `Increase quantity for ${name}` }))
+  const eventCalls = () => apiClient.get.mock.calls.filter(([url]) => url === '/events/reef-night').length
+  const stub = () => document.querySelector('a.tk-stub')
+  const closing = () => within(screen.getByTestId('event-closing-cta')).getByRole('link')
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    sessionStorage.clear()
+    live = event
+    config = { payment_mode: 'simulate' }
+    Element.prototype.scrollIntoView = vi.fn()
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : url.startsWith('/waitlist_offers/')
+      ? { event_slug: 'reef-night', ticket_type_id: 2, ticket_type_name: 'General', quantity: 1, all_in_price_cents: 1675, expires_at: '2099-10-02T00:00:00Z' } : live }))
+  })
+  afterEach(() => { delete Element.prototype.scrollIntoView; vi.useRealTimers(); sessionStorage.clear() })
+
+  it('clears picks and says so when a refresh brings a new date', async () => {
+    page()
+    await screen.findByRole('heading', { name: 'Reef Night' })
+    await add('General')
+    await add('General')
+    expect(closing()).toHaveTextContent('Checkout')
+    expect(screen.queryByText('The date changed.')).toBeNull()
+    live = { ...event, starts_at: '2099-10-27T08:00:00Z', ends_at: '2099-10-27T12:00:00Z' }
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    const notice = (await screen.findByText('The date changed.')).closest('[role="status"]')
+    expect(notice).toHaveTextContent('This event is now Tuesday, October 27, 2099 at 6:00 PM Guam time. Please pick again.')
+    expect(screen.getByRole('button', { name: 'Decrease quantity for General' })).toBeDisabled()
+    expect(stub()).toHaveTextContent('Get tickets')
+    expect(closing()).toHaveTextContent('Get tickets')
+    await userEvent.click(closing())
+    expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+    expect(sessionStorage.getItem('hafapass:picks:reef-night')).toBeNull()
+
+    await add('Under 5')
+    await userEvent.click(closing())
+    expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent)).toMatchObject({ lineItems: [{ ticket_type_id: 3, quantity: 1 }], event: { starts_at: '2099-10-27T08:00:00Z' } })
+  })
+
+  it('keeps picks through a refresh that leaves the date alone', async () => {
+    page()
+    await screen.findByRole('heading', { name: 'Reef Night' })
+    await add('General')
+    live = { ...event, starts_at: '2099-10-20T08:00:00.000Z', short_description: 'Bring a towel' }
+    const before = eventCalls()
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    await waitFor(() => expect(eventCalls()).toBe(before + 1))
+    expect(closing()).toHaveTextContent('Checkout')
+    expect(screen.queryByText('The date changed.')).toBeNull()
+  })
+
+  it('clears extras with the tickets when the date moves', async () => {
+    live = { ...event, catalog_purchasable: true, catalog_items: [{ id: 101, name: 'Scholarship fund', kind: 'donation', price_cents: 2500, minimum_price_cents: 100, quantity_remaining: null }] }
+    page()
+    await userEvent.click(await screen.findByRole('button', { name: '$25.00' }))
+    await add('Under 5')
+    expect(screen.getByRole('button', { name: 'Donate $25.00' })).toBeEnabled()
+    live = { ...live, starts_at: '2099-10-27T08:00:00Z', ends_at: '2099-10-27T12:00:00Z' }
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    await screen.findByText('The date changed.')
+    expect(screen.queryByRole('button', { name: 'Donate $25.00' })).toBeNull()
+    await add('Under 5')
+    await userEvent.click(closing())
+    expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent)).not.toHaveProperty('catalogSelections')
+  })
+
+  it('says why picks are gone when Back finds the event on another date', async () => {
+    sessionStorage.setItem('hafapass:picks:reef-night', JSON.stringify({ at: Date.now(), starts_at: '2099-10-20T07:00:00Z', picks: [[2, 2]] }))
+    page()
+    expect(await screen.findByText('The start time changed.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Decrease quantity for General' })).toBeDisabled()
+  })
+
+  it('stops at the door of checkout when the event ended with the page asleep', async () => {
+    page()
+    await screen.findByRole('heading', { name: 'Reef Night' })
+    await add('General')
+    const before = eventCalls()
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(event.ends_at) + 1000 })
+    fireEvent.click(closing())
+    expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+    const panel = document.getElementById('tickets')
+    expect(within(panel).getByRole('status')).toHaveTextContent('Event ended')
+    expect(within(panel).getByRole('link', { name: 'Already bought a ticket? Find your order' })).toHaveAttribute('href', '/orders/recover')
+    expect(panel).toHaveFocus()
+    expect(screen.queryByTestId('event-closing-cta')).toBeNull()
+    await waitFor(() => expect(eventCalls()).toBe(before + 1))
+  })
+
+  it('turns to "Event ended" by itself, and back when the server says the end has moved', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.parse('2099-10-20T11:59:00Z') })
+    page()
+    await act(async () => {})
+    expect(screen.getByRole('button', { name: 'Increase quantity for General' })).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000) })
+    expect(within(document.getElementById('tickets')).getByRole('status')).toHaveTextContent('Event ended')
+    live = { ...event, ends_at: '2099-10-20T14:00:00Z' }
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    expect(screen.getByRole('button', { name: 'Increase quantity for General' })).toBeInTheDocument()
+  })
+
+  it('clears tickets and a donation together when the page expires and the end moves later', async () => {
+    live = { ...event, catalog_purchasable: true, catalog_items: [{ id: 101, name: 'Scholarship fund', kind: 'donation', price_cents: 2500, minimum_price_cents: 100, quantity_remaining: null }] }
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.parse('2099-10-20T11:59:00Z') })
+    page()
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: '$25.00' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Increase quantity for Under 5' }))
+    expect(screen.getByRole('button', { name: 'Donate $25.00' })).toBeEnabled()
+    // Saved by an earlier trip to checkout: these don't come back either.
+    sessionStorage.setItem('hafapass:picks:reef-night', JSON.stringify({ at: Date.now(), starts_at: event.starts_at, picks: [[3, 2]] }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000) })
+    expect(screen.queryByText('This event is open again.')).toBeNull()
+    live = { ...live, ends_at: '2099-10-20T14:00:00Z' }
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    expect(screen.getByText('This event is open again.').closest('[role="status"]')).toHaveTextContent('This event is open again. Please pick again.')
+    expect(screen.queryByRole('button', { name: 'Donate $25.00' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Decrease quantity for Under 5' })).toBeDisabled()
+    expect(sessionStorage.getItem('hafapass:picks:reef-night')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Increase quantity for Under 5' }))
+    fireEvent.click(closing())
+    const sent = JSON.parse(screen.getByTestId('checkout-handoff').textContent)
+    expect(sent.lineItems).toEqual([{ ticket_type_id: 3, quantity: 1 }])
+    expect(sent).not.toHaveProperty('catalogSelections')
+  })
+
+  it('clears everything when the extras someone picked from go away', async () => {
+    live = { ...event, catalog_purchasable: true, catalog_items: [{ id: 101, name: 'Scholarship fund', kind: 'donation', price_cents: 2500, minimum_price_cents: 100, quantity_remaining: null }] }
+    page()
+    await userEvent.click(await screen.findByRole('button', { name: '$25.00' }))
+    await add('Under 5')
+    live = { ...live, catalog_purchasable: false }
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect((await screen.findByText('What\'s on sale changed.')).closest('[role="status"]')).toHaveTextContent('Please pick again.')
+    expect(stub()).toHaveTextContent('Get tickets')
+    await add('Under 5')
+    await userEvent.click(closing())
+    expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent)).not.toHaveProperty('catalogSelections')
+  })
+
+  it('sends only the extras still on the page after a refresh', async () => {
+    const shirt = { id: 102, name: 'Shirt', kind: 'merchandise', price_cents: 2000, quantity_remaining: 9 }
+    live = { ...event, catalog_purchasable: true, catalog_items: [{ id: 101, name: 'Scholarship fund', kind: 'donation', price_cents: 2500, minimum_price_cents: 100, quantity_remaining: null }, shirt] }
+    page()
+    await userEvent.click(await screen.findByRole('button', { name: '$25.00' }))
+    await add('Under 5')
+    live = { ...live, catalog_items: [shirt] }
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    await waitFor(() => expect(screen.queryByRole('button', { name: '$25.00' })).toBeNull())
+    await userEvent.click(closing())
+    const sent = JSON.parse(screen.getByTestId('checkout-handoff').textContent)
+    expect(sent.lineItems).toEqual([{ ticket_type_id: 3, quantity: 1 }])
+    expect(sent).not.toHaveProperty('catalogSelections')
+  })
+
+  describe('with assigned seats', () => {
+    const seatName = /A1/
+    const map = { sections: [{ id: 1, name: 'Floor', rows: [{ id: 1, label: 'A', seats: [
+      { id: 11, label: 'A1', display_label: 'Floor A1', status: 'available', accessibility_kind: 'standard', ticket_type_id: 2, ticket_type_name: 'General', price_cents: 1500, all_in_price_cents: 1675, service_fee_cents: 175 }] }] }] }
+    const seated = { ...event, assigned_seating: true }
+    const reserve = () => screen.getByRole('button', { name: /^Reserve/ })
+    beforeEach(() => {
+      live = seated
+      apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : url.endsWith('/seating') ? map : live }))
+    })
+    const move = async () => {
+      live = { ...seated, starts_at: '2099-10-27T08:00:00Z', ends_at: '2099-10-27T12:00:00Z' }
+      act(() => { window.dispatchEvent(new Event('focus')) })
+      expect((await screen.findByText('The date changed.')).closest('[role="status"]')).toHaveTextContent('Please pick again.')
+    }
+
+    it('lets go of a picked seat when the date moves', async () => {
+      page()
+      await userEvent.click(await screen.findByRole('button', { name: seatName }))
+      expect(reserve()).toBeEnabled()
+      await move()
+      expect(await screen.findByRole('button', { name: seatName })).toHaveAttribute('aria-pressed', 'false')
+      expect(screen.queryByRole('button', { name: /^Reserve/ })).toBeNull()
+    })
+
+    it('ignores a hold that comes back after the date moved', async () => {
+      let answer
+      apiClient.post.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+      page()
+      await userEvent.click(await screen.findByRole('button', { name: seatName }))
+      await userEvent.click(reserve())
+      await move()
+      await act(async () => { answer({ data: { token: 'hold-1', expires_at: '2099-10-01T00:10:00Z' } }) })
+      expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+
+      await userEvent.click(await screen.findByRole('button', { name: seatName }))
+      await userEvent.click(reserve())
+      await act(async () => { answer({ data: { token: 'hold-2', expires_at: '2099-10-01T00:10:00Z' } }) })
+      expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent)).toMatchObject({ seatHoldToken: 'hold-2', event: { starts_at: '2099-10-27T08:00:00Z' } })
+    })
+  })
+
+  it('leads a visitor who can’t buy paid tickets yet back to the picker from every shortcut, and lets free ones through', async () => {
+    config = { payment_mode: 'test', paid_checkout_admin_only: true }
+    page()
+    await screen.findByRole('heading', { name: 'Reef Night' })
+    await add('General')
+    expect(await screen.findByText('Paid ticket sales open soon')).toBeInTheDocument()
+    for (const shortcut of [stub, closing]) {
+      await waitFor(() => expect(shortcut()).toHaveTextContent('Get tickets'))
+      Element.prototype.scrollIntoView.mockClear()
+      await userEvent.click(shortcut())
+      expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+      expect(Element.prototype.scrollIntoView).toHaveBeenCalledOnce()
+      expect(document.getElementById('tickets')).toHaveFocus()
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Decrease quantity for General' }))
+    await add('Under 5')
+    await userEvent.click(closing())
+    expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent).lineItems).toEqual([{ ticket_type_id: 3, quantity: 1 }])
+  })
+
+  it('holds paid extras to the same rule', async () => {
+    config = { payment_mode: 'test', paid_checkout_admin_only: true }
+    live = { ...event, catalog_purchasable: true, catalog_items: [{ id: 101, name: 'Scholarship fund', kind: 'donation', price_cents: 2500, minimum_price_cents: 100, quantity_remaining: null }] }
+    page()
+    await userEvent.click(await screen.findByRole('button', { name: '$25.00' }))
+    expect(await screen.findByText('Paid ticket sales open soon')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Donate $25.00' })).toBeNull()
+  })
+
+  it('holds a paid waitlist offer to the same rule', async () => {
+    config = { payment_mode: 'test', paid_checkout_admin_only: true }
+    page('/events/reef-night?waitlist_offer=signed-offer')
+    expect(await screen.findByText('Your tickets are reserved')).toBeInTheDocument()
+    expect(await screen.findByText('Paid ticket sales open soon')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Claim waitlist offer' })).toBeNull()
+  })
 })

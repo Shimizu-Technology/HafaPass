@@ -2,14 +2,14 @@ import { useTranslation } from 'react-i18next'
 import { Suspense, useEffect, useRef, useState } from 'react'
 import { useLocation, useOutlet } from 'react-router-dom'
 import Navbar from './Navbar'
-import Footer, { WorkspaceFooter } from './Footer'
+import { WorkspaceFooter } from './Footer'
 import PublicFooter from './PublicFooter'
 import EnvironmentBanner from './EnvironmentBanner'
 import DemoPreviewBanner from './DemoPreviewBanner'
 import RouteLoading from './RouteLoading'
 import SEO from './SEO'
 import { isWorkspacePath } from '../utils/workspace'
-import { isPrivateBuyerPath, routeTitleKey, usesPublicTicketStock } from '../utils/routeTitle'
+import { isPrivateBuyerPath, routeTitleKey, usesPublicStyle, offersEventAlerts } from '../utils/routeTitle'
 import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion'
 
 export default function Layout() {
@@ -26,11 +26,10 @@ export default function Layout() {
   const navigated = useRef(false)
   if (previousPath.current !== location.pathname) navigated.current = true
   const operational = /^\/(dashboard|admin|support|checkout|orders|tickets|sign-in|sign-up)(?:\/|$)/.test(location.pathname)
-  const isHomePage = location.pathname === '/'
   const workspace = isWorkspacePath(location.pathname)
   const checkout = /^\/checkout(?:\/|$)/.test(location.pathname)
   const privateBuyerSurface = isPrivateBuyerPath(location.pathname)
-  const ticketStock = usesPublicTicketStock(location.pathname)
+  const publicStyle = usesPublicStyle(location.pathname)
   const defaultTitleKey = routeTitleKey(location.pathname)
 
   // Paging between tickets of one order is marked { ticketSwitch: true }: the
@@ -79,7 +78,7 @@ export default function Layout() {
   }, [location.pathname]) // Search/hash updates are intentionally not route changes.
 
   return (
-    <div className="app-shell flex flex-col">
+    <div className={`app-shell flex flex-col${workspace ? '' : ' app-shell-public'}`}>
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</div>
       <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-xl focus:bg-white focus:px-4 focus:py-3 focus:text-neutral-950">{t('buyer.layout.skip')}</a>
       {/* Workspace and account routes always replace the previous page's title
@@ -93,7 +92,7 @@ export default function Layout() {
         id="main-content"
         tabIndex={-1}
         translate={privateBuyerSurface ? 'no' : undefined}
-        className={privateBuyerSurface ? 'flex-1 notranslate' : 'flex-1'}
+        className={`flex-1${privateBuyerSurface ? ' notranslate' : ''}${publicStyle ? ' pass-public' : ''}`}
       >
         <Suspense fallback={<RouteLoading />}>
         {operational || reducedMotion ? outlet :
@@ -103,8 +102,8 @@ export default function Layout() {
         }
         </Suspense>
       </main>
-      {/* HomePage owns its footer; checkout keeps focus on its in-flow legal/support links. */}
-      {!checkout && (workspace ? <WorkspaceFooter /> : !isHomePage && (ticketStock ? <PublicFooter /> : <Footer />))}
+      {/* Checkout keeps focus on its in-flow legal/support links. */}
+      {!checkout && (workspace ? <WorkspaceFooter /> : <PublicFooter alerts={offersEventAlerts(location.pathname)} />)}
     </div>
   )
 }

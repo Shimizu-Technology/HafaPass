@@ -26,7 +26,7 @@ for (const state of Object.keys(variants)) {
   test(`event page ${state}: cover first, unique facts and correct state action`, async ({ page }) => {
     await openEvent(page, variants[state])
     // cover precedes title, facts, and purchase controls in DOM and visually.
-    const art = page.locator('.event-art')
+    const art = page.locator('.evp-ticket .tk-art')
     await expect(art).toBeVisible()
     expect(await art.evaluate(el => !!(el.compareDocumentPosition(document.querySelector('h1')) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true)
     expect((await art.boundingBox()).y).toBeLessThan((await page.locator('h1').boundingBox()).y)
@@ -36,16 +36,15 @@ for (const state of Object.keys(variants)) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1)
     if (['paid', 'free', 'pass'].includes(state)) {
       const label = state === 'free' ? 'Reserve' : 'Get tickets'
-      const hero = page.locator('a.event-buy').first()
-      await expect(hero).toHaveText(label)
-      expect(await hero.evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(11, 101, 99)')
+      const hero = page.locator('.evp-ticket a.tk-stub')
+      await expect(hero.locator('b')).toHaveText(label)
+      expect(await hero.evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(201, 54, 46)')
       await page.getByRole('button', { name: /^Increase quantity for/ }).first().click()
       const submit = page.locator('#tickets button.event-buy')
       await expect(submit).toHaveText(state === 'free' ? 'Reserve 1 ticket' : 'Checkout · $27.25')
       if ((await page.viewportSize()).width >= 1024) {
-        const box = await submit.boundingBox()
-        expect(box.y).toBeGreaterThanOrEqual(0)
-        expect(box.y + box.height).toBeLessThanOrEqual((await page.viewportSize()).height)
+        await expect(hero).toContainText(state === 'free' ? '1 ticket' : '1 ticket · $27.25')
+        await expect(hero.locator('b')).toBeInViewport()
       }
       if (state === 'pass') {
         await page.getByRole('button', { name: 'View included nights (2)' }).click()
@@ -58,9 +57,9 @@ for (const state of Object.keys(variants)) {
         await expect(page.getByText('HåfaPass service fee', { exact: true })).toHaveCount(0)
       }
     } else if (state === 'soldout') {
-      await expect(page.locator('a.event-buy').first()).toHaveText('Join waitlist')
+      await expect(page.locator('.evp-ticket a.tk-stub b')).toHaveText('Join waitlist')
       if ((await page.viewportSize()).width < 1024) {
-        await page.locator('a.event-buy').first().click()
+        await page.locator('.evp-ticket a.tk-stub').click()
         await expect(page.locator('#waitlist input').first()).toBeFocused()
       }
       const waitlist = page.locator('#waitlist')
@@ -72,29 +71,28 @@ for (const state of Object.keys(variants)) {
       await waitlist.getByRole('button', { name: 'Join waitlist', exact: true }).click()
       await expect(waitlist.getByText(/#14/)).toBeVisible()
     } else if (state === 'prelaunch') {
-      await expect(page.locator('a.event-buy').first()).toHaveText('Notify me')
+      await expect(page.locator('.evp-ticket a.tk-stub b')).toHaveText('Notify me')
       await expect(page.locator('#tickets')).toContainText('Sales open')
       await expect(page.locator('#tickets')).toContainText('Opens Oct 15')
       await expect(page.getByRole('button', { name: /^Increase quantity/ })).toHaveCount(0)
       await expect(page.getByRole('button', { name: 'Remind me', exact: true })).toHaveCount(0)
     } else if (state === 'past') {
-      await expect(page.getByRole('button', { name: 'Event ended' })).toBeDisabled()
+      await expect(page.locator('.evp-ticket p.tk-stub')).toHaveText('Event ended')
       await expect(page.locator('#tickets')).toHaveCount(0)
     } else {
-      await expect(page.locator('a.event-buy')).toHaveCount(0)
+      await expect(page.locator('a.event-buy, a.tk-stub')).toHaveCount(0)
       await expect(page.getByRole('button', { name: /^Increase quantity/ })).toHaveCount(0)
     }
   })
 }
 
-test('desktop long panel keeps selected submit visible while content scrolls internally', async ({ page }) => {
+test('desktop long panel keeps checkout in view on the ticket stub', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await openEvent(page, { ...base, ticket_types: Array.from({ length: 7 }, (_, i) => ({ ...base.ticket_types[0], id: i + 1, name: `Admission ${i + 1}`, description: 'A detailed admission option for this night.' })) })
   await page.getByRole('button', { name: 'Increase quantity for Admission 1', exact: true }).click()
-  const submit = page.locator('#tickets button.event-buy')
-  await expect(submit).toBeVisible()
-  const box = await submit.boundingBox()
-  expect(box.y + box.height).toBeLessThanOrEqual(900)
+  const submit = page.locator('.evp-ticket a.tk-stub')
+  await expect(submit).toContainText('1 ticket · $')
+  await expect(submit.locator('b')).toBeInViewport()
   await submit.click()
   await expect(page).toHaveURL(/checkout/)
 })

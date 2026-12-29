@@ -15,13 +15,13 @@ export default function DemoCheckoutNotice() {
       </p>
       <div className="mt-3 grid grid-cols-2 gap-2">
         <Link
-          to="/orders/demo-copa-2027/confirmation"
+          to="/orders/demo-reef-cup-2027/confirmation"
           className="btn-secondary min-h-11 w-full !px-3 !py-2 text-center text-sm leading-tight"
         >
           View sample confirmation
         </Link>
         <Link
-          to="/tickets/demo-ticket-copa-adult-1?order=demo-copa-2027"
+          to="/tickets/demo-ticket-reef-cup-adult-1?order=demo-reef-cup-2027"
           className="btn-secondary min-h-11 w-full !px-3 !py-2 text-center text-sm leading-tight"
         >
           View sample ticket

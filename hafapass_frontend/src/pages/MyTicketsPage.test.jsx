@@ -30,6 +30,25 @@ const renderPage = () => render(<HelmetProvider><MemoryRouter><MyTicketsPage /><
 describe('MyTicketsPage guest recovery', () => {
   beforeEach(() => { apiClient.get.mockReset(); apiClient.post.mockReset() })
 
+  it('opens the offered browser installer from the phone instructions', async () => {
+    const { initializeInstallationOffers } = await import('../utils/installationOffers')
+    const stop = initializeInstallationOffers()
+    try {
+      apiClient.get.mockResolvedValue({ data: { tickets: [ticket] } })
+      apiClient.post.mockResolvedValue({ data: { recovered_orders_count: 0 } })
+      const prompt = vi.fn().mockResolvedValue(undefined)
+      const offer = new Event('beforeinstallprompt', { cancelable: true })
+      window.dispatchEvent(Object.assign(offer, { prompt, userChoice: Promise.resolve({ outcome: 'accepted' }) }))
+      renderPage()
+      await userEvent.click(await screen.findByText('Add HåfaPass to your phone'))
+      expect(screen.getByText(/On iPhone or iPad, open HåfaPass in Safari/)).toBeVisible()
+      await userEvent.click(screen.getByRole('button', { name: 'Install HåfaPass' }))
+      expect(prompt).toHaveBeenCalledOnce()
+    } finally {
+      stop()
+    }
+  })
+
   it('discovers guest purchases after loading known tickets and displays the recovered entry', async () => {
     apiClient.get.mockResolvedValueOnce({ data: { tickets: [] } }).mockResolvedValueOnce({ data: { tickets: [ticket] } })
     apiClient.post.mockResolvedValue({ data: { recovered_orders_count: 1 } })
@@ -37,9 +56,8 @@ describe('MyTicketsPage guest recovery', () => {
     expect(await screen.findByText('Island workshop')).toBeInTheDocument()
     expect(apiClient.post).toHaveBeenCalledWith('/me/orders/recover_guest')
     expect(apiClient.get).toHaveBeenCalledTimes(2)
-    expect(screen.getByText('General admission').closest('a')).toHaveAttribute('href', '/tickets/synthetic-display-credential')
-    expect(screen.getByRole('link', { name: 'Open ticket to download #3' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Open ticket: General admission, #3' })).toBeInTheDocument()
+    expect(screen.getByText('General admission')).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Open ticket: General admission, #3' })).toHaveAttribute('href', '/tickets/synthetic-display-credential')
   })
 
   it('keeps known tickets visible during failed discovery and recovers on explicit retry', async () => {

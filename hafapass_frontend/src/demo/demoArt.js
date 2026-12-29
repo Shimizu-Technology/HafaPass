@@ -8,20 +8,20 @@ function toSvgDataUrl(svg) {
 }
 
 export const DEMO_EVENT_ART = {
-  copa: toSvgDataUrl(`
+  reefCup: toSvgDataUrl(`
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900">
       <defs>
-        <linearGradient id="bg-copa" x1="0" y1="0" x2="1" y2="1">
+        <linearGradient id="bg-reef" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stop-color="#032827"/>
           <stop offset="55%" stop-color="#0b6563"/>
           <stop offset="100%" stop-color="#0d9e96"/>
         </linearGradient>
-        <linearGradient id="ribbon-copa" x1="0" y1="0" x2="1" y2="0">
+        <linearGradient id="ribbon-reef" x1="0" y1="0" x2="1" y2="0">
           <stop offset="0%" stop-color="#c9362e"/>
           <stop offset="100%" stop-color="#e35d52"/>
         </linearGradient>
       </defs>
-      <rect width="1600" height="900" fill="url(#bg-copa)"/>
+      <rect width="1600" height="900" fill="url(#bg-reef)"/>
       <g opacity="0.14" stroke="#53f5df" stroke-width="2" fill="none">
         <circle cx="1220" cy="450" r="340"/>
         <circle cx="1220" cy="450" r="240"/>
@@ -30,11 +30,11 @@ export const DEMO_EVENT_ART = {
         <line x1="1220" y1="110" x2="1220" y2="790"/>
       </g>
       <path d="M0 730 Q420 650 860 720 T1600 680 L1600 900 L0 900 Z" fill="#021c1b" opacity="0.55"/>
-      <rect x="96" y="96" width="320" height="48" rx="24" fill="url(#ribbon-copa)"/>
-      <text x="256" y="127" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="20" font-weight="700" letter-spacing="2.5">GUAM OPEN 2027</text>
-      <text x="96" y="340" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="108" font-weight="800" letter-spacing="-2">COPA DE</text>
-      <text x="96" y="458" fill="#53f5df" font-family="system-ui, -apple-system, sans-serif" font-size="108" font-weight="800" letter-spacing="-2">MARIANAS</text>
-      <text x="96" y="540" fill="#d8f5f1" font-family="system-ui, -apple-system, sans-serif" font-size="34" font-weight="600">UOG Calvo Field House  |  Sat, Jan 30, 2027</text>
+      <rect x="96" y="96" width="320" height="48" rx="24" fill="url(#ribbon-reef)"/>
+      <text x="256" y="127" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="20" font-weight="700" letter-spacing="2.5">SAMPLE EVENT</text>
+      <text x="96" y="340" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="108" font-weight="800" letter-spacing="-2">REEF CUP</text>
+      <text x="96" y="458" fill="#53f5df" font-family="system-ui, -apple-system, sans-serif" font-size="108" font-weight="800" letter-spacing="-2">VOLLEYBALL</text>
+      <text x="96" y="540" fill="#d8f5f1" font-family="system-ui, -apple-system, sans-serif" font-size="34" font-weight="600">Harbor Point Arena  |  Sat, Feb 20, 2027</text>
       <rect x="96" y="610" width="460" height="2" fill="#53f5df" opacity="0.45"/>
       <text x="96" y="662" fill="#b7e7e1" font-family="system-ui, -apple-system, sans-serif" font-size="24" font-weight="500">Fictional demo event artwork  |  HafaPass Preview</text>
     </svg>
@@ -59,10 +59,10 @@ export const DEMO_EVENT_ART = {
       </g>
       <rect x="96" y="96" width="420" height="48" rx="24" fill="#fbbf24"/>
       <text x="306" y="127" text-anchor="middle" fill="#2a0a0d" font-family="system-ui, -apple-system, sans-serif" font-size="20" font-weight="800" letter-spacing="1.5">2-NIGHT SERIES | NIGHT 1</text>
-      <text x="96" y="340" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="94" font-weight="800" letter-spacing="-2">FD ALUMNI</text>
+      <text x="96" y="340" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="94" font-weight="800" letter-spacing="-2">ISLAND ALUMNI</text>
       <text x="96" y="448" fill="#fde68a" font-family="system-ui, -apple-system, sans-serif" font-size="94" font-weight="800" letter-spacing="-2">BASKETBALL</text>
       <text x="96" y="534" fill="#fee2e2" font-family="system-ui, -apple-system, sans-serif" font-size="34" font-weight="600">Opening Tip-Off  |  Fri, Feb 12, 2027</text>
-      <text x="96" y="646" fill="#fecaca" font-family="system-ui, -apple-system, sans-serif" font-size="24" font-weight="500">Phoenix Center Gym, Mangilao  |  Demo Preview</text>
+      <text x="96" y="646" fill="#fecaca" font-family="system-ui, -apple-system, sans-serif" font-size="24" font-weight="500">Breadfruit Road Gym, Mangilao  |  Demo Preview</text>
     </svg>
   `),
 
@@ -81,10 +81,10 @@ export const DEMO_EVENT_ART = {
       </g>
       <rect x="96" y="96" width="400" height="48" rx="24" fill="#f59e0b"/>
       <text x="296" y="127" text-anchor="middle" fill="#1c1917" font-family="system-ui, -apple-system, sans-serif" font-size="20" font-weight="800" letter-spacing="1.5">CHAMPIONSHIP | NIGHT 2</text>
-      <text x="96" y="340" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="94" font-weight="800" letter-spacing="-2">FD ALUMNI</text>
+      <text x="96" y="340" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="94" font-weight="800" letter-spacing="-2">ISLAND ALUMNI</text>
       <text x="96" y="448" fill="#fef08a" font-family="system-ui, -apple-system, sans-serif" font-size="94" font-weight="800" letter-spacing="-2">FINALS NIGHT</text>
       <text x="96" y="534" fill="#fef3c7" font-family="system-ui, -apple-system, sans-serif" font-size="34" font-weight="600">Bracket Finals &amp; Awards  |  Sat, Feb 13, 2027</text>
-      <text x="96" y="646" fill="#fde68a" font-family="system-ui, -apple-system, sans-serif" font-size="24" font-weight="500">Phoenix Center Gym, Mangilao  |  Demo Preview</text>
+      <text x="96" y="646" fill="#fde68a" font-family="system-ui, -apple-system, sans-serif" font-size="24" font-weight="500">Breadfruit Road Gym, Mangilao  |  Demo Preview</text>
     </svg>
   `),
 

@@ -487,7 +487,7 @@
     "labelValue": "{{label}}: {{value}}"
   },
   "footer": {
-    "tagline": "Find events on Guam, buy tickets, and keep them ready on your phone.",
+    "tagline": "Tickets for Guam events, on your phone.",
     "platform": "Platform",
     "browseEvents": "Browse events",
     "forOrganizers": "For organizers",
@@ -996,11 +996,11 @@
       "addCompsPerformersAndVIPsSoThey": "Add comps, performers and VIPs so they’re checked in like everyone else.",
       "runTheDoor": "Run the door",
       "doorScannerOnAnyPhone": "Door scanner on any phone",
-      "scanTicketsInThePhoneSBrowser": "Scan tickets in the phone’s browser, with no app to install. Keeps scanning if the Wi‑Fi drops and syncs when it’s back. Each device must be prepared online before the event.",
+      "scanTicketsInThePhoneSBrowser": "No app to install. If the Wi‑Fi drops, it keeps scanning and syncs when it’s back. Prepare each phone online before the event.",
       "cashBoxOffice": "Cash box office",
-      "sellTicketsAtTheDoorForCash": "Sell tickets at the door for cash and keep them in the same count as online sales.",
+      "sellTicketsAtTheDoorForCash": "Sell to walk-ups for cash, in the same count as online sales.",
       "teamRoles": "Team roles",
-      "inviteManagersFinanceMarketingBoxOfficeAnd": "Invite managers, finance, marketing, box office and door staff with only the access they need.",
+      "inviteManagersFinanceMarketingBoxOfficeAnd": "Give managers, finance, box office and door staff only the access they need.",
       "knowYourNumbers": "Know your numbers",
       "salesAnalytics": "Sales analytics",
       "seeTicketsSoldRevenueAndCheckIns": "See tickets sold, revenue and check-ins for each event as they happen.",
@@ -1013,7 +1013,6 @@
       "alreadyHaveAnAccount": "Already have an account? ",
       "signIn": "Sign in",
       "checkedIn": "Checked in",
-      "of240": "of 240",
       "offlineScansSyncLater": " Offline scans sync later",
       "doorScanner": "Door scanner",
       "admitted": "Admitted",
@@ -1079,7 +1078,6 @@
       "sellTicketsForYourGuamEventWith": "Sell tickets for your Guam event with HåfaPass. Ticket tiers, promo codes, a door scanner on any phone, cash box office and clear payouts. No setup fees.",
       "forEventOrganizersOnGuam": "For event organizers on Guam",
       "hostYourEventWithHåfaPass": "Host your event with HåfaPass",
-      "sellTicketsOnlineCheckGuestsInFrom": "Sell tickets online, check guests in from any phone and get paid after your event. No setup fees, and free events stay free.",
       "seePricing": "See pricing ",
       "howItWorks": "How it works",
       "step": "Step {{number}}",
@@ -1110,20 +1108,16 @@
       "payoutAgreementLink": "See the current Organizer Agreement for your contractual payout terms.",
       "tryATicketPrice": "Try a ticket price",
       "doorDemo": {
-        "tryIt": "Tap a ticket to try the door scanner",
-        "adultTicket": "Adult",
-        "alumniTicket": "Free alumni",
         "verifyFirst": "Verify before admitting",
-        "alumniAlert": "Free alumni — check ID",
-        "for": "For:",
-        "gradYear": "Grad year:",
         "confirmAdmit": "Admit",
         "cancel": "Cancel",
         "notAdmitted": "Not admitted",
         "notUsed": "The ticket wasn’t used. Ready for the next guest.",
         "fictional": "Example · names are fictional",
-        "scanning": "Scanning QR pass…"
-      }
+        "generalTicket": "General admission",
+        "under5Ticket": "Under 5"
+      },
+      "reserveNote": "We hold about 10% of eligible proceeds for chargebacks and release what remains 30 days after your event, subject to open refunds and disputes."
     },
     "organizer": {
       "thisOrganizerCouldnTLoadPleaseTry": "This organizer couldn’t load. Please try again.",
@@ -1247,7 +1241,6 @@
         "other": "Payment recorded"
       },
       "refundHistory": "Refund history",
-      "noRefunds": "No refunds have been requested.",
       "refundStatus": {
         "pending": "Pending",
         "succeeded": "Confirmed",
@@ -1549,7 +1542,7 @@
       "tryAnotherOrder": "Try another email or order",
       "orderReference": "Order reference",
       "orderReferenceOptional": "Order reference (optional)",
-      "orderReferenceHelp": "Leave blank to receive links for your most recent guest orders (up to 100). Enter an order reference to recover an older order, and wait at least two minutes between requests for the same email.",
+      "orderReferenceHelp": "Leave it blank to get links to your 100 latest guest orders. Add it to find an older one.",
       "hPAB12CD34": "e.g. HP-AB12CD34",
       "emailAddress": "Email address",
       "sending": "Sending…",
@@ -1634,80 +1627,12 @@
       "codeSendRetryable": "We couldn't send your code right now. Try again in a minute."
     }
   },
-  "publicPhotos": {
-    "market": {
-      "alt": "A food vendor grills at the Chamorro Village night market in Hagåtña, with people walking between stalls.",
-      "caption": "Chamorro Village night market, Hagåtña."
-    },
-    "bay": {
-      "alt": "Clear turquoise water and swimmers in Tumon Bay, seen from Matapang Beach Park on Guam.",
-      "caption": "Tumon Bay from Matapang Beach Park, Guam."
-    }
-  },
   "pass": {
     "home": {
-      "hosting": "Hosting an event?",
       "sellTickets": "Sell tickets",
-      "title": "Your night out on\nGuam starts here.",
-      "lede": "Find what’s on, get your tickets, and walk right in.",
-      "firstEvents": "The first events are on their way.",
-      "checkBack": "When organizers publish, you’ll find them here. Buy in a minute and keep your tickets on your phone.",
-      "when": "When",
-      "where": "Where",
-      "guamTime": "All dates in Guam time.",
-      "noEvents": "No events are listed yet. Check back soon.",
-      "comingUp": "Coming up",
       "findTicket": "Find my tickets",
-      "howItWorks": "How your pass works",
-      "stepFindTitle": "Find an event",
-      "stepFindBody": "Everything on Guam, in Guam time.",
-      "stepBuyTitle": "Buy in a minute",
-      "stepBuyBody": "Pay by card. Your tickets arrive by email, no account needed.",
-      "stepDoorTitle": "Walk right in",
-      "stepDoorBody": "Show the QR on your phone at the door.",
-      "comingUpOnGuam": "Coming up on Guam",
       "quickFilters": "Quick filters",
-      "featuredOnGuam": "Featured on Guam",
-      "nextUpOnGuam": "Next up on Guam",
-      "seeTickets": "See tickets",
-      "storyTitle": "From your phone to the door",
-      "storyPickTitle": "Pick your night",
-      "storyPickBody": "Find something on Guam and choose your tickets.",
-      "storyPassTitle": "Instant QR pass",
-      "storyPassBody": "Your tickets arrive by email right away. No account needed.",
-      "storyDoorTitle": "Fast scan at the door",
-      "storyDoorBody": "Show the QR on your phone. Staff scan it and you walk right in.",
-      "storyExampleEvent": "Your night out",
-      "storyAdmitted": "Admitted",
-      "dateAndVillage": "Choose a date or village",
-      "brandCardKicker": "HåfaPass Guam",
-      "brandCardHeadline": "Tickets for everything happening on Guam",
-      "brandArtTitle": "Your pass to",
-      "brandArtAccent": "what’s on",
-      "brandArtCategories": "Concerts · Sports · Food · Community",
-      "instantTickets": "Instant mobile QR tickets",
-      "emailDelivery": "Arrives by email in seconds",
-      "islandWide": "Island-wide",
-      "admitOne": "GU · ADMIT ONE",
-      "deckLabel": "HåfaPass featured events deck",
-      "choosePass": "Choose featured pass",
-      "previousPass": "Previous featured pass",
-      "nextPass": "Next featured pass",
-      "brandPassLabel": "HåfaPass Guam pass",
-      "featuredEventLabel": "Featured event",
-      "showPass": "Show {{label}} ({{index}} of {{count}})",
-      "passPosition": "{{index}} of {{count}}: {{label}}",
-      "brandArtBadge": "HåfaPass · Guam",
-      "pauseRotation": "Pause event rotation",
-      "resumeRotation": "Resume event rotation",
-      "storyKicker": "How HåfaPass works",
-      "storyDigitalPass": "HåfaPass · Digital Pass",
-      "examplePass": "Example pass · HP-0001",
-      "carousel": "carousel"
-    },
-    "host": {
-      "madeForGuam": "Made for events on Guam.",
-      "yourEvent": "Your event. Your people. We’ll help you get them in."
+      "seeTickets": "See tickets"
     },
     "buyer": {
       "home": "Home",
@@ -2849,6 +2774,7 @@
       "googleWallet": "Google Wallet",
       "passCancelled": "This pass has been cancelled and its included nights are no longer valid.",
       "nightsPending": "Included night tickets will appear here once issued.",
+      "nightsOver": "Every night on this pass is over. Your tickets stay in the list below.",
       "viewTicketFor": "View Ticket for {{event}}",
       "nightNumber": "night #{{id}}",
       "viewTicket": "View Ticket"
@@ -3072,5 +2998,115 @@
     "namedComp": "Named comp",
     "claim": "Claim",
     "sponsorSummary": "Sponsor summary"
+  },
+  "public": {
+    "noEventsNow": "No public events are on sale right now.",
+    "home": {
+      "title": "Get your ticket. Walk right in.",
+      "loading": "Tickets for Guam events, on your phone.",
+      "manyLede_one": "{{count}} event coming up on Guam. Buy on your phone, show it at the door.",
+      "manyLede_other": "{{count}} events coming up on Guam. Buy on your phone, show it at the door.",
+      "emptyLede": "No public events are on sale right now. Go ahead, tear this sample.",
+      "errorLede": "Tickets for Guam events, on your phone. We couldn’t load the event list just now.",
+      "oneEvent": "On HåfaPass now",
+      "seeEvents": "See what’s on",
+      "getTickets": "Get tickets",
+      "tellMe": "Tell me what’s next",
+      "nextOnGuam": "Next on Guam",
+      "allEvents": "All {{count}} events",
+      "screensTitle": "Three screens between you and the door.",
+      "pickTitle": "Pick",
+      "pickBody": "The price you see is the price you pay, fee included.",
+      "pickAlt": "A HåfaPass event page on a phone, with the poster, date, venue and a Get tickets button.",
+      "keepTitle": "Keep",
+      "keepBody": "Your ticket arrives by email. You don’t need an account.",
+      "keepAlt": "A sample HåfaPass ticket on a phone, with the guest’s name and its QR code covered by the word Sample.",
+      "showTitle": "Show",
+      "showBody": "Door staff scan it from your phone and you’re in.",
+      "showAlt": "The HåfaPass door scanner on a phone, with a guest’s entry confirmed.",
+      "screensNote": "Real HåfaPass screens, with a sample event.",
+      "hostTitle": "You bring the crowd. We’ll do the tickets.",
+      "hostFee": "{{fee}}. Free events are free."
+    },
+    "tear": {
+      "sample": "Sample ticket",
+      "wait": "Your ticket lands here",
+      "ready": "Sample code, not for entry",
+      "tear": "Tear here",
+      "note": "Go on,\nit’s only a sample",
+      "label": "Tear the sample ticket",
+      "done": "The sample ticket is on the phone, with its QR code.",
+      "again": "Tear it again",
+      "title": "Lantern Market",
+      "date": "Saturday",
+      "time": "5:00 PM",
+      "place": "Pelican Row Plaza",
+      "type": "General admission"
+    },
+    "alerts": {
+      "title": "Hear about it first.",
+      "body": "Get an email when there are new events on Guam. Unsubscribe anytime.",
+      "submit": "Email me",
+      "error": "We couldn’t sign you up. Try again."
+    },
+    "footer": {
+      "photos": "Photos show Guam, not HåfaPass events."
+    },
+    "noEventsHelp": "New events show up here the moment an organizer puts them on sale. Yours could be the first.",
+    "events": {
+      "title": "What’s on",
+      "lede": "Tickets for events around Guam. Times are Guam time unless marked.",
+      "count_one": "{{count}} event",
+      "count_other": "{{count}} events",
+      "showAll": "Show all events"
+    },
+    "host": {
+      "title": "Sell it out. Scan them in.",
+      "ready": "Ready for the next guest",
+      "reading": "Reading the ticket…",
+      "tryDoor": "Two guests are at your door. Tap a ticket.",
+      "pricingTitle": "You only pay when you sell.",
+      "createAlt": "The HåfaPass event form on a phone, with a title and description filled in.",
+      "salesAlt": "An event dashboard on a phone, showing tickets sold, revenue and guests checked in.",
+      "doorAlt": "The HåfaPass door scanner on a phone, confirming a guest’s entry.",
+      "checkAge": "Check age",
+      "ofSold": "of {{count}}",
+      "lede": "Sell online, scan at the door, get paid after. No setup fees.",
+      "boxOfficeAlt": "The HåfaPass box office on a phone, selling two tickets for cash at the door.",
+      "splitNote": "You can also split the fee with your buyers, event by event."
+    },
+    "ticket": {
+      "picked_one": "{{count}} ticket. It’s yours after checkout.",
+      "picked_other": "{{count}} tickets. Yours after checkout.",
+      "yoursAfter": "It’s yours, with your entry QR, after checkout.",
+      "none": "Add a ticket and it shows up here.",
+      "tear": "Tear here",
+      "inside_one": "Your QR is inside",
+      "inside_other": "Your {{count}} QRs are inside",
+      "name": "Name",
+      "admitted": "Admitted",
+      "show_one": "Show my ticket",
+      "show_other": "Show my tickets",
+      "limit_one": "Limit {{count}} of this type",
+      "limit_other": "Limit {{count}} of this type",
+      "lastOnes_one": "That’s the last one",
+      "lastOnes_other": "Those are the last {{count}}"
+    },
+    "recover": {
+      "lede": "Enter your email. We’ll send a link that opens your tickets."
+    },
+    "freeType": "Free: {{name}}",
+    "event": {
+      "cancelled": "Cancelled",
+      "postponed": "Postponed",
+      "dateMoved": "The date changed.",
+      "timeMoved": "The start time changed.",
+      "nowOn": "This event is now {{date}} at {{time}}.",
+      "reopened": "This event is open again.",
+      "saleChanged": "What's on sale changed.",
+      "pickAgain": "Please pick again.",
+      "cleared": "Anything you had picked was cleared.",
+      "endedHere": "It ended while this page was open, so tickets are no longer on sale."
+    }
   }
 }

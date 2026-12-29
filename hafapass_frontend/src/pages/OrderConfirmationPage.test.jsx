@@ -162,7 +162,7 @@ describe('guest order recovery actions', () => {
     render(<MemoryRouter initialEntries={['/orders/922/confirmation?guest_token=guest-token']}><Routes>
       <Route path="/orders/:id/confirmation" element={<OrderConfirmationPage />} />
     </Routes></MemoryRouter>)
-    await screen.findByText('Free Event')
+    await screen.findByText('Free Event', { selector: '.tk-title' })
     await userEvent.click(screen.getByRole('button', { name: 'Resend', exact: true }))
     await waitFor(() => expect(apiClient.post).toHaveBeenCalled())
     expect(apiClient.post.mock.calls[0][2].headers['X-Guest-Order-Token']).toBe('guest-token')
@@ -564,11 +564,12 @@ describe('confirmation ticket hierarchy and outcome', () => {
   const mount = value => { apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { launch_capabilities: {} } : value })); render(<MemoryRouter initialEntries={['/orders/924/confirmation?guest_token=guest-token']}><Routes><Route path='/orders/:id/confirmation' element={<OrderConfirmationPage />} /></Routes></MemoryRouter>) }
   it('leads with one clearly named ticket action before delivery and receipt', async () => {
     mount(order)
-    const open = await screen.findByRole('link', { name: 'Open ticket: Entry' })
+    const open = await screen.findByRole('link', { name: 'Show my ticket' })
     expect(open).toHaveAttribute('href', '/tickets/display?order=924')
     expect(screen.queryByRole('link', { name: 'Download ticket' })).not.toBeInTheDocument()
     const tickets = document.getElementById('order-tickets')
     const email = screen.getByRole('heading', { name: 'Ticket email' })
+    expect(open.compareDocumentPosition(tickets) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(tickets.compareDocumentPosition(email) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
   it.each([
@@ -592,16 +593,17 @@ describe('confirmation ticket hierarchy and outcome', () => {
     mount({ ...order, status, tickets: [] })
     expect(await screen.findByRole('heading', { name: title })).toBeInTheDocument()
     expect(screen.queryByLabelText('Order confirmed')).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /Open ticket:/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Open ticket:|Show my tickets?/ })).not.toBeInTheDocument()
   })
   it('shows status access without a misleading admission action when tickets are blocked', async () => {
     mount({ ...order, ticket_access_blocked: true })
     expect(await screen.findByRole('link', { name: 'View ticket' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /Open ticket:/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Open ticket:|Show my tickets?/ })).not.toBeInTheDocument()
   })
   it('distinguishes a paused ticket from an admitted sibling in the same unblocked order', async () => {
     mount({ ...order, tickets: [order.tickets[0], { ...order.tickets[0], id: 2, display_credential: 'paused-display', admission_allowed: false, admission_block_reason: 'Ticket access is paused while its refund is pending', ticket_type: { id: 8, name: 'Refund-paused entry' } }] })
     expect(await screen.findByRole('link', { name: 'Open ticket: Entry' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Show my ticket' })).toHaveAttribute('href', '/tickets/display?order=924')
     expect(screen.getByRole('link', { name: 'View ticket' })).toHaveAttribute('href', '/tickets/paused-display?order=924')
     expect(screen.getByText('Ticket access is paused while its refund is pending')).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Open ticket: Refund-paused entry' })).not.toBeInTheDocument()
@@ -650,7 +652,7 @@ describe('pending ticket transfer on the order page', () => {
     render(<MemoryRouter initialEntries={['/orders/922/confirmation?guest_token=guest-token']}><Routes>
       <Route path="/orders/:id/confirmation" element={<OrderConfirmationPage />} />
     </Routes></MemoryRouter>)
-    await screen.findByText('Started Event')
+    await screen.findByText('Started Event', { selector: '.tk-title' })
     expect(screen.queryByRole('button', { name: 'Transfer' })).not.toBeInTheDocument()
   })
 
@@ -707,6 +709,49 @@ describe('pending ticket transfer on the order page', () => {
     expect(screen.getByText('Opening Night')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Open Door QR \/ Ticket/ })).toHaveAttribute('href', '/tickets/child-1-cred?order=950')
     expect(screen.queryByRole('button', { name: 'Refresh QR' })).not.toBeInTheDocument()
+  })
+
+  describe('Show my ticket with a multi-night pass', () => {
+    const night = (id, day, title) => ({
+      id, parent_ticket_id: 501, pass_child: true, status: 'issued', admission_allowed: true, display_credential: `night-${id}`, ticket_url: `/tickets/night-${id}`,
+      event: { id: id + 100, title, slug: `night-${id}`, starts_at: `2027-01-${day}T09:00:00Z`, ends_at: `2027-01-${day}T13:00:00Z`, timezone: 'Pacific/Guam', status: 'published', venue_name: 'FD Jungle' },
+    })
+    const pass = { id: 501, status: 'issued', admission_allowed: false, is_pass: true, pass_parent: true, pass_child: false, display_credential: 'parent', ticket_type: { id: 9, name: 'Season Pass' },
+      child_tickets: [night(502, '08', 'Opening Night'), night(503, '15', 'Middle Night'), night(504, '22', 'Finals Night')] }
+    const open = async (tickets, now) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.parse(now) })
+      const order = { id: 950, reference: 'HP-950', status: 'completed', buyer_email: 'fan@example.invalid', total_cents: 5000, order_items: [], tickets, completed_at: '2027-01-02T00:00:00Z',
+        event: { id: 37, slug: 'season', title: 'Season', status: 'published', starts_at: '2027-01-08T09:00:00Z', timezone: 'Pacific/Guam', venue_name: 'FD Jungle' } }
+      apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { launch_capabilities: {} } : order }))
+      render(<MemoryRouter initialEntries={['/orders/950/confirmation']}><Routes>
+        <Route path="/orders/:id/confirmation" element={<OrderConfirmationPage />} />
+      </Routes></MemoryRouter>)
+      await act(async () => {})
+    }
+    const show = () => screen.getByRole('link', { name: /^Show my tickets?$/ })
+    afterEach(() => vi.useRealTimers())
+
+    it('opens the next night when the first one was missed', async () => {
+      await open([pass], '2027-01-09T01:00:00Z')
+      expect(show()).toHaveAttribute('href', '/tickets/night-503?order=950')
+    })
+
+    it('moves on by itself when a night ends with the page left open', async () => {
+      await open([pass], '2027-01-08T12:30:00Z')
+      expect(show()).toHaveAttribute('href', '/tickets/night-502?order=950')
+      await act(async () => { await vi.advanceTimersByTimeAsync(31 * 60_000) })
+      expect(show()).toHaveAttribute('href', '/tickets/night-503?order=950')
+    })
+
+    it.each([
+      ['two passes', [pass, { ...pass, id: 601 }], '2027-01-08T10:00:00Z'],
+      ['a pass for a family', [{ ...pass, admissions_per_night: 4 }], '2027-01-08T10:00:00Z'],
+      ['a pass whose nights are all over', [pass], '2027-01-23T00:00:00Z'],
+    ])('leads to the list of tickets for %s', async (_name, tickets, now) => {
+      await open(tickets, now)
+      expect(show().getAttribute('href')).toMatch(/#order-tickets$/)
+      expect(document.getElementById('order-tickets')).toBeInTheDocument()
+    })
   })
 
   it('hides the raw published status label and never contradicts a completed simulated order', async () => {

@@ -1,9 +1,16 @@
 import { matchPath } from 'react-router-dom'
 import { isWorkspacePath } from './workspacePath'
 
-// Routes that use the ticket-stock public header and footer.
-export function usesPublicTicketStock(pathname) {
-  return /^\/(?:events(?:\/[^/]+)?|discover|host|orders\/recover)?\/?$/i.test(pathname)
+// Every buyer-facing route shares the public type and color. Organizer, admin
+// and support tools, and the checkout form, keep their own plain style.
+export function usesPublicStyle(pathname) {
+  return !isWorkspacePath(pathname) && !/^\/checkout(?:\/|$)/i.test(pathname)
+}
+
+// Listing pages end with the event-alerts signup. Home, Host, tickets, orders,
+// policies and account pages have their own job, so the footer stays short.
+export function offersEventAlerts(pathname) {
+  return /^\/(?:events(?:\/[^/]+)?|discover|collections\/[^/]+|organizers\/[^/]+|venues\/[^/]+)\/?$/i.test(pathname)
 }
 
 // Single source of truth for private buyer, account, invitation, and auth

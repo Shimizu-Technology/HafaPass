@@ -36,7 +36,7 @@ export function fontPreloadPlugin() {
           tag: 'script',
           injectTo: 'head-prepend',
           children: `{
-            const isPublic = /^\\/(?:events(?:\\/[^/]+)?|discover|host|orders\\/recover)?\\/?$/i.test(location.pathname);
+            const isPublic = /^\\/(?:(?:events|collections|organizers|venues|policies|tickets)(?:\\/[^/]+)?|discover|host|my-tickets|saved|orders\\/(?:recover|[^/]+\\/confirmation))?\\/?$/i.test(location.pathname);
             const font = document.createElement('link');
             font.rel = 'preload';
             font.as = 'font';

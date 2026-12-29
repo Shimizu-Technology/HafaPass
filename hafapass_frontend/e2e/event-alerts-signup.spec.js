@@ -15,9 +15,9 @@ for (const width of [375, 768, 1280]) {
         return json(route, accepted ? { accepted: true } : { error: 'unavailable' }, accepted ? 200 : 503)
       })
       await page.goto('/')
-      await expect(page.getByRole('heading', { name: 'The first events are on their way.' })).toBeVisible()
+      await expect(page.getByText('No public events are on sale right now. Go ahead, tear this sample.')).toBeVisible()
       await page.evaluate(() => document.fonts.ready)
-      const band = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Get event alerts on Guam' }) }).first()
+      const band = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Hear about it first.' }) }).first()
       const email = band.getByRole('textbox', { name: 'Email for event alerts' })
       await email.fill('buyer@example.test')
       const before = await band.boundingBox()
@@ -28,10 +28,10 @@ for (const width of [375, 768, 1280]) {
       expect(after.y).toBe(before.y)
       if (accepted) {
         await expect(email).not.toBeVisible()
-        await expect(band.getByRole('button', { name: 'Subscribe' })).toHaveCount(0)
+        await expect(band.getByRole('button', { name: 'Email me' })).toHaveCount(0)
       } else {
         await expect(email).toHaveValue('buyer@example.test')
-        await expect(band.getByRole('button', { name: 'Subscribe' })).toBeEnabled()
+        await expect(band.getByRole('button', { name: 'Email me' })).toBeEnabled()
       }
     })
   }

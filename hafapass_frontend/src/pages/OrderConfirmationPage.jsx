@@ -6,19 +6,24 @@ import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useAuth } from '@clerk/clerk-react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { AlertTriangle, Armchair, Clock3, Ticket, RotateCcw, XCircle, Loader2, Mail, RefreshCw, Send } from 'lucide-react'
+import { AlertTriangle, Armchair, ChevronDown, Clock3, RotateCcw, XCircle, Loader2, Mail, RefreshCw, Send } from 'lucide-react'
 import apiClient from '../api/client'
 import { apiErrorMessage } from '../api/errors'
 import SupportLink from '../components/SupportLink'
-import ChipRow from '../components/ui/ChipRow'
 import { SUPPORT_FALLBACK_PATH } from '../utils/supportContact'
 import useLaunchCapabilities from '../hooks/useLaunchCapabilities'
+import OrderTicket from '../components/OrderTicket'
+import { TicketPaper } from '../components/EventTicket'
+import { stockStyle } from '../utils/ticketStock'
+import { clearPicks } from '../utils/ticketPicks'
 import SEO from '../components/SEO'
 import TransferTicketDialog from '../components/TransferTicketDialog'
 import PendingTransfer from '../components/PendingTransfer'
 import PassTicketCard from '../components/PassTicketCard'
 import GetDirections from '../components/GetDirections'
 import { hasDirections } from '../utils/directions'
+import { nightEnds, ticketToShow } from '../utils/passTicket'
+import useWhenPassed from '../hooks/useWhenPassed'
 import { formatEventDate, formatEventDateTime, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
 import { checkoutBuyerIdentity, clearActiveCheckout, getBuyerRefundAttempt, getOrderAccess, orderAccessHeaders, prepareBuyerRefundAttempt, recordBuyerRefundOutcome, saveOrderAccess } from '../utils/orderAccess'
 import { SellerLine } from '../components/PriceDisclosure'
@@ -39,7 +44,7 @@ export default function OrderConfirmationPage() {
 function AuthenticatedOrderConfirmation() {
   const { t } = useTranslation()
   const { isLoaded, userId } = useAuth()
-  if (!isLoaded || checkoutBuyerIdentity() !== (userId || null)) return <div className="grid min-h-screen place-items-center" role="status">{t('buyerAccount.orderConfirmationPage.preparingYourAccount')}</div>
+  if (!isLoaded || checkoutBuyerIdentity() !== (userId || null)) return <div className="public-listing-min-height grid place-items-center" role="status">{t('buyerAccount.orderConfirmationPage.preparingYourAccount')}</div>
   return <OrderConfirmationContent key={userId || 'guest'} />
 }
 
@@ -186,6 +191,10 @@ function OrderConfirmationContent() {
     }
   }, [fetchOrder, order])
 
+  // Bought: the event page starts from zero again.
+  const boughtSlug = order?.status === 'completed' ? order.event?.slug : null
+  useEffect(() => { if (boughtSlug) clearPicks(boughtSlug) }, [boughtSlug])
+
   const retryOrder = () => {
     setError(null)
     setLoading(true)
@@ -260,6 +269,12 @@ function OrderConfirmationContent() {
     (ticket.status === 'issued' && ticket.admission_allowed === true && !ticket.admission_block_reason) ||
     ((ticket.pass_parent || ticket.is_pass) && ticket.child_tickets?.some(child => child.status === 'issued' && child.admission_allowed === true && !child.admission_block_reason))
   )) && !order?.ticket_access_blocked)
+  // The ticket at the top of the page opens the first one that gets someone in.
+  const admits = ticket => ticket.status === 'issued' && ticket.admission_allowed === true && !ticket.admission_block_reason && Boolean(ticket.display_credential)
+  const myTickets = order?.status === 'completed' && usableTickets ? order.tickets.filter(ticket => ticket.pass_parent || ticket.is_pass ? ticket.child_tickets?.some(admits) : admits(ticket)) : []
+  const openTicket = ticketToShow(myTickets, admits)
+  // Left open overnight, a pass moves on to the next night.
+  useWhenPassed(nightEnds(myTickets))
   const deliveryUnconfirmed = !delivery?.simulated && delivery?.reconciliation_required === true
   const deliveryFailed = !delivery?.simulated && !deliveryUnconfirmed && ['failed', 'bounced', 'complained', 'suppressed'].includes(delivery?.status)
   const deliveryMessage = delivery?.simulated
@@ -310,6 +325,7 @@ function OrderConfirmationContent() {
   const showCancelledRefundStatus = cancelledRefund && ['refunded', 'processing', 'not_started', 'needs_cash_return', 'needs_card_return', 'needs_attention', 'awaiting_dispute', 'resolved'].includes(cancelledRefund.status)
   const hasRefundableTickets = (order?.refundable_cents == null || order.refundable_cents > 0) &&
     order?.tickets?.some(ticket => ticket.status === 'issued' && ticket.refundable_cents > 0)
+  const canAskForRefund = hasRefundableTickets && !showCancelledRefundStatus && (canRespondToChange || ['cancelled', 'postponed'].includes(order?.event?.status))
   const decisionBusy = ['accepted', 'refund_requested'].includes(decisionState)
   // Recovery links import credentials after mount. Read the current credential for every action.
   const orderHeaders = () => orderAccessHeaders(id)
@@ -477,34 +493,39 @@ function OrderConfirmationContent() {
   }
 
   return (
-    <div className="public-listing-min-height bg-surface tabular-nums">
+    <div className="public-listing-min-height or tabular-nums">
       <SEO title={t('buyerAccount.orderConfirmationPage.order', { reference: order.reference })} noIndex />
-      <div className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
-        <div className="mb-7 text-center">
-          <div className={`relative mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full ${isProcessing || isPartiallyRefunded ? 'bg-amber-100' : isClosed || isRefunded ? 'bg-neutral-100' : 'bg-emerald-100 confirm-check-badge'}`} data-testid={order.status === 'completed' ? 'order-confirmed-badge' : undefined}>
-            {isProcessing ? <Clock3 aria-label={t('buyerAccount.orderConfirmationPage.paymentPending')} className="h-8 w-8 text-amber-700" /> : isClosed ? <XCircle aria-label={t('buyerAccount.orderConfirmationPage.orderClosed')} className="h-8 w-8 text-neutral-600" /> : isRefunded ? <RotateCcw aria-label={t('buyerAccount.orderConfirmationPage.orderRefunded')} className="h-8 w-8 text-neutral-600" /> : isPartiallyRefunded ? <AlertTriangle aria-label={t('buyerAccount.orderConfirmationPage.orderPartiallyRefunded')} className="h-8 w-8 text-amber-700" /> : <>
+      <header data-header-band="dark" className="or-head surface-dark">
+        <div className="or-in" data-ticket={openTicket ? '' : undefined}>
+        <div className="or-say">
+          <div className={`or-badge relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full ${isProcessing || isPartiallyRefunded ? 'bg-amber-100' : isClosed || isRefunded ? 'bg-neutral-100' : 'bg-emerald-100 confirm-check-badge'}`} data-testid={order.status === 'completed' ? 'order-confirmed-badge' : undefined}>
+            {isProcessing ? <Clock3 aria-label={t('buyerAccount.orderConfirmationPage.paymentPending')} className="h-6 w-6 text-amber-700" /> : isClosed ? <XCircle aria-label={t('buyerAccount.orderConfirmationPage.orderClosed')} className="h-6 w-6 text-neutral-600" /> : isRefunded ? <RotateCcw aria-label={t('buyerAccount.orderConfirmationPage.orderRefunded')} className="h-6 w-6 text-neutral-600" /> : isPartiallyRefunded ? <AlertTriangle aria-label={t('buyerAccount.orderConfirmationPage.orderPartiallyRefunded')} className="h-6 w-6 text-amber-700" /> : <>
               <span aria-hidden="true" className="confirm-check-ring" />
-              <svg role="img" aria-label={t('buyerAccount.orderConfirmationPage.orderConfirmed')} className="confirm-check-svg h-8 w-8 text-emerald-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+              <svg role="img" aria-label={t('buyerAccount.orderConfirmationPage.orderConfirmed')} className="confirm-check-svg h-6 w-6 text-emerald-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M5 13l4.5 4.5L19 7.5" />
               </svg>
             </>}
           </div>
-          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-neutral-950">
+          <h1 className="pp-h1 font-display">
             {awaitingPayment ? t('buyerAccount.orderConfirmationPage.yourPaymentIsNotComplete') : isProcessing ? t('buyerAccount.orderConfirmationPage.paymentIsProcessing') : order.status === 'refunded' ? t('buyerAccount.orderConfirmationPage.yourOrderWasRefunded') : order.status === 'partially_refunded' ? t('buyerAccount.orderConfirmationPage.yourOrderWasPartiallyRefunded') : order.status === 'cancelled' ? t('buyerAccount.orderConfirmationPage.orderCancelled') : order.status === 'expired' ? t('buyerAccount.orderConfirmationPage.reservationExpired') : t('buyerAccount.orderConfirmationPage.yourOrderIsConfirmed')}
           </h1>
-          <p className="mt-2 break-words text-neutral-600">{t('buyerAccount.orderConfirmationPage.order2', { reference: order.reference, email: order.buyer_email })}</p>
+          <p className="mt-3 break-words text-base text-brand-100">{t('buyerAccount.orderConfirmationPage.order2', { reference: order.reference, email: order.buyer_email })}</p>
           {order.receipt_available === false && !['completed', 'refunded', 'partially_refunded'].includes(order.status)
             ? <p className="mt-3 rounded-lg bg-amber-100 p-3 font-semibold text-amber-950">{t('buyerAccount.orderConfirmationPage.checkoutNotCompleted')}</p>
             : ['test', 'simulate', 'simulated'].includes(order.payment_environment) && <p className="mt-3 rounded-lg bg-amber-100 p-3 font-semibold text-amber-950">{t('buyerAccount.orderConfirmationPage.testOrderNoRealCharge')}</p>}
-          {(order.completed_at || order.created_at) && <p className="mt-1 text-sm text-neutral-600">{t('buyerAccount.orderConfirmationPage.orderedOn', { date: formatEventDate(order.completed_at || order.created_at, order.event.timezone) })}</p>}
-          {finalStatuses.has(order.status) && order.receipt_available !== false && <button type="button" onClick={downloadReceipt} disabled={receiptState === 'loading'} className="btn-secondary mt-4 min-h-11">{receiptState === 'loading' ? t('buyerAccount.orderConfirmationPage.preparingReceipt') : t('buyerAccount.orderConfirmationPage.downloadReceipt')}</button>}
-          {receiptState === 'error' && <p role="alert" className="mt-2 text-sm text-red-700">{t('buyerAccount.orderConfirmationPage.receiptDownloadFailed')}</p>}
+          {(order.completed_at || order.created_at) && <p className="mt-1 text-base text-brand-100">{t('buyerAccount.orderConfirmationPage.orderedOn', { date: formatEventDate(order.completed_at || order.created_at, order.event.timezone) })}</p>}
+          {finalStatuses.has(order.status) && order.receipt_available !== false && <button type="button" onClick={downloadReceipt} disabled={receiptState === 'loading'} className="or-receipt pp-link">{receiptState === 'loading' ? t('buyerAccount.orderConfirmationPage.preparingReceipt') : t('buyerAccount.orderConfirmationPage.downloadReceipt')}</button>}
+          {receiptState === 'error' && <p role="alert" className="mt-2 text-base text-red-200">{t('buyerAccount.orderConfirmationPage.receiptDownloadFailed')}</p>}
           {awaitingPayment ? <div className="mt-3">
-            <p className="mb-3 text-sm text-amber-700">{t(!ticketsAvailable && (order.order_items || []).some(item => item.item_kind && item.item_kind !== 'ticket') ? 'buyerAccount.orderConfirmationPage.yourOrderIsHeldUntil' : 'buyerAccount.orderConfirmationPage.yourTicketsAreHeldUntilResumeTheOriginal', { time: formatEventTime(order.expires_at, event.timezone, { second: '2-digit' }) })}</p>
+            <p className="mb-3 text-base text-amber-200">{t(!ticketsAvailable && (order.order_items || []).some(item => item.item_kind && item.item_kind !== 'ticket') ? 'buyerAccount.orderConfirmationPage.yourOrderIsHeldUntil' : 'buyerAccount.orderConfirmationPage.yourTicketsAreHeldUntilResumeTheOriginal', { time: formatEventTime(order.expires_at, event.timezone, { second: '2-digit' }) })}</p>
             <Link to={`/checkout/${event.slug}?resume=${order.id}`} className="btn-primary">{t('buyerAccount.orderConfirmationPage.resumePayment')}</Link>
-          </div> : isProcessing && <p className="mt-2 text-sm text-amber-700">{t('buyerAccount.orderConfirmationPage.thisPageRefreshesAutomaticallyDoNotSubmitAnother')}</p>}
+          </div> : isProcessing && <p className="mt-2 text-base text-amber-200">{t('buyerAccount.orderConfirmationPage.thisPageRefreshesAutomaticallyDoNotSubmitAnother')}</p>}
           {pollError && <p role="status" className="mt-3 rounded-lg bg-warning-50 p-3 text-sm text-warning-800">{t('buyerAccount.orderConfirmationPage.stillCheckingOrder')}</p>}
         </div>
+        {myTickets.length > 0 && <div className="min-w-0"><OrderTicket orderId={id} event={event} title={eventContent.title} tickets={myTickets} orderedAt={order.completed_at || order.created_at} to={openTicket ? `/tickets/${encodeURIComponent(openTicket.display_credential)}?order=${id}` : '#order-tickets'} /></div>}
+        </div>
+      </header>
+      <div className="or-body">
 
         <LatestEventUpdate update={order.latest_event_update} />
         <OrderAgeNotice disclosure={order.age_disclosure} className="mb-6" />
@@ -542,9 +563,9 @@ function OrderConfirmationContent() {
         )}
 
         {ticketsAvailable && (
-          <section id="order-tickets" className="card mb-6 scroll-mt-24 p-5 sm:p-6">
+          <section id="order-tickets" tabIndex={-1} aria-labelledby="order-tickets-title" className="mb-8 scroll-mt-24 outline-none">
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="font-semibold text-neutral-950">{t('buyerAccount.orderConfirmationPage.tickets', { count: order.tickets.length })}</h2>
+              <h2 id="order-tickets-title" className="pp-h3 font-display text-ink">{t('buyerAccount.orderConfirmationPage.tickets', { count: order.tickets.length })}</h2>
               {['completed', 'partially_refunded'].includes(order.status) && (
                 <button onClick={resend} disabled={resendState === 'sending' || resendState === 'uncertain' || deliveryUnconfirmed} className="inline-flex min-h-11 items-center -my-3 px-2 gap-1.5 text-sm font-semibold text-brand-700"><Mail className="h-4 w-4" />{t('buyerAccount.orderConfirmationPage.resend')}</button>
               )}
@@ -557,7 +578,7 @@ function OrderConfirmationContent() {
             {ticketActionError && <p className="mb-3 text-sm text-red-700">{ticketActionError}</p>}
             {ticketActionNotice && <p role="status" className="mb-3 text-sm text-brand-800">{ticketActionNotice}</p>}
             {transferTarget && <TransferTicketDialog ticketLabel={t('buyerAccount.orderConfirmationPage.transferTicketLabel', { name: transferTarget.ticket_type.name })} onSend={sendTransfer(transferTarget)} onClose={() => setTransferTarget(null)} />}
-            <div className={order.status === 'completed' ? 'space-y-3' : 'divide-y divide-neutral-100'}>
+            <div className="space-y-4">
               {order.tickets.map(ticket => {
                 const ticketRefundAttempt = getBuyerRefundAttempt(id, `ticket:${ticket.id}`)
                 if (ticket.pass_parent || (ticket.is_pass && !ticket.pass_child)) {
@@ -598,57 +619,41 @@ function OrderConfirmationContent() {
                     seat.accessibility_kind === ticket.seat?.accessibility_kind)
                 )) || []
                 const selectedExchangeSeat = exchangeOptions.find(seat => seat.id === Number(exchangeSeatId))
-                const punched = order.status === 'completed'
-                return <div key={ticket.id} data-punched={punched ? 'true' : undefined} className={punched ? 'confirm-issued-pass ticket-shadow-light relative overflow-hidden rounded-2xl border border-neutral-300/90 bg-surface px-4 py-4 sm:px-5' : 'py-3'}>
-                {punched && <span aria-hidden="true" className="confirm-issued-glint" />}
-                <div className="flex flex-col gap-3">
-                  <div className="min-w-0">
-                    <p className="break-words font-semibold text-neutral-950">{ticket.ticket_type.name}</p>
+                return <div key={ticket.id}>
+                <div className="or-tk" style={stockStyle(event)}>
+                  <div className="or-tk-main">
+                    <TicketPaper event={event} />
+                    <h3 className="font-display">{ticket.ticket_type.name}</h3>
                     {ticket.age_disclosure && <AgeBadge disclosure={ticket.age_disclosure} className="mt-1" />}
-                    {ticket.seat && <p className="text-sm font-semibold text-brand-700">{ticket.seat.display_label}</p>}
-                    <p className="text-xs text-neutral-600">{ticket.attendee_name || t('buyerAccount.orderConfirmationPage.newHolder')} · {t(`buyerAccount.orderConfirmationPage.ticketStatus.${ticket.status}`, { defaultValue: ticket.status.replace('_', ' ') })}</p>
-                    {ticket.admission_block_reason && <p className="mt-1 text-sm text-amber-800">{ticket.admission_block_reason}</p>}
-                    {ticket.status === 'issued' && ticket.pending_transfer && <PendingTransfer transfer={ticket.pending_transfer} timeZone={event.timezone}
-                      onCancel={() => apiClient.delete(`/orders/${id}/tickets/${ticket.id}/transfer`, { headers: orderHeaders() })}
-                      onSettled={({ message }) => { setTicketActionNotice(message); fetchOrder({ preserveOrder: true }) }} />}
+                    {ticket.seat && <p>{ticket.seat.display_label}</p>}
+                    <p>{ticket.attendee_name || t('buyerAccount.orderConfirmationPage.newHolder')}{!canOpenTicket && <> · {t(`buyerAccount.orderConfirmationPage.ticketStatus.${ticket.status}`, { defaultValue: ticket.status.replace('_', ' ') })}</>}</p>
                   </div>
-                  <div className="flex flex-col gap-2">
-                    {ticket.display_credential && <Link to={`/tickets/${encodeURIComponent(ticket.display_credential)}?order=${id}`}
-                      className={`${canOpenTicket ? 'btn-primary' : 'btn-secondary'} min-h-11 w-full gap-2`}
-                      aria-label={canOpenTicket ? t('buyerAccount.orderConfirmationPage.openTicket', { name: ticket.ticket_type.name }) : t('buyerAccount.orderConfirmationPage.viewTicket')}>
-                      <Ticket aria-hidden="true" className="h-4 w-4" />{canOpenTicket ? t('buyerAccount.orderConfirmationPage.openTicket2') : t('buyerAccount.orderConfirmationPage.viewTicketStatus')}
-                    </Link>}
-                    {hasSecondaryActions && (
-                      <div className="grid grid-cols-2 items-center gap-1 border-t border-neutral-200/80 pt-1">
-                        {canRotate && (
-                          <button type="button" onClick={() => rotateTicket(ticket)} disabled={rotatingTicketId === ticket.id} className="tactile-press inline-flex min-h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-sm font-semibold text-neutral-700 hover:bg-neutral-100">
-                            <RefreshCw aria-hidden="true" className="h-4 w-4 shrink-0" />
-                            <span>{rotatingTicketId === ticket.id ? t('buyerAccount.orderConfirmationPage.refreshing') : t('buyerAccount.orderConfirmationPage.refreshQR')}</span>
-                          </button>
-                        )}
-                        {canTransfer && (
-                          <button type="button" onClick={() => { setTicketActionError(null); setTransferTarget(ticket) }} className="tactile-press inline-flex min-h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-sm font-semibold text-brand-700 hover:bg-brand-50">
-                            <Send aria-hidden="true" className="h-4 w-4 shrink-0" />
-                            <span>{t('buyerAccount.orderConfirmationPage.transfer')}</span>
-                          </button>
-                        )}
-                        {canExchangeSeat && (
-                          <button type="button" onClick={() => openSeatExchange(ticket)} className="tactile-press inline-flex min-h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-sm font-semibold text-brand-700 hover:bg-brand-50">
-                            <Armchair aria-hidden="true" className="h-4 w-4 shrink-0" />
-                            <span>{t('buyerAccount.orderConfirmationPage.changeSeat')}</span>
-                          </button>
-                        )}
-                        {canCancel && (
-                          <details className="col-span-2"><summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-neutral-700">{t('eventActions.moreActions')}</summary>
-                          <button type="button" onClick={() => cancelTicket(ticket)} disabled={cancellingTicketId === ticket.id || ticketRefundAttempt?.status === 'succeeded'} className="tactile-press inline-flex min-h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-sm font-semibold text-neutral-700 hover:bg-neutral-100">
-                            <XCircle aria-hidden="true" className="h-4 w-4 shrink-0" />
-                            <span>{cancellingTicketId === ticket.id ? t('buyerAccount.orderConfirmationPage.checking') : ticketRefundAttempt || ticket.refundable_cents > 0 ? refundButton(ticketRefundAttempt) : t('buyerAccount.orderConfirmationPage.cancel')}</span>
-                          </button></details>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  {ticket.display_credential ? <Link to={`/tickets/${encodeURIComponent(ticket.display_credential)}?order=${id}`}
+                    data-quiet={canOpenTicket ? undefined : ''} className="or-tk-stub font-display"
+                    aria-label={canOpenTicket ? t('buyerAccount.orderConfirmationPage.openTicket', { name: ticket.ticket_type.name }) : t('buyerAccount.orderConfirmationPage.viewTicket')}>
+                    {canOpenTicket ? t('buyerAccount.orderConfirmationPage.openTicket2') : t('buyerAccount.orderConfirmationPage.viewTicketStatus')}
+                  </Link> : <span aria-hidden="true" data-quiet="" className="or-tk-stub" />}
                 </div>
+                {ticket.admission_block_reason && <p className="mt-2 text-base text-amber-900">{ticket.admission_block_reason}</p>}
+                {ticket.status === 'issued' && ticket.pending_transfer && <PendingTransfer transfer={ticket.pending_transfer} timeZone={event.timezone}
+                  onCancel={() => apiClient.delete(`/orders/${id}/tickets/${ticket.id}/transfer`, { headers: orderHeaders() })}
+                  onSettled={({ message }) => { setTicketActionNotice(message); fetchOrder({ preserveOrder: true }) }} />}
+                {hasSecondaryActions && <div className="or-acts">
+                  {canTransfer && <button type="button" onClick={() => { setTicketActionError(null); setTransferTarget(ticket) }}>
+                    <Send aria-hidden="true" className="h-4 w-4 shrink-0" />{t('buyerAccount.orderConfirmationPage.transfer')}
+                  </button>}
+                  {canExchangeSeat && <button type="button" onClick={() => openSeatExchange(ticket)}>
+                    <Armchair aria-hidden="true" className="h-4 w-4 shrink-0" />{t('buyerAccount.orderConfirmationPage.changeSeat')}
+                  </button>}
+                  {(canRotate || canCancel) && <details><summary>{t('eventActions.moreActions')}<ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0" /></summary><div>
+                    {canRotate && <button type="button" onClick={() => rotateTicket(ticket)} disabled={rotatingTicketId === ticket.id}>
+                      <RefreshCw aria-hidden="true" className="h-4 w-4 shrink-0" />{rotatingTicketId === ticket.id ? t('buyerAccount.orderConfirmationPage.refreshing') : t('buyerAccount.orderConfirmationPage.refreshQR')}
+                    </button>}
+                    {canCancel && <button type="button" onClick={() => cancelTicket(ticket)} disabled={cancellingTicketId === ticket.id || ticketRefundAttempt?.status === 'succeeded'}>
+                      <XCircle aria-hidden="true" className="h-4 w-4 shrink-0" />{cancellingTicketId === ticket.id ? t('buyerAccount.orderConfirmationPage.checking') : ticketRefundAttempt || ticket.refundable_cents > 0 ? refundButton(ticketRefundAttempt) : t('buyerAccount.orderConfirmationPage.cancel')}
+                    </button>}
+                  </div></details>}
+                </div>}
                 {ticketRefundAttempt && <p role="status" className="mt-2 text-sm text-neutral-700">{refundNotice(ticketRefundAttempt)}</p>}
                 {ticketRefundAttempt?.status === 'finance_review' && <SupportLink subject={t('buyerAccount.orderConfirmationPage.refundReviewForOrder', { reference: order.reference })} fallbackHref={SUPPORT_FALLBACK_PATH} className="inline-flex min-h-11 items-center text-sm font-semibold text-brand-700 underline">{t('buyerAccount.orderConfirmationPage.contactSupport')}</SupportLink>}
                 {exchangeTicketId === ticket.id && (
@@ -701,12 +706,13 @@ function OrderConfirmationContent() {
         <section className="rounded-2xl border border-neutral-200 bg-white mb-6 overflow-hidden">
           <div className="border-b border-neutral-100 p-5 sm:p-6">
             {['postponed', 'cancelled', 'rescheduled'].includes(event?.status) && (
-              <p className="mb-1 text-xs font-semibold uppercase tracking-[0.08em] text-amber-800">{t(`buyerAccount.orderConfirmationPage.eventStatus.${event.status}`, { defaultValue: event.status })}</p>
+              <p className="mb-1 text-sm font-semibold uppercase tracking-[0.08em] text-amber-800">{t(`buyerAccount.orderConfirmationPage.eventStatus.${event.status}`, { defaultValue: event.status })}</p>
             )}
-            <h2 className="font-display text-xl font-bold text-neutral-950">{eventContent.title}</h2>
+            {/* The ticket above already shows the title and the date. */}
+            {openTicket ? <h2 className="pp-h3 font-display text-ink">{t('checkout.orderSummary')}</h2> : <h2 className="font-display text-xl font-bold text-neutral-950">{eventContent.title}</h2>}
             <MachineTranslationNotice {...eventContent.notice} />
-            <p className="mt-2 text-sm text-neutral-600">{formatEventDate(event.starts_at, event.timezone, { weekday: 'long' })} · {formatEventTimeRange(event.starts_at, event.ends_at, event.timezone)}</p>
-            <p className="text-sm text-neutral-600">{event.venue_name}{event.venue_address ? ` · ${event.venue_address}` : ''}</p>
+            {!openTicket && <p className="mt-2 text-sm text-neutral-600">{formatEventDate(event.starts_at, event.timezone, { weekday: 'long' })} · {formatEventTimeRange(event.starts_at, event.ends_at, event.timezone)}</p>}
+            <p className="mt-2 text-base text-neutral-700">{event.venue_name}{event.venue_address ? ` · ${event.venue_address}` : ''}</p>
             {hasDirections(event) && event.getting_there_notes && (
               <p className="mt-2 rounded-xl bg-neutral-50 px-3 py-2 text-sm text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
                 <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
@@ -722,48 +728,48 @@ function OrderConfirmationContent() {
                 <div className="min-w-0 flex-1 break-words">
                   <span className="font-medium text-neutral-900">{item.name || item.item_name} × {item.quantity}</span>
                   {item.item_kind && item.item_kind !== 'ticket' && (
-                    <span className="ml-2 inline-block rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-700">
+                    <span className="ml-2 inline-block rounded-full bg-neutral-100 px-2 py-0.5 text-sm font-medium text-neutral-700">
                       {t(`buyerAccount.orderConfirmationPage.itemKind.${item.item_kind}`, { defaultValue: item.item_kind.replace('_', ' ') })}
                     </span>
                   )}
                   {item.fulfillment_status && (
-                    <span className="ml-2 inline-block rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">
+                    <span className="ml-2 inline-block rounded-full bg-amber-50 px-2 py-0.5 text-sm font-medium text-amber-900">
                       {t(`buyerAccount.orderConfirmationPage.fulfillmentStatus.${item.fulfillment_status}`, { defaultValue: item.fulfillment_status })}
                     </span>
                   )}
-                  {item.description && <p className="mt-1 text-xs text-neutral-600 break-words">{item.description}</p>}
+                  {item.description && <p className="mt-1 text-sm text-neutral-600 break-words">{item.description}</p>}
                 </div>
                 <span className="shrink-0 font-medium text-neutral-900">{formatPrice(item.subtotal_cents)}</span>
               </div>
             ))}
             <div className="flex justify-between gap-4 border-t border-neutral-200 pt-3 text-neutral-700"><span>{t('checkout.subtotal')}</span><span>{formatPrice(order.subtotal_cents)}</span></div>
-            <div className="flex justify-between gap-4 text-neutral-700"><span>{t('buyerAccount.orderConfirmationPage.serviceFee')}{order.processing_fee_bearer === 'platform' && order.service_fee_cents > 0 && <span className="block text-xs text-neutral-500">{t('buyerAccount.orderConfirmationPage.includesCardProcessing')}</span>}</span><span>{formatMoneyCents(order.service_fee_cents || 0)}</span></div>
+            <div className="flex justify-between gap-4 text-neutral-700"><span>{t('buyerAccount.orderConfirmationPage.serviceFee')}{order.processing_fee_bearer === 'platform' && order.service_fee_cents > 0 && <span className="block text-sm text-neutral-500">{t('buyerAccount.orderConfirmationPage.includesCardProcessing')}</span>}</span><span>{formatMoneyCents(order.service_fee_cents || 0)}</span></div>
             {order.discount_cents > 0 && <div className="flex justify-between text-emerald-700"><span>{t('buyerAccount.orderConfirmationPage.discount')}</span><span>−{formatPrice(order.discount_cents)}</span></div>}
             <div className="flex justify-between gap-4 border-t border-neutral-200 pt-4 text-lg font-bold text-neutral-950"><span>{t('buyerAccount.orderConfirmationPage.total')}</span><span>{formatPrice(order.total_cents)}</span></div>
             {order.refunded_cents > 0 && <div className="flex justify-between text-sm font-medium text-red-700"><span>{t('buyerAccount.orderConfirmationPage.refunded')}</span><span>−{formatPrice(order.refunded_cents)}</span></div>}
             {order.payment_method && <p className="border-t border-neutral-100 pt-3 text-sm text-neutral-600">{t('common.labelValue', { label: t('buyerAccount.orderConfirmationPage.paymentMethod'), value: order.payment_method.card_brand && order.payment_method.last4 ? t('buyerAccount.orderConfirmationPage.cardEnding', { brand: order.payment_method.card_brand, last4: order.payment_method.last4 }) : t(`buyerAccount.orderConfirmationPage.paymentTypes.${order.payment_method.type}`, { defaultValue: t('buyerAccount.orderConfirmationPage.paymentTypes.other') }) })}</p>}
             {order.seller?.seller_name && (
-              <p className="border-t border-neutral-100 pt-3 text-xs leading-5 text-neutral-500" data-testid="receipt-seller">{t(order.seller.operator_name ? 'buyerAccount.orderConfirmationPage.sellerWithOperator' : 'buyerAccount.orderConfirmationPage.seller', { seller: order.seller.seller_name, service: order.seller.ticketing_service, operator: order.seller.operator_name })}</p>
+              <p className="border-t border-neutral-100 pt-3 text-sm leading-5 text-neutral-500" data-testid="receipt-seller">{t(order.seller.operator_name ? 'buyerAccount.orderConfirmationPage.sellerWithOperator' : 'buyerAccount.orderConfirmationPage.seller', { seller: order.seller.seller_name, service: order.seller.ticketing_service, operator: order.seller.operator_name })}</p>
             )}
           </div>
         </section>
 
-        <section className="card mb-6 p-5 sm:p-6" aria-labelledby="refund-history-title">
+        {(order.refund_history?.length > 0 || canAskForRefund) && <section className="card mb-6 p-5 sm:p-6" aria-labelledby="refund-history-title">
           <h2 id="refund-history-title" className="font-semibold text-neutral-950">{t('buyerAccount.orderConfirmationPage.refundHistory')}</h2>
           {order.refund_history?.length ? <ul className="mt-3 space-y-3 text-sm">{order.refund_history.map(refund => <li key={refund.id} className="flex flex-wrap justify-between gap-2 border-t border-neutral-100 pt-3">
             <span>{formatMoneyCents(refund.amount_cents)} · {t(`buyerAccount.orderConfirmationPage.refundStatus.${refund.status}`)}</span>
             <span className="text-neutral-600">{formatEventDate(refund.requested_at, event.timezone)}</span>
-          </li>)}</ul> : <p className="mt-2 text-sm text-neutral-600">{t('buyerAccount.orderConfirmationPage.noRefunds')}</p>}
-          {hasRefundableTickets && !showCancelledRefundStatus && (canRespondToChange || ['cancelled', 'postponed'].includes(event.status)) && <a href={canRespondToChange ? '#order-event-change' : '#order-tickets'} className="mt-3 inline-flex min-h-11 items-center font-semibold text-brand-700 underline">{t('buyerAccount.orderConfirmationPage.requestRefund')}</a>}
-        </section>
+          </li>)}</ul> : null}
+          {canAskForRefund && <a href={canRespondToChange ? '#order-event-change' : '#order-tickets'} className="mt-3 inline-flex min-h-11 items-center font-semibold text-brand-700 underline">{t('buyerAccount.orderConfirmationPage.requestRefund')}</a>}
+        </section>}
 
 
-        <ChipRow role="group" ariaLabel={t('buyerAccount.orderConfirmationPage.orderLinks')} className="sm:justify-center">
+        <div role="group" aria-label={t('buyerAccount.orderConfirmationPage.orderLinks')} className="flex flex-wrap justify-center gap-x-3 gap-y-1">
           <button type="button" onClick={fetchOrder} className="chip-ghost !text-neutral-700"><RefreshCw aria-hidden="true" className="h-4 w-4 shrink-0" />{t('buyerAccount.orderConfirmationPage.refresh')}</button>
           <Link to="/events" className="chip-ghost">{t('buyerAccount.orderConfirmationPage.browseEvents')}</Link>
           {!getOrderAccess(id) && <Link to="/my-tickets" className="chip-ghost">{t('buyerAccount.orderConfirmationPage.myTickets')}</Link>}
           <Link to={getOrderAccess(id) ? `/privacy/guest/${id}` : '/account/settings'} className="chip-ghost">{t('buyerAccount.orderConfirmationPage.privacyRequests')}</Link>
-        </ChipRow>
+        </div>
       </div>
     </div>
   )

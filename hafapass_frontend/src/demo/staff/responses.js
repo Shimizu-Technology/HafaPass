@@ -134,7 +134,7 @@ export function adminDashboard(staff) {
 // ---------- Scanner / door ----------
 const DEMO_ATTENDEES = [
   ['Avery Lindqvist', 'Adult Spectator'], ['Bram Okafor', 'Youth Spectator (Ages 5–17)'], ['Calla Yorke', 'Adult Spectator'],
-  ['Dashiell Pruitt', 'Child Under 5'], ['Elowen Marsh', 'Matside Bleacher Pass'], ['Fenwick Abara', 'Adult Spectator'],
+  ['Dashiell Pruitt', 'Child Under 5'], ['Elowen Marsh', 'Courtside Bleacher'], ['Fenwick Abara', 'Adult Spectator'],
 ]
 
 let signingKeys
@@ -153,8 +153,9 @@ async function sign(payload) {
 
 async function demoManifest(staff, event) {
   const admitted = new Set(staff.scans.map(scan => scan.ticket_id))
-  const tickets = await Promise.all(DEMO_ATTENDEES.map(async ([name, type], index) => {
+  const tickets = await Promise.all(DEMO_ATTENDEES.map(async ([name, courtType], index) => {
     const id = 9500 + index
+    const type = event.slug === 'lantern-market' ? event.ticket_types[0].name : courtType
     return {
       ticket_id: id, code: `HP-T${id}`, credential_hash: await sha256Hex(new TextEncoder().encode(`demo-credential-${id}`)),
       ticket_type: type, seat: null, state: admitted.has(id) ? 'admitted' : 'valid', reversed_admission_action_uuids: [],

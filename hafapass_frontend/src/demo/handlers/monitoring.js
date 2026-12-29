@@ -17,7 +17,7 @@ function build(now) {
       guam_date: new Date(now).toISOString().slice(0, 10), window: { partial: true },
       sales: { orders: 24, tickets: 41, gross_cents: 68900, refund_cents: 1700,
         online: { gross_cents: 64400, orders: 22 }, door_cash: { gross_cents: 4500, orders: 2 } },
-      on_sale: [{ event_id: 101, title: 'Isla Demo Open (demo)', max_capacity: 900, capacity_remaining: 212 }],
+      on_sale: [{ event_id: 101, title: 'Reef Cup Volleyball (demo)', max_capacity: 900, capacity_remaining: 212 }],
       health: { readiness: 'ready', job_queue: { available: true, ready: 0 } },
     },
     sentry: { configured: true, sending_enabled: true, environment: 'demo' },

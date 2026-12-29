@@ -8,7 +8,7 @@ import { I18nextProvider } from 'react-i18next'
 import en from '../locales/en.json'
 import { configureEnabledLanguages, setActiveLanguage } from '../utils/locale'
 import EventCard from '../components/EventCard'
-import HeroFannedDeck from '../components/HeroFannedDeck'
+import HomePage from '../pages/HomePage'
 import TicketTypesSection from '../components/TicketTypesSection'
 import { AllInPriceNote, SellerLine } from '../components/PriceDisclosure'
 import CheckoutPage from '../pages/CheckoutPage'
@@ -101,22 +101,23 @@ describe('all-in pricing parity between English and Japanese', () => {
     expect(shown.ja.text).toContain('【ja】$2.00：Includes service fee')
   })
 
-  it('preserves the <Trans> label span and all-in price in HeroFannedDeck when reordered', async () => {
+  it('preserves the single-event Home hero all-in price when reordered', async () => {
     const heroEvent = {
       id: 1, title: 'Guam Night', slug: 'guam-night', status: 'published',
-      venue_name: 'Tumon Bay', starts_at: '2026-11-20T09:00:00Z', timezone: 'Pacific/Guam',
+      venue_name: 'Tumon Bay', starts_at: '2099-11-20T09:00:00Z', timezone: 'Pacific/Guam',
       ticket_types: [vip, earlyBird],
     }
-    const shown = await inBothLanguages((wrap) => {
-      const { container } = render(wrap(<MemoryRouter><HeroFannedDeck events={[heroEvent]} /></MemoryRouter>))
-      const priceLabel = Array.from(container.querySelectorAll('span')).find(node => node.textContent === 'From')
-      return { amounts: amounts(container), text: container.textContent, labelClass: priceLabel?.className }
+    const shown = await inBothLanguages(async wrap => {
+      apiClient.get.mockImplementation(path => Promise.resolve({ data: path === '/events' ? [heroEvent] : {} }))
+      render(wrap(<MemoryRouter><HomePage /></MemoryRouter>))
+      const hero = screen.getByTestId('home-hero-section')
+      await within(hero).findByText(/\$22\.00/)
+      return { amounts: amounts(hero), text: hero.textContent }
     })
     expect(shown.en.amounts).toEqual(['$22.00'])
     expect(shown.ja.amounts).toEqual(shown.en.amounts)
     expect(shown.en.text).toContain('From $22.00')
     expect(shown.ja.text).toContain('【ja】$22.00：From')
-    expect(shown.ja.labelClass).toContain('text-neutral-700')
   })
 
   it('shows the same all-in prices, component breakdown, promotions and selected total on event detail', async () => {
@@ -138,7 +139,7 @@ describe('all-in pricing parity between English and Japanese', () => {
       const breakdown = screen.getByText(content => content.includes('$20.00') && content.includes('$2.00'), { selector: 'p' })
       expect(headline.compareDocumentPosition(breakdown) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(headline).toHaveClass('text-sm', 'font-semibold')
-      expect(breakdown).toHaveClass('text-xs')
+      expect(breakdown).toHaveClass('text-sm')
       return {
         amounts: amounts(container),
         checkout: screen.getByRole('button', { name: /Checkout/ }).textContent.match(MONEY),

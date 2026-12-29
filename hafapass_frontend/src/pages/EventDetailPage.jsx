@@ -1,15 +1,20 @@
 import { clearWaitingRoomAdmission, getWaitingRoomAdmission, waitingRoomPath } from '../utils/checkoutWaitingRoom'
+import { clearPicks, pickedForAnotherDate, savePicks } from '../utils/ticketPicks'
 import OrganizerEmailOptIn from '../components/OrganizerEmailOptIn'
 import { allInPriceNoteKey } from '../utils/priceDisclosure'
 import { useTranslation } from 'react-i18next'
-import { useState, useEffect, useLayoutEffect, useRef, version as reactVersion } from 'react'
+import { useCallback, useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { useParams, useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom'
-import { Calendar, Clock, MapPin, Users, ArrowLeft, Share2, CalendarPlus, Check, Heart, Bell, UserPlus, ChevronRight, AlertTriangle, BadgeCheck } from 'lucide-react'
+import { Users, ArrowLeft, Share2, CalendarPlus, Check, Heart, Bell, UserPlus, ChevronRight, AlertTriangle, BadgeCheck } from 'lucide-react'
 import GetDirections from '../components/GetDirections'
 import VenueMapPreview from '../components/VenueMapPreview'
 import { hasDirections } from '../utils/directions'
 import apiClient from '../api/client'
 import usePricingScheduleRefresh from '../hooks/usePricingScheduleRefresh'
+import useEndedRefresh from '../hooks/useEndedRefresh'
+import useWhenPassed from '../hooks/useWhenPassed'
+import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
+import PaidCheckoutGate from '../components/PaidCheckoutGate'
 import { isTimeoutError, slowConnectionMessage } from '../api/errors'
 import WhosGoing from '../components/WhosGoing'
 import TicketTypesSection from '../components/TicketTypesSection'
@@ -21,12 +26,13 @@ import RouteLoading from '../components/RouteLoading'
 import EventDescription from '../components/EventDescription'
 import EventPageSections from '../components/EventPageSections'
 import { normalizePageCustomization, approvedImageUrl } from '../utils/eventPageDesign'
-import { accentStyle, focalPosition } from '../utils/eventPageDesign'
+import { accentStyle } from '../utils/eventPageDesign'
 import MachineTranslationNotice from '../components/MachineTranslationNotice'
 import useTranslatedContent from '../hooks/useTranslatedContent'
 import useContentLanguage from '../hooks/useContentLanguage'
 import NotFound from '../components/NotFound'
-import { FadeUp } from '../components/ui/ScrollReveal'
+import EventTicket from '../components/EventTicket'
+import PublicMessage from '../components/PublicMessage'
 import ChipRow from '../components/ui/ChipRow'
 import { formatEventDate, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
 import { PUBLIC_WEB_URL } from '../utils/site'
@@ -35,6 +41,7 @@ import { formatTicketPrice, isTicketSaleUnavailable, priceSummary, purchasableAl
 import { AllInPriceNote, SellerLine } from '../components/PriceDisclosure'
 import { getPrimaryAction, selectionAction } from '../utils/eventPrimaryAction'
 import { getServerNow } from '../utils/serverClock'
+import { eventEnd, hasEnded } from '../utils/eventEnd'
 import {
   MAX_LOOKUP_CODE_LENGTH,
   captureQueryAttribution,
@@ -46,50 +53,20 @@ import {
 import usePartnerRefValidation from '../hooks/usePartnerRefValidation'
 import EventCodeEntry from '../components/EventCodeEntry'
 
-// React 18 does not know `inert` and only renders it from a string (''), while React 19
-// treats it as a boolean and drops ''. Emit the value each version needs.
-const INERT_VALUE = Number(reactVersion.split('.')[0]) >= 19 ? true : ''
-
-// Phones see the ticket panel once near the top; this bar keeps the purchase one tap
-// away while the hero button and the panel are out of view. It also stays hidden once
-// the visitor reaches (or scrolls past) the end of the event content, so it never
-// covers the footer.
-function MobileBuyBar({ priceLabel, targets, endMarker, label, onAction, actionTarget }) {
-  const [visible, setVisible] = useState(false)
-
-  useEffect(() => {
-    const end = endMarker.current
-    const elements = [...targets.map(target => target.current), end].filter(Boolean)
-    if (!elements.length || typeof IntersectionObserver === 'undefined') return undefined
-    const blocking = new Map()
-    const observer = new IntersectionObserver(entries => {
-      entries.forEach(entry => blocking.set(entry.target,
-        entry.isIntersecting || (entry.target === end && entry.boundingClientRect.top < 0)))
-      setVisible(elements.every(element => blocking.get(element) === false))
-    })
-    elements.forEach(element => observer.observe(element))
-    return () => observer.disconnect()
-  }, [targets, endMarker])
-
-
-  return (
-    <div
-      data-testid="mobile-buy-bar"
-      data-visible={visible}
-      aria-hidden={!visible}
-      inert={visible ? undefined : INERT_VALUE}
-      className={`fixed inset-x-0 bottom-0 z-40 border-t border-neutral-200 bg-white/95 px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] shadow-float backdrop-blur transition-[transform,opacity] duration-200 ease-out-strong lg:hidden ${visible ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-full opacity-0'}`}
-    >
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
-        <p className="min-w-0 truncate text-base font-semibold text-neutral-900">{priceLabel}</p>
-        <a href={`#${actionTarget || 'tickets'}`} onClick={onAction} className="btn-primary event-buy shrink-0 !px-5 !py-2.5">{label}<ChevronRight aria-hidden="true" className="ml-1 h-4 w-4" />
-        </a>
-      </div>
-    </div>
-  )
-}
-
 const publicEventUrl = (slug, code) => `/events/${slug}${code ? `?code=${encodeURIComponent(code)}` : ''}`
+
+const NOTHING_PICKED = { lineItems: [], count: 0, totalCents: 0, blocked: false }
+const NO_EXTRAS = {}
+const occasionOf = event => (event ? `${event.id}:${Date.parse(event.starts_at)}` : null)
+const extrasOnSale = event => event.catalog_purchasable === true && event.catalog_items?.length > 0
+// The form someone picks from, or null when there is nothing to pick from.
+const formOf = (event, kind) => {
+  if (['private', 'closed', 'past'].includes(kind)) return null
+  if (event.assigned_seating) {
+    return ['paid', 'free'].includes(kind) && event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(event.slug) ? 'queue' : 'seats'
+  }
+  return event.ticket_types?.length > 0 ? 'tickets' : 'extras'
+}
 
 // When an old event link resolves, the event already loaded is handed to the
 // page mounted at the current link so the swap needs no second request or
@@ -144,8 +121,34 @@ function EventDetailContent() {
   const [copied, setCopied] = useState(false)
   const [shareFallback, setShareFallback] = useState('')
   const [actionNotice, setActionNotice] = useState('')
-  const [selection, setSelection] = useState({ lineItems: [], count: 0, totalCents: 0 })
-  const [catalogDraft, setCatalogDraft] = useState({})
+  const summary = event ? priceSummary(event.ticket_types || []) : null
+  const primaryAction = event ? getPrimaryAction(event, summary, getServerNow()) : null
+  const occasion = occasionOf(event)
+  const form = event ? formOf(event, primaryAction.kind) : null
+  const canPick = form !== null && form !== 'queue'
+  // Everything picked here (tickets, donation, extras, seats) belongs to one
+  // round. When the date moves, or the form it was picked in goes away, a new
+  // round starts: every picker begins empty and nothing from before is sent.
+  const [seen, setSeen] = useState({ id: null, occasion: null, form: null, round: 0, offered: false, why: null, movedFrom: null })
+  const { round } = seen
+  const liveRound = useRef(round)
+  liveRound.current = round
+  const [heldSelection, setHeldSelection] = useState(null)
+  const [heldExtras, setHeldExtras] = useState(null)
+  const selection = heldSelection?.round === round ? heldSelection : NOTHING_PICKED
+  const catalogDraft = heldExtras?.round === round ? heldExtras.draft : NO_EXTRAS
+  const setSelection = useCallback(next => setHeldSelection({ ...next, round }), [round])
+  const setCatalogDraft = useCallback(draft => setHeldExtras({ draft, round }), [round])
+  if (event && seen.occasion !== occasion) {
+    // The date this visitor saw (or picked for) before the event moved.
+    const movedFrom = seen.id === event.id ? seen.starts_at : pickedForAnotherDate(event)
+    setSeen({ id: event.id, occasion, starts_at: event.starts_at, form, round: round + 1, offered: canPick, why: movedFrom ? 'moved' : null, movedFrom })
+  } else if (event && seen.form !== form) {
+    setSeen({ ...seen, form, round: round + 1, offered: seen.offered || canPick, why: canPick && seen.offered ? (seen.form ? 'changed' : 'reopened') : seen.why })
+  } else if (event && Object.keys(catalogDraft).length > 0 && !extrasOnSale(event)) {
+    setSeen({ ...seen, round: round + 1, why: 'changed' })
+  }
+  useEffect(() => { if (round > 1) clearPicks(slug) }, [round, slug])
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
   const [directionsOpen, setDirectionsOpen] = useState(false)
   const [directionsTrigger, setDirectionsTrigger] = useState(null)
@@ -161,10 +164,11 @@ function EventDetailContent() {
   }, [legacyPreviewToken, location.search, navigate, slug])
   const heroTicketsLink = useRef(null)
   const ticketPanel = useRef(null)
-  const pageEnd = useRef(null)
-  const [buyBarTargets] = useState(() => [heroTicketsLink, ticketPanel])
+  const wasOpen = useRef(false)
   const waitlistOfferToken = searchParams.get('waitlist_offer')
   const waitlistOffer = waitlistOfferResult?.token === waitlistOfferToken ? waitlistOfferResult.offer : null
+  const offerPaid = Boolean(waitlistOffer && !waitlistOffer.error) && waitlistOffer.all_in_price_cents !== 0
+  const offerAdminOnly = usePaidCheckoutAdminOnly(offerPaid)
   const offerSaleUnavailable = waitlistOfferToken && waitlistOffer?.event_slug === slug
     && (isTicketSaleUnavailable(waitlistOffer) || event?.ticket_types?.some(type => (
       type.id === waitlistOffer.ticket_type_id && isTicketSaleUnavailable(type)
@@ -297,6 +301,15 @@ function EventDetailContent() {
   usePricingScheduleRefresh(event, tokenRoute || isPreview ? null
     : isLiveMoneyProof ? `/events/${slug}?live_money_proof=true` : publicEventUrl(slug, codeParam), setEvent)
 
+  // The page turns over by itself when the event ends, then asks the server in
+  // case the end has moved.
+  const [, renderAgain] = useState(0)
+  useWhenPassed([event ? eventEnd(event) ?? NaN : NaN])
+  const refreshEvent = useEndedRefresh(event ? [event] : [], JSON.stringify([slug, codeParam, contentLanguage]), () => (
+    tokenRoute ? apiClient.get(`/events/${slug}/private_preview`, { headers: { 'X-Preview-Token': previewToken || '' } })
+      : apiClient.get(isLiveMoneyProof ? `/events/${slug}?live_money_proof=true` : isPreview ? `/events/${slug}?preview=true` : publicEventUrl(slug, codeParam))
+  ), data => { if (liveRoute.current.slug === slug && data.slug === slug) setEvent(data) })
+
   // Applying or removing a code reloads the event quietly in place, keeping
   // the page and scroll position; the first load already used the URL's code.
   // It waits only for the event to exist, so replacing it (a favorite toggle)
@@ -411,7 +424,18 @@ function EventDetailContent() {
     navigate(`${location.pathname}${params.size ? `?${params}` : ''}${location.hash}`, { replace: true, state: location.state })
   }
 
+  // Asked at the moment of pressing: a page can sit open past the end of its
+  // event, with its clock asleep. False puts "Event ended" where tickets were.
+  const stillOn = () => {
+    if (!event || !hasEnded(event)) return true
+    renderAgain(count => count + 1)
+    refreshEvent()
+    ticketPanel.current?.focus({ preventScroll: true })
+    return false
+  }
+
   const joinCheckoutWaitingRoom = state => {
+    if (!stillOn()) return
     const { ref, carry, handoff } = partnerNavigationContext()
     const nextState = { ...state }
     if (carry) {
@@ -428,6 +452,11 @@ function EventDetailContent() {
   const handleCheckout = (lineItems, offer = null) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
+    if (!stillOn()) return
+    // The picker says why paid sales are closed to this visitor.
+    if (!offer && selection.blocked) return showPanel()
+    // Every way into checkout comes through here, so Back always finds the picks.
+    if (!offer) savePicks(event, lineItems)
     const hasCatalog = Object.keys(catalogDraft).length > 0
     const { ref, carry, handoff } = partnerNavigationContext()
     const state = {
@@ -447,6 +476,7 @@ function EventDetailContent() {
   const handleCatalogCheckout = (catalogSelections) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
+    if (!stillOn()) return
     const selectedEntries = Object.entries(catalogSelections || {}).filter(([, value]) => value?.quantity > 0)
     if (selectedEntries.length === 0) return
     const isDonationOnly = selectedEntries.every(([id]) => {
@@ -470,9 +500,12 @@ function EventDetailContent() {
     }
   }
 
-  const handleSeatCheckout = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }) => {
+  const handleSeatCheckout = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }, pickedIn) => {
+    // A hold that comes back after its seats were cleared is left to run out.
+    if (pickedIn !== liveRound.current) return
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
+    if (!stillOn()) return
     const { ref, carry, handoff } = partnerNavigationContext()
     const state = {
       event,
@@ -572,49 +605,72 @@ function EventDetailContent() {
     }
   }
 
+  // One place for "down to the tickets", wherever it was asked from.
+  const showPanel = (target = 'tickets', field = false) => {
+    const panel = document.getElementById(target || 'tickets')
+    panel?.scrollIntoView({ behavior: 'auto', block: 'start' })
+    if (field) panel?.querySelector('input')?.focus({ preventScroll: true })
+    else panel?.focus({ preventScroll: true })
+  }
+
   if (loading) return <RouteLoading />
   if (error && !error.retryable) return <div className="route-loading"><NotFound kind="event" backTo={browseFrom} /></div>
   if (error) return (
-    <div className="max-w-2xl mx-auto px-4 py-16 text-center">
-      <p role="alert" className="text-neutral-700 text-lg mb-4">{error.message}</p>
-      {error.retryable && <button type="button" className="btn-primary mb-4" onClick={() => setLoadAttempt(attempt => attempt + 1)}>{t('buyer.EventDetail.retryEvent')}</button>}
-      <Link to={browseFrom} className="btn-primary">{t('buyer.EventDetail.browseEvents')}</Link>
-    </div>
+    <div className="public-listing-min-height pp-wrap"><PublicMessage role="alert" as="h1" title={error.message} actions={<>
+      <button type="button" className="btn-primary" onClick={() => setLoadAttempt(attempt => attempt + 1)}>{t('buyer.EventDetail.retryEvent')}</button>
+      <Link to={browseFrom} className="pp-link">{t('buyer.EventDetail.browseEvents')}</Link>
+    </>} /></div>
   )
   if (!event) return null
 
   const organizerName = event.organizer?.business_name || event.organizer?.name || ''
   const truncatedDescription = (event.short_description || event.description || '').slice(0, 160)
   const eventUrl = `${PUBLIC_WEB_URL}/events/${event.slug}`
-  const summary = priceSummary(event.ticket_types || [])
   const advertisedDescription = !summary ? truncatedDescription
     : `${summary.kind === 'free' ? t('events.free') : `${t('buyer.EventDetail.from', { value1: formatTicketPrice(summary.cents) })}. ${t(allInPriceNoteKey(event.ticket_types, event.service_fee_includes_processing === true), { platform: 'HåfaPass' })}`}. ${truncatedDescription}`.slice(0, 160)
   // A direct link still opens after a postponement or cancellation so ticket
   // holders can read the status; sales are closed and the page offers no buying.
   const closedStatus = ['postponed', 'cancelled'].includes(event.status) ? event.status : null
   const showWaitlistOffer = !closedStatus && !event.private_preview && waitlistOffer && !waitlistOffer.error
-  const primaryAction = getPrimaryAction(event, summary, getServerNow())
   const onSale = ['paid', 'free'].includes(primaryAction.kind)
+  // An event that ends while someone is reading keeps its panel, saying so,
+  // instead of pulling the page up from under them.
+  if (!['past', 'closed', 'private'].includes(primaryAction.kind)) wasOpen.current = true
+  const sameDay = seen.movedFrom && formatEventDate(seen.movedFrom, event.timezone) === formatEventDate(event.starts_at, event.timezone)
+  const moved = seen.why === 'moved'
+  const clearedNotice = seen.why && form && <p role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-base text-amber-950">
+    <strong>{t(moved ? (sameDay ? 'public.event.timeMoved' : 'public.event.dateMoved') : seen.why === 'reopened' ? 'public.event.reopened' : 'public.event.saleChanged')}</strong>{' '}
+    {moved && `${t('public.event.nowOn', { date: formatEventDate(event.starts_at, event.timezone, { weekday: 'long', month: 'long' }), time: formatEventTime(event.starts_at, event.timezone) })} `}
+    {t(onSale || extrasOnSale(event) ? 'public.event.pickAgain' : 'public.event.cleared')}
+  </p>
   const canJoinBeforeSale = event.checkout_waiting_room_enabled && event.status === 'published' &&
     !event.private_preview && !onSale && (primaryAction.kind === 'notify' ||
       event.ticket_types?.some(type => !isTicketSaleUnavailable(type) && Date.parse(type.sales_start_at) > getServerNow()))
   const selectedAction = selectionAction({ ...selection, formattedTotal: formatTicketPrice(selection.totalCents) })
   const openPrimaryAction = click => {
     click.preventDefault()
+    if (!stillOn()) return
     if (primaryAction.kind === 'notify') return void marketplaceAction('reminder')
     if (onSale && event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug)) {
       return joinCheckoutWaitingRoom({ event, browseFrom })
     }
-    const panel = document.getElementById(primaryAction.target || 'tickets')
-    panel?.scrollIntoView({ behavior: 'auto', block: 'start' })
-    if (primaryAction.kind === 'waitlist') panel?.querySelector('input')?.focus({ preventScroll: true })
-    else panel?.focus({ preventScroll: true })
+    showPanel(primaryAction.target, primaryAction.kind === 'waitlist')
   }
-  const barAction = click => {
-    if (onSale && selection.count && !event.assigned_seating) { click.preventDefault(); handleCheckout(selection.lineItems) }
+  // Someone who can't buy these yet is led back to the picker, which says so.
+  const chosen = onSale && selection.count > 0 && !event.assigned_seating
+  const blockedPick = chosen && selection.blocked
+  const picked = chosen && !selection.blocked
+  const closingAction = click => {
+    if (picked) { click.preventDefault(); handleCheckout(selection.lineItems) }
+    else if (blockedPick) { click.preventDefault(); showPanel() }
     else openPrimaryAction(click)
   }
-  const buyBarPrice = primaryAction.kind === 'waitlist' ? t('events.soldOut') : primaryAction.kind === 'notify' ? t('eventActions.salesOpen', { date: formatEventDate(primaryAction.opensAt, event.timezone, { month: 'short', year: undefined }) }) : summary?.kind === 'free' ? t('buyer.EventDetail.free') : summary ? t('buyer.EventDetail.from', { value1: formatTicketPrice(summary.cents) }) : t('buyer.EventDetail.ticketsAvailable')
+  // What hangs from the event's ticket: the way to buy it, or why you can't.
+  const stubNote = closedStatus ? t(`public.event.${closedStatus}`) : { past: t('eventActions.ended'), closed: t('buyer.EventDetail.salesClosed') }[primaryAction.kind]
+  const closingPrice = primaryAction.kind === 'waitlist' ? t('events.soldOut') : primaryAction.kind === 'notify' ? t('eventActions.salesOpen', { date: formatEventDate(primaryAction.opensAt, event.timezone, { month: 'short', year: undefined }) }) : summary?.kind === 'free' ? t('buyer.EventDetail.free') : summary ? t('buyer.EventDetail.from', { value1: formatTicketPrice(summary.cents) }) : t('buyer.EventDetail.ticketsAvailable')
+  const ticketStub = primaryAction.actionable
+    ? <a ref={heroTicketsLink} href={`#${primaryAction.target || 'tickets'}`} onClick={closingAction} className="tk-stub"><b className="font-display">{picked ? t('eventActions.checkout') : t(primaryAction.labelKey)}</b><span className="tabular-nums">{picked ? t('eventActions.selection', { count: selection.count, total: formatTicketPrice(selection.totalCents) }) : closingPrice}</span></a>
+    : stubNote ? <p className="tk-stub" data-quiet="">{stubNote}</p> : null
 
   // Build JSON-LD structured data for the event
   const ticketTypes = event.ticket_types || []
@@ -661,7 +717,7 @@ function EventDetailContent() {
   }
 
   return (
-    <div className={`public-listing-min-height${event.private_preview ? '' : ' pass-event bg-paper'}${eventAccentStyle ? ' event-customized' : ''}`} style={eventAccentStyle}>
+    <div className={`public-listing-min-height evp${event.private_preview ? ' evp-preview' : ''}${eventAccentStyle ? ' event-customized' : ''}`} style={eventAccentStyle}>
       <SEO
         title={event.title}
         description={advertisedDescription}
@@ -679,101 +735,89 @@ function EventDetailContent() {
         {t(closedStatus === 'cancelled' ? 'buyer.EventDetail.cancelledBanner' : 'buyer.EventDetail.postponedBanner')}
       </div>}
       {/* One grid keeps purchasing beside the title on desktop and after the artwork on phones. */}
-      <div className={event.private_preview ? "bg-white" : undefined}>
-        <div className={`max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-2 ${onSale ? 'pb-4 lg:pb-8' : 'pb-8'}`}>
-                        {/* Back link */}
-              <Link to={browseFrom} className="mb-3 flex min-h-11 w-fit items-center gap-1.5 text-sm font-medium text-brand-800 transition-colors hover:text-brand-900">
-                <ArrowLeft aria-hidden="true" className="w-4 h-4" />{t('buyer.EventDetail.allEvents')}</Link>
-
-
-          <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-3">
-            <section className={`min-w-0 lg:col-span-2${event.private_preview ? '' : ' pass-public'}`}>
-              {coverImage && (
-                <div className="event-art relative mb-5">
-                  <div className="relative aspect-video overflow-hidden rounded-2xl bg-neutral-100 ring-1 ring-black/5">
-                    <img src={coverImage} alt={event.title} width="1600" height="900" fetchpriority="high"
-                      className="h-full w-full object-cover" style={{ objectPosition: focalPosition(design) }} />
-                  </div>
-                </div>
-              )}
-
-              {event.category && event.category !== 'other' && (
-                <span className="block text-sm font-semibold text-brand-800 mb-1">
-                  {t(`buyer.categories.${event.category}`, { defaultValue: event.category_label || event.category })}
-                </span>
-              )}
-              <h1 className="font-display text-4xl sm:text-5xl lg:text-[3.5rem] font-bold leading-tight tracking-tight text-neutral-950 mb-3 break-words">{content.title}</h1>
-              {content.notice && <MachineTranslationNotice {...content.notice} className="mb-3" />}
-
-              {/* Bento strip: one card with 1px dividers for the key facts guests check. */}
-              <dl className="event-bento mt-5 grid grid-cols-1 gap-px overflow-hidden rounded-2xl border border-neutral-200 bg-neutral-200 sm:grid-cols-2">
-                {event.starts_at && <div className="bg-white px-4 py-3">
-                  <dt className="flex items-center gap-2 text-sm font-semibold text-neutral-600"><Calendar aria-hidden="true" className="h-4 w-4 text-brand-800" />{t('buyer.EventDetail.dateAndTime')}</dt>
-                  <dd className="mt-1 text-base font-semibold text-neutral-950">{formatEventDate(event.starts_at, event.timezone, { weekday: 'long', month: 'long' })}</dd>
-                  <dd className="text-base text-neutral-700 [overflow-wrap:anywhere]">{formatEventTimeRange(event.starts_at, event.ends_at, event.timezone)}</dd>
-                </div>}
-                {event.doors_open_at && <div className="bg-white px-4 py-3">
-                  <dt className="flex items-center gap-2 text-sm font-semibold text-neutral-600"><Clock aria-hidden="true" className="h-4 w-4 text-brand-800" />{t('buyer.EventDetail.doorsOpen')}</dt>
-                  <dd className="mt-1 text-base font-semibold text-neutral-950">{formatEventTime(event.doors_open_at, event.timezone)}</dd>
-                </div>}
-                {(event.venue_name || event.venue_address) && <div className="bg-white px-4 py-3 sm:col-span-2">
-                  <dt className="flex items-center gap-2 text-sm font-semibold text-neutral-600"><MapPin aria-hidden="true" className="h-4 w-4 text-brand-800" />{t('buyer.EventDetail.venue')}</dt>
-                  <dd className="text-base font-semibold text-neutral-950 [overflow-wrap:anywhere]">{event.venue?.slug
-                    ? <Link to={`/venues/${event.venue.slug}`} className="inline-flex min-h-11 items-center text-brand-800 hover:underline">{event.venue_name}</Link>
-                    : event.venue_name}</dd>
-                  {(event.venue_address || event.venue_city) && (
-                    <dd className="text-base text-neutral-700 [overflow-wrap:anywhere]">{event.venue_address || event.venue_city}</dd>
-                  )}
-                  {hasDirections(event) && event.getting_there_notes && (
-                    <dd className="mt-2 rounded-xl bg-neutral-50 px-3 py-2 text-sm text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
-                      <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
-                      {event.getting_there_notes}
-                    </dd>
-                  )}
-                  {hasDirections(event) && (
-                    <dd className="mt-2">
-                      <VenueMapPreview
-                        event={event}
-                        expanded={directionsOpen && directionsTrigger === 'map'}
-                        onOpenDirections={(trigger) => {
-                          directionsReturnFocusRef.current = trigger
-                          setDirectionsTrigger('map')
-                          setDirectionsOpen(true)
-                        }}
-                        className="mb-3 mt-1"
-                      />
-                      <GetDirections
-                        event={event}
-                        open={directionsOpen}
-                        onOpenChange={(nextOpen) => {
-                          if (nextOpen) {
-                            directionsReturnFocusRef.current = null
-                            setDirectionsTrigger('button')
-                          } else {
-                            setDirectionsTrigger(null)
-                          }
-                          setDirectionsOpen(nextOpen)
-                        }}
-                        returnFocusRef={directionsReturnFocusRef}
-                      />
-                    </dd>
-                  )}
-                </div>}
-              </dl>
-              {primaryAction.actionable && <a ref={heroTicketsLink} href={`#${primaryAction.target || 'tickets'}`} onClick={openPrimaryAction} className="btn-primary event-buy mt-5 min-h-12 w-full sm:w-auto lg:hidden">{t(primaryAction.labelKey)}</a>}
-              {primaryAction.kind === 'notify' && <p className="mt-2 text-sm text-neutral-600">{t('eventActions.onSale', { date: formatEventDate(primaryAction.opensAt, event.timezone, { weekday: 'short', month: 'short', year: undefined }), time: formatEventTime(primaryAction.opensAt, event.timezone) })}</p>}
-              {primaryAction.kind === 'past' && <div className="mt-5"><button disabled className="min-h-12 w-full rounded-xl bg-neutral-200 px-6 font-semibold text-neutral-600 sm:w-auto">{t(primaryAction.labelKey)}</button><Link to="/orders/recover" className="mt-2 flex min-h-11 items-center font-semibold text-brand-800 underline">{t('buyer.EventDetail.findMyTickets')}</Link></div>}
-              <WhosGoing compact attendeeCount={event.attendee_count} attendeesPreview={event.attendees_preview} showAttendees={event.show_attendees} />
+      <div>
+        <div className={`pp-wrap ${onSale ? 'pb-4 lg:pb-16' : 'pb-12 lg:pb-16'}`}>
+          <div className="evp-grid">
+            <section data-header-band="dark" className="evp-head surface-dark">
+              {coverImage && <div aria-hidden="true" className="evp-glow"><img src={coverImage} alt="" /></div>}
+              <Link to={browseFrom} className="mb-1 flex min-h-11 w-fit items-center gap-1.5 text-base font-semibold text-brand-100 hover:text-white">
+                <ArrowLeft aria-hidden="true" className="h-4 w-4" />{t('buyer.EventDetail.allEvents')}</Link>
+              <EventTicket event={event} title={content.title} eager className="evp-ticket" data-testid="event-ticket" stub={ticketStub}>
+                {event.category && event.category !== 'other' && (
+                  <span className="tk-kind">{t(`buyer.categories.${event.category}`, { defaultValue: event.category_label || event.category })}</span>
+                )}
+                <h1 data-long={content.title?.length > 30 || undefined} className="tk-title font-display">{content.title}</h1>
+                <dl className="tk-fields">
+                  {event.starts_at && <div>
+                    <dt>{t('buyer.EventDetail.dateAndTime')}</dt>
+                    <dd className="tk-big">{formatEventDate(event.starts_at, event.timezone, { weekday: 'long', month: 'long' })}</dd>
+                    <dd>{formatEventTimeRange(event.starts_at, event.ends_at, event.timezone)}</dd>
+                  </div>}
+                  {(event.venue_name || event.venue_address) && <div className={event.doors_open_at && !(event.venue_name?.length > 36) ? 'tk-half' : undefined}>
+                    <dt>{t('buyer.EventDetail.venue')}</dt>
+                    <dd>{event.venue?.slug
+                      ? <Link to={`/venues/${event.venue.slug}`} className="tk-big">{event.venue_name}</Link>
+                      : <span className="tk-big">{event.venue_name}</span>}</dd>
+                  </div>}
+                  {event.doors_open_at && <div className={event.venue_name?.length > 36 ? undefined : 'tk-half'}>
+                    <dt>{t('buyer.EventDetail.doorsOpen')}</dt>
+                    <dd className="tk-big">{formatEventTime(event.doors_open_at, event.timezone)}</dd>
+                  </div>}
+                </dl>
+              </EventTicket>
+              {content.notice && <MachineTranslationNotice {...content.notice} className="mt-4" />}
+              {['paid', 'free'].includes(primaryAction.kind) && <p className="evp-yours">{t('public.ticket.yoursAfter')}</p>}
+              {primaryAction.kind === 'notify' && <p className="mt-3 text-base text-brand-100">{t('eventActions.onSale', { date: formatEventDate(primaryAction.opensAt, event.timezone, { weekday: 'short', month: 'short', year: undefined }), time: formatEventTime(primaryAction.opensAt, event.timezone) })}</p>}
+              {primaryAction.kind === 'past' && !wasOpen.current && <Link to="/orders/recover" className="pp-link mt-3">{t('buyer.EventDetail.findMyTickets')}</Link>}
+              {(hasDirections(event) || event.venue_address || event.venue_city) && <div className="evp-where">
+                {(event.venue_address || event.venue_city) && <p className="text-brand-100 [overflow-wrap:anywhere]">{event.venue_address || event.venue_city}</p>}
+                {hasDirections(event) && event.getting_there_notes && (
+                  <p className="mt-2 border-l-2 border-[#ffb12e] pl-3 text-base text-brand-100 whitespace-pre-line [overflow-wrap:anywhere]">
+                    <span className="font-semibold text-white">{t('directions.gettingThereLabel')}</span>{' '}
+                    {event.getting_there_notes}
+                  </p>
+                )}
+                {hasDirections(event) && <><VenueMapPreview
+                  event={event}
+                  expanded={directionsOpen && directionsTrigger === 'map'}
+                  onOpenDirections={(trigger) => {
+                    directionsReturnFocusRef.current = trigger
+                    setDirectionsTrigger('map')
+                    setDirectionsOpen(true)
+                  }}
+                  className="mb-3 mt-1"
+                />
+                <GetDirections
+                  event={event}
+                  tone="dark"
+                  open={directionsOpen}
+                  onOpenChange={(nextOpen) => {
+                    if (nextOpen) {
+                      directionsReturnFocusRef.current = null
+                      setDirectionsTrigger('button')
+                    } else {
+                      setDirectionsTrigger(null)
+                    }
+                    setDirectionsOpen(nextOpen)
+                  }}
+                  returnFocusRef={directionsReturnFocusRef}
+                /></>}
+              </div>}
+              <WhosGoing attendeeCount={event.attendee_count} showAttendees={event.show_attendees} />
             </section>
 
             {/* Sidebar - Tickets */}
-            {primaryAction.kind !== 'past' && <div
+            {(primaryAction.kind !== 'past' || wasOpen.current) && <div
               ref={ticketPanel}
               id="tickets"
               tabIndex={-1}
-              className="min-w-0 scroll-mt-24 rounded-2xl focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus lg:col-start-3 lg:row-start-1 lg:row-span-2 lg:self-stretch"
+              className="min-w-0 scroll-mt-24 rounded-2xl focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:self-stretch"
             >
-              <div className="lg:sticky lg:top-24 lg:max-h-[calc(100dvh-var(--ticket-panel-space,7rem))] lg:overflow-y-auto overscroll-contain">
+              {primaryAction.kind === 'past' ? <div className="card p-5" role="status">
+                <p className="pp-h3 font-display text-ink">{t('eventActions.ended')}</p>
+                <p className="mt-2 text-base text-neutral-700">{t('public.event.endedHere')}</p>
+                <Link to="/orders/recover" className="pp-link mt-3 text-ink">{t('buyer.EventDetail.findMyTickets')}</Link>
+              </div> : <div>
                 {showWaitlistOffer && !offerSaleUnavailable && (
                   <div className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-5">
                     <p className="text-sm font-semibold text-emerald-900">{t('buyer.EventDetail.yourTicketsAreReserved')}</p>
@@ -781,13 +825,16 @@ function EventDetailContent() {
                     {Number.isSafeInteger(waitlistOffer.all_in_price_cents) && waitlistOffer.all_in_price_cents > 0 && (
                       <p className="mt-1 text-sm font-semibold text-emerald-900">{t('buyer.EventDetail.eachFeesIncluded', { price: formatTicketPrice(waitlistOffer.all_in_price_cents) })}</p>
                     )}
-                    <button className="btn-primary mt-4 w-full" onClick={() => handleCheckout([{ ticket_type_id: waitlistOffer.ticket_type_id, quantity: waitlistOffer.quantity }], waitlistOffer)}>{t('buyer.EventDetail.claimWaitlistOffer')}</button>
+                    <PaidCheckoutGate active={offerAdminOnly && offerPaid}>
+                      <button className="btn-primary mt-4 w-full" onClick={() => handleCheckout([{ ticket_type_id: waitlistOffer.ticket_type_id, quantity: waitlistOffer.quantity }], waitlistOffer)}>{t('buyer.EventDetail.claimWaitlistOffer')}</button>
+                    </PaidCheckoutGate>
                   </div>
                 )}
                 {showWaitlistOffer && offerSaleUnavailable && <p role="status" className="mb-4 rounded-xl bg-neutral-100 p-4 text-sm text-neutral-700">{t('checkout.ticketSelectionUnavailable')}</p>}
                 {waitlistOffer?.error && <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{waitlistOffer.error}</div>}
                 {primaryAction.kind === 'waitlist' && <div id="waitlist" className="scroll-mt-24"><WaitlistForm event={event} ticketTypes={event.ticket_types} showOriginal={content.showingOriginal} accent soldOutFirst /></div>}
                 <div className="card p-3 sm:p-5">
+                  {clearedNotice}
                   {canJoinBeforeSale && <button type="button" className="btn-primary mb-3 min-h-11 w-full"
                     onClick={() => joinCheckoutWaitingRoom({ event, browseFrom })}>
                     {t('checkoutWaitingRoom.join')}
@@ -807,18 +854,19 @@ function EventDetailContent() {
                       {t('checkoutWaitingRoom.join')}
                     </button>
                   ) : event.assigned_seating ? (
-                    <SeatSelector event={event} onReserved={handleSeatCheckout} code={event.applied_code?.valid ? event.applied_code.code : null}
+                    <SeatSelector key={`seats-${round}`} event={event} onReserved={held => handleSeatCheckout(held, round)} code={event.applied_code?.valid ? event.applied_code.code : null}
                       onWaitingRoomRequired={() => {
                         clearWaitingRoomAdmission(slug)
                         joinCheckoutWaitingRoom({ event, browseFrom })
                       }} />
                   ) : event.ticket_types && event.ticket_types.length > 0 ? (
-                    primaryAction.kind === 'waitlist' ? <details><summary className="min-h-11 cursor-pointer font-semibold text-neutral-700">{t('eventActions.soldOutTypes', { count: event.ticket_types.length })}</summary><TicketTypesSection ticketTypes={event.ticket_types} onCheckout={handleCheckout} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} /></details> : <TicketTypesSection ticketTypes={event.ticket_types} onCheckout={handleCheckout} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} />
+                    primaryAction.kind === 'waitlist' ? <details><summary className="min-h-11 cursor-pointer font-semibold text-neutral-700">{t('eventActions.soldOutTypes', { count: event.ticket_types.length })}</summary><TicketTypesSection key={`tickets-${round}`} startEmpty={round > 1} event={event} ticketTypes={event.ticket_types} onCheckout={handleCheckout} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} /></details> : <TicketTypesSection key={`tickets-${round}`} startEmpty={round > 1} event={event} ticketTypes={event.ticket_types} onCheckout={handleCheckout} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} />
                   ) : (
                     <p className="text-neutral-500 text-center py-4">{t('buyer.EventDetail.noTicketsAvailable')}</p>
                   )}
-                  {!closedStatus && !event.private_preview && event.catalog_purchasable === true && event.catalog_items?.length > 0 && (
+                  {!closedStatus && !event.private_preview && extrasOnSale(event) && (
                     <EventCatalogSection
+                      key={`extras-${round}`}
                       items={event.catalog_items}
                       onCheckout={handleCatalogCheckout}
                       onDraftChange={setCatalogDraft}
@@ -833,14 +881,14 @@ function EventDetailContent() {
                     <SellerLine seller={event.seller} />
                   </div>}
                 </div>
-              </div>
+              </div>}
             </div>}
 
             {/* Main content */}
-            <div className={`min-w-0 lg:col-span-2 lg:col-start-1 lg:row-start-2${event.private_preview ? '' : ' pass-public'}`}>
+            <div className="evp-body">
               {/* Action buttons */}
               {!event.private_preview && (
-                <ChipRow role="group" ariaLabel={t('eventDetail.eventActions')} bleed="mobile" className="">
+                <ChipRow role="group" ariaLabel={t('eventDetail.eventActions')} bleed="none" className="evp-actions">
                   {event.starts_at && !closedStatus && (
                     <a
                       href={buildGoogleCalendarUrl(event)}
@@ -874,7 +922,7 @@ function EventDetailContent() {
               {/* Badges */}
               {(event.age_disclosure?.event_rule?.badge || (event.age_restriction && event.age_restriction !== 'all_ages')) && (
                 <ChipRow bleed="mobile" className="mb-6">
-                  <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-neutral-100 px-3 text-xs font-medium text-neutral-700 whitespace-nowrap">
+                  <span className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-3 text-sm font-semibold text-ink whitespace-nowrap">
                     <Users aria-hidden="true" className="h-3.5 w-3.5" />
                     {event.age_disclosure?.event_rule?.badge || ageLabels[event.age_restriction] || event.age_restriction}
                   </span>
@@ -883,58 +931,56 @@ function EventDetailContent() {
 
               {/* Description */}
               {content.description && (
-                <FadeUp><div className="mt-9 sm:mt-12">
-                  <h2 className="font-display text-2xl font-bold text-neutral-950 sm:text-3xl mb-4 mt-0">{t('buyer.EventDetail.about')}</h2>
+                <div className="mt-9 sm:mt-12">
+                  <h2 className="pp-h3 font-display mb-3 text-ink">{t('buyer.EventDetail.about')}</h2>
                   <div id="event-description" className={!descriptionExpanded && content.description.length > 600 ? 'line-clamp-6' : ''}><EventDescription text={content.description} format={design.description_format} /></div>
                   {content.description.length > 600 && <button type="button" aria-controls="event-description" aria-expanded={descriptionExpanded} onClick={() => setDescriptionExpanded(value => !value)} className="inline-flex min-h-11 items-center text-sm font-semibold text-brand-800">{t(descriptionExpanded ? 'eventActions.readLess' : 'eventActions.readMore')}</button>}
-                </div></FadeUp>
+                </div>
               )}
 
               <EventPageSections design={design} imageAssetHost={event.image_asset_host} />
 
               {event.organizer && (
-                <FadeUp>
-                  <div className="mt-9 sm:mt-12 rounded-2xl border border-neutral-200 p-5">
-                    <p className="text-xs font-semibold uppercase tracking-[0.08em] text-neutral-600">{t('buyer.EventDetail.organizer')}</p>
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-4">
-                      <div className="flex min-w-0 flex-1 items-center gap-3">
-                        {approvedImageUrl(event.organizer.logo_url, event.image_asset_host) && (
-                          <img src={event.organizer.logo_url} alt="" loading="lazy" width="48" height="48" className="h-12 w-12 shrink-0 rounded-xl object-contain" />
-                        )}
-                        <p className="min-w-0 text-lg font-bold leading-snug text-neutral-950">
-                          {event.private_preview ? (
-                            <span>
-                              {organizerName.split(' ').slice(0, -1).join(' ')}{' '}<span className="whitespace-nowrap">{organizerName.split(' ').at(-1)}
-                              {event.organizer.verified && (
-                                <BadgeCheck
-                                  aria-label={t('buyer.EventDetail.verified')}
-                                  className="ml-1.5 inline-block h-[0.95em] w-[0.95em] align-[-0.14em] text-emerald-700"
-                                />
-                              )}</span>
-                            </span>
-                          ) : (
-                            <Link to={`/organizers/${event.organizer.slug}`} className="hover:text-brand-600">
-                              {organizerName.split(' ').slice(0, -1).join(' ')}{' '}<span className="whitespace-nowrap">{organizerName.split(' ').at(-1)}
-                              {event.organizer.verified && (
-                                <BadgeCheck
-                                  aria-label={t('buyer.EventDetail.verified')}
-                                  className="ml-1.5 inline-block h-[0.95em] w-[0.95em] align-[-0.14em] text-emerald-700"
-                                />
-                              )}</span>
-                            </Link>
-                          )}
-                        </p>
-                      </div>
-                      {!event.private_preview && (
-                        <button type="button" onClick={() => marketplaceAction('follow')} aria-pressed={event.organizer.followed} className="btn-secondary inline-flex shrink-0 items-center gap-2">
-                          <UserPlus aria-hidden="true" className="h-4 w-4" />
-                          {event.organizer.followed ? t('buyer.EventDetail.following') : t('buyer.EventDetail.follow')}
-                        </button>
+                <div className="mt-9 border-t border-perforation pt-6 sm:mt-12">
+                  <p className="text-base font-semibold text-ink-muted">{t('buyer.EventDetail.organizer')}</p>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      {approvedImageUrl(event.organizer.logo_url, event.image_asset_host) && (
+                        <img src={event.organizer.logo_url} alt="" loading="lazy" width="48" height="48" className="h-12 w-12 shrink-0 rounded-xl object-contain" />
                       )}
+                      <p className="pp-h3 font-display min-w-0 text-ink">
+                        {event.private_preview ? (
+                          <span>
+                            {organizerName.split(' ').slice(0, -1).join(' ')}{' '}<span className="whitespace-nowrap">{organizerName.split(' ').at(-1)}
+                            {event.organizer.verified && (
+                              <BadgeCheck
+                                aria-label={t('buyer.EventDetail.verified')}
+                                className="ml-1.5 inline-block h-[0.95em] w-[0.95em] align-[-0.14em] text-emerald-700"
+                              />
+                            )}</span>
+                          </span>
+                        ) : (
+                          <Link to={`/organizers/${event.organizer.slug}`} className="hover:text-brand-600">
+                            {organizerName.split(' ').slice(0, -1).join(' ')}{' '}<span className="whitespace-nowrap">{organizerName.split(' ').at(-1)}
+                            {event.organizer.verified && (
+                              <BadgeCheck
+                                aria-label={t('buyer.EventDetail.verified')}
+                                className="ml-1.5 inline-block h-[0.95em] w-[0.95em] align-[-0.14em] text-emerald-700"
+                              />
+                            )}</span>
+                          </Link>
+                        )}
+                      </p>
                     </div>
-                    {event.organizer.followed && <OrganizerEmailOptIn organizationId={event.organizer.id} />}
+                    {!event.private_preview && (
+                      <button type="button" onClick={() => marketplaceAction('follow')} aria-pressed={event.organizer.followed} className="btn-secondary inline-flex shrink-0 items-center gap-2">
+                        <UserPlus aria-hidden="true" className="h-4 w-4" />
+                        {event.organizer.followed ? t('buyer.EventDetail.following') : t('buyer.EventDetail.follow')}
+                      </button>
+                    )}
                   </div>
-                </FadeUp>
+                  {event.organizer.followed && <OrganizerEmailOptIn organizationId={event.organizer.id} />}
+                </div>
               )}
 
             </div>
@@ -945,10 +991,14 @@ function EventDetailContent() {
       </div>
       {primaryAction.actionable && <>
         {/* Room for the buy bar so the last content never sits underneath it. */}
-        <div aria-hidden="true" className="h-[calc(4.5rem+env(safe-area-inset-bottom,0px))] bg-white lg:hidden" />
-        <div ref={pageEnd} aria-hidden="true" className="h-px" />
-        <MobileBuyBar priceLabel={selection.count ? t('eventActions.selection', { count: selection.count, total: formatTicketPrice(selection.totalCents) }) : buyBarPrice} targets={buyBarTargets} endMarker={pageEnd} actionTarget={primaryAction.target}
-          label={onSale && selection.count ? t(selection.totalCents === 0 ? selectedAction.key : 'eventActions.checkout', selectedAction.values) : t(primaryAction.labelKey)} onAction={barAction} />
+        {/* Phones reach the ticket panel first, so the page ends with a way back to it. */}
+        <div data-testid="event-closing-cta" className="border-t border-perforation bg-paper-deep lg:hidden">
+          <div className="pp-wrap flex flex-wrap items-center justify-between gap-x-4 gap-y-3 py-5">
+            <p className="min-w-0 text-lg font-bold text-ink">{selection.count ? t('eventActions.selection', { count: selection.count, total: formatTicketPrice(selection.totalCents) }) : closingPrice}</p>
+            <a href={`#${primaryAction.target || 'tickets'}`} onClick={closingAction} className="btn-primary event-buy min-h-12 shrink-0">
+              {picked ? t(selection.totalCents === 0 ? selectedAction.key : 'eventActions.checkout', selectedAction.values) : t(primaryAction.labelKey)}</a>
+          </div>
+        </div>
       </>}
     </div>
   )

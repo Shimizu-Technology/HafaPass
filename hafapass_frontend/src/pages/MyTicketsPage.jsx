@@ -249,7 +249,7 @@ function MyTicketsContent({ refreshSession, signOut }) {
 
   if (signedOut) {
     return (
-      <div className="public-listing-min-height bg-surface">
+      <div className="public-listing-min-height pass-public bg-paper">
         <SEO title={t('buyerAccount.myTicketsPage.myTickets')} noIndex />
         <BuyerTitleBand compact title={t('buyerAccount.myTicketsPage.myTickets')} description={t('buyerAccount.myTicketsPage.yourEventPassesAllInOnePlace')} />
         <div className="mx-auto max-w-md px-4 py-8"><div className="card p-6 sm:p-8 text-center">
@@ -307,16 +307,16 @@ function MyTicketsContent({ refreshSession, signOut }) {
   })
 
   function getStatusBadge(ticket) {
-    if (ticket.status === 'issued' && ticket.admission_allowed !== true) return <span className="inline-flex rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-900">{t('buyerAccount.myTicketsPage.entryPaused')}</span>
+    if (ticket.status === 'issued' && ticket.admission_allowed !== true) return <span>{t('buyerAccount.myTicketsPage.entryPaused')}</span>
     switch (ticket.status) {
       case 'issued':
-        return <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-brand-50 text-brand-900">{t('buyerAccount.myTicketsPage.valid')}</span>
+        return <span>{t('buyerAccount.myTicketsPage.valid')}</span>
       case 'checked_in':
-        return <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-neutral-100 text-neutral-600">{t('buyerAccount.myTicketsPage.used')}</span>
+        return <span>{t('buyerAccount.myTicketsPage.used')}</span>
       case 'cancelled':
-        return <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800">{t('buyerAccount.myTicketsPage.cancelled')}</span>
+        return <span>{t('buyerAccount.myTicketsPage.cancelled')}</span>
       case 'transferred':
-        return <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">{t('buyerAccount.myTicketsPage.transferred')}</span>
+        return <span>{t('buyerAccount.myTicketsPage.transferred')}</span>
       default:
         return null
     }
@@ -352,14 +352,14 @@ function MyTicketsContent({ refreshSession, signOut }) {
   }
 
   return (
-    <div className="public-listing-min-height bg-surface tabular-nums">
+    <div className="public-listing-min-height pass-public bg-paper tabular-nums">
       <SEO title={t('buyerAccount.myTicketsPage.myTickets')} noIndex />
       <BuyerTitleBand compact title={t('buyerAccount.myTicketsPage.myTickets')} description={t('buyerAccount.myTicketsPage.yourEventPassesAllInOnePlace')} />
-      <div className="bg-surface">
-        <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6">
+      <div>
+        <div className="pp-wrap pp-narrow pb-16 pt-6">
           {recoveryNotice}
           <InstallAppHelp />
-          <div className="mb-5 text-right"><Link to="/account/settings" className="inline-flex min-h-11 items-center text-sm font-semibold text-brand-700 underline">{t('buyerAccount.myTicketsPage.accountSettingsAndPrivacy')}</Link></div>
+          <div className="mb-5 text-right"><Link to="/account/settings" className="inline-flex min-h-11 items-center text-base font-semibold text-brand-700 underline">{t('buyerAccount.myTicketsPage.accountSettingsAndPrivacy')}</Link></div>
           <div role="tablist" aria-label={t('buyerAccount.myTicketsPage.purchaseHistory')} className="mb-6 grid w-56 max-w-full grid-cols-2 gap-1 rounded-xl border border-neutral-200 bg-neutral-100 p-1">
             {['tickets', 'orders'].map(value => <button key={value} type="button" role="tab" id={`history-${value}-tab`} aria-controls={`history-${value}-panel`} aria-selected={tab === value}
               tabIndex={tab === value ? 0 : -1}
@@ -400,8 +400,8 @@ function MyTicketsContent({ refreshSession, signOut }) {
                   {purchase.receipt_available === false && <p className="mt-2 font-semibold text-amber-900">{t('buyerAccount.myTicketsPage.checkoutNotCompleted')}</p>}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <span className="rounded-full bg-neutral-100 px-3 py-1 text-xs font-semibold text-neutral-800">{t(`buyerAccount.myTicketsPage.orderStatus.${purchase.buyer_status || purchase.status}`)}</span>
-                  {purchase.refund_pending && <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-900">{t('buyerAccount.myTicketsPage.refundPending')}</span>}
+                  <span className="rounded-full bg-neutral-100 px-3 py-1 text-sm font-semibold text-neutral-800">{t(`buyerAccount.myTicketsPage.orderStatus.${purchase.buyer_status || purchase.status}`)}</span>
+                  {purchase.refund_pending && <span className="rounded-full bg-amber-100 px-3 py-1 text-sm font-semibold text-amber-900">{t('buyerAccount.myTicketsPage.refundPending')}</span>}
                 </div>
               </div>
               <ul className="mt-4 space-y-1 text-sm text-neutral-700">{purchase.order_items.map(item => <li key={item.id}>{item.name} × {item.quantity}</li>)}</ul>
@@ -431,9 +431,9 @@ function MyTicketsContent({ refreshSession, signOut }) {
                   {offlineDirections.map(loc => (
                     <div key={loc.event_id} className="rounded-xl border border-neutral-200 bg-neutral-50 p-4">
                       {loc.venue_name && <p className="text-sm font-semibold text-neutral-900 [overflow-wrap:anywhere]">{loc.venue_name}</p>}
-                      {loc.venue_address && <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">{loc.venue_address}</p>}
+                      {loc.venue_address && <p className="text-sm text-neutral-600 [overflow-wrap:anywhere]">{loc.venue_address}</p>}
                       {loc.getting_there_notes && (
-                        <p className="mt-1.5 text-xs text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
+                        <p className="mt-1.5 text-sm text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
                           <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
                           {loc.getting_there_notes}
                         </p>
@@ -458,7 +458,7 @@ function MyTicketsContent({ refreshSession, signOut }) {
             </TicketStock>
           </div> : <div role="tabpanel" id="history-tickets-panel" aria-labelledby="history-tickets-tab">
             {tonightTickets.length > 0 && <TonightTickets tickets={tonightTickets} renderTicket={(ticket, options) => renderTicket(ticket, ticket.event, options)} />}
-            <div className="space-y-4">
+            <div className="space-y-7">
               {eventGroups.flatMap(({ event, tickets }) => tickets.filter(ticket => !pinned.has(ticket.id)).map(ticket => renderTicket(ticket, event)))}
             </div>
           </div>}

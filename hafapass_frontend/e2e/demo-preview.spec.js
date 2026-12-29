@@ -19,39 +19,41 @@ test.describe('preview-only demo-data mode', () => {
     })
     page.on('pageerror', error => pageErrors.push(error.message))
 
-    // 1. Events list shows demo banner and Copa de Marianas 2027 (demo)
-    await page.goto('/events')
+    // 1. Events list shows demo banner and Reef Cup Volleyball 2027 (demo)
+    await page.goto('/events?sample=classic')
     await expect(page.getByTestId('demo-preview-banner')).toContainText('Demo preview · fictional data')
-    await expect(page.getByRole('heading', { name: 'Copa de Marianas 2027 (demo)' })).toBeVisible()
-    await expect(page.getByRole('heading', { name: 'FD Alumni Basketball Tournament — Night 1 (demo)' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Reef Cup Volleyball 2027 (demo)' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Island Alumni Basketball Tournament — Night 1 (demo)' })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Tumon Bay Acoustic Sessions (demo)' })).toBeVisible()
 
     // 2. Event detail shows tiers, all-in pricing, selling fast, and sold out
-    await page.getByRole('link', { name: /Copa de Marianas 2027 \(demo\)/i }).click()
-    await expect(page).toHaveURL(/\/events\/copa-de-marianas-2027/)
-    await expect(page.getByRole('heading', { level: 1, name: 'Copa de Marianas 2027 (demo)' })).toBeVisible()
-    await expect(page.getByText('UOG Calvo Field House').first()).toBeVisible()
+    await page.getByRole('link', { name: /Reef Cup Volleyball 2027 \(demo\)/i }).click()
+    await expect(page).toHaveURL(/\/events\/reef-cup-2027/)
+    await expect(page.getByRole('heading', { level: 1, name: 'Reef Cup Volleyball 2027 (demo)' })).toBeVisible()
+    await expect(page.getByText('Harbor Point Arena').first()).toBeVisible()
     await expect(page.getByText('$16.75').first()).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Adult Spectator', exact: true })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Youth Spectator (Ages 5–17)', exact: true })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Child Under 5', exact: true })).toBeVisible()
-    await expect(page.getByRole('heading', { name: 'Ringside Table Seat', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Courtside Table Seat', exact: true })).toBeVisible()
 
     // 3. Select 1 Adult Spectator ticket and proceed to checkout
     await page.getByRole('button', { name: /increase quantity for adult spectator/i }).click()
     await page.getByRole('button', { name: /checkout/i }).click()
 
     // 4. Checkout shows clear payments-off notice and never loads Stripe
-    await expect(page).toHaveURL(/\/checkout\/copa-de-marianas-2027/)
+    await expect(page).toHaveURL(/\/checkout\/reef-cup-2027/)
     await expect(page.getByTestId('demo-payments-off-notice')).toContainText('Demo preview: payments are off')
     await expect(page.locator('iframe[src*="stripe"]')).toHaveCount(0)
 
     // 5. Sample order confirmation & sample ticket with QR code work cleanly
     await page.getByRole('link', { name: 'View sample confirmation' }).click()
-    await expect(page).toHaveURL(/\/orders\/demo-copa-2027\/confirmation/)
-    await expect(page.getByText('HP-DEMO-COPA27')).toBeVisible()
-    await page.getByRole('link', { name: /open ticket/i }).first().click()
-    await expect(page).toHaveURL(/\/tickets\/demo-ticket-copa-adult-1/)
+    await expect(page).toHaveURL(/\/orders\/demo-reef-cup-2027\/confirmation/)
+    await expect(page.getByText('HP-DEMO-REEF27')).toBeVisible()
+    await page.getByRole('link', { name: 'Show my tickets', exact: true }).first().click()
+    await expect(page).toHaveURL(/\/tickets\/demo-ticket-reef-cup-adult-1/)
+    // The address changes before the confirmation has left the page.
+    await expect(page.getByTestId('order-ticket')).toHaveCount(0)
     await expect(page.getByText('Avery Lindqvist', { exact: true })).toBeVisible()
     await expect(page.locator('svg').first()).toBeVisible()
 
@@ -61,10 +63,10 @@ test.describe('preview-only demo-data mode', () => {
   })
 
   test('renders multi-day pass, sold-out waitlist, pre-launch, and organizer pages', async ({ page }) => {
-    await page.goto('/events/fd-alumni-basketball-night-1')
+    await page.goto('/events/island-alumni-basketball-night-1')
     await expect(page.getByRole('heading', { name: '2-Night Tournament Pass', exact: true })).toBeVisible()
     await page.getByRole('button', { name: /view included nights/i }).click()
-    await expect(page.getByText('FD Alumni Basketball Tournament — Night 2 Finals (demo)')).toBeVisible()
+    await expect(page.getByText('Island Alumni Basketball Tournament — Night 2 Finals (demo)')).toBeVisible()
 
     await page.goto('/events/tumon-bay-acoustic-sessions')
     await expect(page.getByRole('heading', { level: 1, name: 'Tumon Bay Acoustic Sessions (demo)' })).toBeVisible()
@@ -74,8 +76,8 @@ test.describe('preview-only demo-data mode', () => {
     await expect(page.getByRole('heading', { level: 1, name: /Guam Night Market/i })).toBeVisible()
     await expect(page.getByText(/Early Bird Entry/i).first()).toBeVisible()
 
-    await page.goto('/organizers/fd-alumni-sports-committee-demo')
-    await expect(page.getByRole('heading', { level: 1, name: 'FD Alumni Sports Committee (demo)' })).toBeVisible()
+    await page.goto('/organizers/island-alumni-sports-demo')
+    await expect(page.getByRole('heading', { level: 1, name: 'Island Alumni Sports (demo)' })).toBeVisible()
   })
 })
 
@@ -88,7 +90,7 @@ for (const width of [390, 1440]) test(`public email preview flows at ${width}px`
   }
   const external = []
   page.on('request', request => { if (/onrender\.com|stripe\.com|clerk\./.test(request.url())) external.push(request.url()) })
-  await page.goto('/')
+  await page.goto('/?sample=0')
   const band = page.getByTestId('email-signup-home')
   await expect(band).toBeVisible()
   await expect(page.getByTestId('email-signup-home')).toHaveCount(1)
@@ -97,12 +99,12 @@ for (const width of [390, 1440]) test(`public email preview flows at ${width}px`
   for (const source of ['home', 'footer']) {
     const signup = page.getByTestId(`email-signup-${source}`)
     if (source === 'footer') {
-      await page.goto('/events')
+      await page.goto('/events?sample=classic')
       await shot('footer-signup', signup)
     }
     const before = await signup.boundingBox()
     await signup.getByRole('textbox').fill('preview@example.test')
-    await signup.getByRole('button', { name: 'Subscribe', exact: true }).click()
+    await signup.getByRole('button', { name: 'Email me', exact: true }).click()
     await expect(signup.getByRole('status')).toContainText('check your inbox')
     expect(Math.abs((await signup.boundingBox()).height - before.height)).toBeLessThan(1)
   }
@@ -119,7 +121,7 @@ for (const width of [390, 1440]) test(`public email preview flows at ${width}px`
   await page.getByRole('button', { name: 'Unsubscribe from all marketing' }).click()
   for (const checkbox of await page.getByRole('checkbox').all()) await expect(checkbox).not.toBeChecked()
   await shot('preferences', page.locator('main').last())
-  await page.goto('/events/copa-de-marianas-2027')
+  await page.goto('/events/reef-cup-2027')
   await page.getByRole('button', { name: 'Follow', exact: true }).click()
   const optIn = page.getByRole('checkbox', { name: 'Email me about this organizer’s events' })
   await expect(optIn).not.toBeChecked()

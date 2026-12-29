@@ -244,7 +244,9 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 
           return { left: box.left, right: box.right, top: Math.round(box.top) }
         }))
       expect(bounds).toHaveLength(4)
-      expect(new Set(bounds.map(box => box.top)).size).toBe(1)
+      // The four actions wrap to a second row on a phone; none is off to the side.
+      expect(new Set(bounds.map(box => box.top)).size).toBeLessThanOrEqual(2)
+      expect(Math.max(...bounds.map(box => box.right))).toBeLessThanOrEqual(viewport.width)
       await page.getByRole('button', { name: label, exact: true }).focus()
       const focused = await page.getByRole('button', { name: label, exact: true }).boundingBox()
       expect(focused.x).toBeGreaterThanOrEqual(0)

@@ -2,6 +2,7 @@
 // email and amount here is invented; nothing is saved anywhere. See ../README.md.
 import roleMatrix from '../../generated/roleMatrix.json'
 import { DEMO_EVENTS } from '../demoFixtures'
+import { SAMPLE_EVENTS } from '../sampleEvents'
 
 export const DEMO_STAFF_SENTINEL = 'HAFAPASS_DEMO_STAFF_SENTINEL_ISLA_2027'
 export const DEMO_STAFF_CLERK_ID = 'demo_staff_user'
@@ -117,9 +118,10 @@ function organizerEvent(source, extra = {}) {
 export function buildDemoOrganizerEvents() {
   const pick = slug => DEMO_EVENTS.find(event => event.slug === slug)
   return [
-    organizerEvent(pick('copa-de-marianas-2027'), { title: 'Isla Demo Open 2027 (demo)' }),
-    organizerEvent(pick('fd-alumni-basketball-night-1')),
+    organizerEvent(pick('reef-cup-2027'), { title: 'Reef Cup Volleyball 2027 (demo)' }),
+    organizerEvent(pick('island-alumni-basketball-night-1')),
     organizerEvent(pick('tumon-bay-acoustic-sessions'), { status: 'draft', ever_published: false, publicly_visible: false, published_at: null }),
+    organizerEvent(SAMPLE_EVENTS.find(event => event.slug === 'lantern-market'), { sales_status: { on_sale: true, reason: null, message: null } }),
   ]
 }
 
@@ -127,7 +129,7 @@ const payout = (id, status, extra = {}) => ({
   id,
   created_at: '2026-11-10T10:00:00+10:00',
   organization: { id: DEMO_ORG_ID, name: DEMO_ORGANIZATION.name },
-  event: { id: 101, title: 'Isla Demo Open 2027 (demo)' },
+  event: { id: 101, title: 'Reef Cup Volleyball 2027 (demo)' },
   settlement: { id: 8800 + id, version: 1 },
   amount_cents: 250000,
   withheld_cents: 0,
@@ -158,7 +160,7 @@ export function createDemoStaffState() {
       organization: structuredClone(DEMO_ORGANIZATION),
       profile: structuredClone(DEMO_ORGANIZER_PROFILE),
       events: buildDemoOrganizerEvents(),
-      payouts: [payout(7001, 'paid'), payout(7002, 'pending', { amount_cents: 120000, disbursement_cents: 120000, event: { id: 102, title: 'FD Alumni Basketball Night 1 (demo)' } })],
+      payouts: [payout(7001, 'paid'), payout(7002, 'pending', { amount_cents: 120000, disbursement_cents: 120000, event: { id: 102, title: 'Island Alumni Basketball Night 1 (demo)' } })],
       boxOfficeSales: [],
       scans: [],
     },

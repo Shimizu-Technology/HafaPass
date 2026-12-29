@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import i18next from 'i18next'
 import { configureEnabledLanguages, setActiveLanguage } from './locale'
-import { childTicketHref, getChildNightStatus, selectSpotlightNight, sortedChildTickets } from './passTicket'
+import { DEMO_ORDERS } from '../demo/demoFixtures'
+import { childTicketHref, getChildNightStatus, nightEnds, selectSpotlightNight, sortedChildTickets, ticketToShow } from './passTicket'
 
 const originalSupported = [...(i18next.options.supportedLngs || ['en'])]
 
@@ -109,5 +110,71 @@ describe('passTicket helpers', () => {
     expect(childTicketHref({ display_credential: 'tok/1' }, '42')).toBe('/tickets/tok%2F1?order=42')
     expect(childTicketHref({ ticket_url: '/tickets/abc?foo=1' }, '42')).toBe('/tickets/abc?foo=1&order=42')
     expect(childTicketHref({})).toBeNull()
+  })
+})
+
+describe('the ticket "Show my ticket" opens', () => {
+  const admits = ticket => ticket.status === 'issued'
+  const night = (id, day, from = '09', to = '13') => ({ id, status: 'issued', pass_child: true, event: {
+    status: 'published', timezone: 'Pacific/Guam', starts_at: `2027-01-${day}T${from}:00:00Z`, ends_at: `2027-01-${day}T${to}:00:00Z` } })
+  const pass = { id: 1, is_pass: true, pass_parent: true, child_tickets: [night(2, '08'), night(3, '15'), night(4, '22')] }
+  const shown = (tickets, now) => ticketToShow(tickets, admits, Date.parse(now))?.id ?? null
+
+  it('opens tonight, or the next night, and never one that is over', () => {
+    expect(shown([pass], '2027-01-08T10:00:00Z')).toBe(2)
+    // The first night was missed; its ticket is still issued.
+    expect(shown([pass], '2027-01-09T01:00:00Z')).toBe(3)
+    expect(shown([pass], '2027-01-15T10:00:00Z')).toBe(3)
+    expect(shown([pass], '2027-01-23T00:00:00Z')).toBeNull()
+  })
+
+  it('opens the evening once the afternoon of the same day is over', () => {
+    const twoSittings = { ...pass, child_tickets: [night(2, '08', '01', '04'), night(3, '08')] }
+    expect(shown([twoSittings], '2027-01-08T05:00:00Z')).toBe(3)
+  })
+
+  it('goes by each night of the sample pass, not by the last one', () => {
+    const [sample] = DEMO_ORDERS['9002'].tickets
+    const at = time => {
+      const now = `2027-02-${time}:00+10:00`
+      const { kind, ticket } = selectSpotlightNight(sample.child_tickets, new Date(now))
+      return [shown([sample], now), kind, ticket?.id ?? null, sample.child_tickets.map(child => getChildNightStatus(child, new Date(now)).code)]
+    }
+    expect(at('12T21:59')).toEqual([92002, 'tonight', 92002, ['tonight', 'upcoming']])
+    expect(at('12T22:01')).toEqual([92003, 'next', 92003, ['past', 'upcoming']])
+    expect(at('12T23:30')).toEqual([92003, 'next', 92003, ['past', 'upcoming']])
+    expect(at('13T00:30')).toEqual([92003, 'tonight', 92003, ['past', 'tonight']])
+    expect(at('13T22:31')).toEqual([null, null, null, ['past', 'past']])
+    expect(nightEnds([sample])).toEqual([Date.parse('2027-02-12T22:00:00+10:00'), Date.parse('2027-02-13T22:30:00+10:00')])
+  })
+
+  it('goes by the night’s own end even when its event lists the whole pass', () => {
+    const nights = [night(2, '08'), night(3, '15')]
+    nights[0].event.ticket_types = [{ is_pass: true, included_events: nights.map(child => ({ ...child.event })) }]
+    expect(shown([{ ...pass, child_tickets: nights }], '2027-01-08T13:01:00Z')).toBe(3)
+    expect(nightEnds([{ child_tickets: nights }])[0]).toBe(Date.parse('2027-01-08T13:00:00Z'))
+  })
+
+  it('keeps a night with no end time on top for as long as the door admits', () => {
+    const nights = [night(2, '08'), night(3, '09')]
+    nights[0].event.ends_at = null
+    const open = { ...pass, child_tickets: nights }
+    // Started at 09:00Z. The door takes it until 21:00Z, long after midnight on Guam.
+    for (const now of ['2027-01-08T13:01:00Z', '2027-01-08T20:59:00Z']) {
+      expect(shown([open], now)).toBe(2)
+      expect(selectSpotlightNight(nights, new Date(now)).ticket.id).toBe(2)
+      expect(getChildNightStatus(nights[0], new Date(now)).code).toBe('tonight')
+    }
+    expect(shown([open], '2027-01-08T21:01:00Z')).toBe(3)
+    expect(getChildNightStatus(nights[0], new Date('2027-01-08T21:01:00Z')).code).toBe('past')
+    expect(nightEnds([open])[0]).toBe(Date.parse('2027-01-08T21:00:00Z'))
+  })
+
+  it('leaves the choice to the holder when there is more than one to choose from', () => {
+    const now = '2027-01-08T10:00:00Z'
+    expect(shown([pass, { ...pass, id: 9 }], now)).toBeNull()
+    expect(shown([{ ...pass, admissions_per_night: 4 }], now)).toBeNull()
+    expect(shown([{ id: 7, status: 'issued' }, pass], now)).toBeNull()
+    expect(shown([{ id: 6, status: 'cancelled' }, { id: 7, status: 'issued' }, { id: 8, status: 'issued' }], now)).toBe(7)
   })
 })

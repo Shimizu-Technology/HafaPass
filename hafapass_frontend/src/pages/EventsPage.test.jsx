@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -20,7 +20,7 @@ describe('event guide filters and recovery', () => {
   it('hydrates native controls and requests from URL filters', async () => {
     mount('/events?search=music&category=dining&date=tonight&price=free&village=Hag%C3%A5t%C3%B1a&page=3')
     expect(await screen.findByText('Event page 3')).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Search events and venues' })).toHaveValue('music')
+    expect(screen.getByRole('searchbox', { name: 'Search events and venues' })).toHaveValue('music')
     expect(screen.getByRole('button', { name: 'Food & Drink', pressed: true })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'When' })).toHaveValue('tonight')
     expect(screen.getByRole('combobox', { name: 'Price' })).toHaveValue('free')
@@ -28,10 +28,33 @@ describe('event guide filters and recovery', () => {
     expect(apiClient.get).toHaveBeenLastCalledWith('/events', { params: { page: 3, per_page: 12, q: 'music', category: 'dining', window: 'tonight', price: 'free', village: 'Hagåtña' } })
   })
 
+  it('asks again, without a loading state, once a listed event ends in an open page', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.parse('2027-01-05T10:00:00Z') })
+    try {
+      const tonight = { id: 1, title: 'Reef Night', starts_at: '2027-01-05T08:00:00Z', ends_at: '2027-01-05T10:30:00Z' }
+      const later = { id: 2, title: 'Later', starts_at: '2027-01-09T08:00:00Z', ends_at: '2027-01-09T10:30:00Z' }
+      const list = events => Promise.resolve({ data: { events, meta: { current_page: 1, total_pages: 1, total_count: events.length } } })
+      apiClient.get.mockImplementation(() => list([tonight, later]))
+      mount('/events?category=dining')
+      await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+      expect(screen.getByText('Reef Night')).toBeInTheDocument()
+      let answer
+      apiClient.get.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(31 * 60_000) })
+      expect(apiClient.get).toHaveBeenCalledTimes(2)
+      expect(apiClient.get).toHaveBeenLastCalledWith('/events', { params: { page: 1, per_page: 12, category: 'dining' } })
+      expect(screen.getByText('Later')).toBeInTheDocument()
+      expect(screen.queryByRole('status', { name: 'Loading events' })).toBeNull()
+      await act(async () => { answer((await list([later]))) })
+      expect(screen.queryByText('Reef Night')).toBeNull()
+      expect(screen.getByText('Later')).toBeInTheDocument()
+    } finally { vi.useRealTimers() }
+  })
+
   it('resets search pagination while retaining the other native filters', async () => {
     mount('/events?category=dining&price=free&page=3')
     await screen.findByText('Event page 3')
-    await userEvent.type(screen.getByRole('textbox', { name: 'Search events and venues' }), 'new')
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search events and venues' }), 'new')
     await screen.findByText('Event page 1')
     expect(apiClient.get).toHaveBeenLastCalledWith('/events', { params: { page: 1, per_page: 12, q: 'new', category: 'dining', price: 'free' } })
     expect(screen.getByLabelText('Browse URL')).toHaveTextContent('search=new&category=dining&price=free')
@@ -54,7 +77,7 @@ describe('event guide filters and recovery', () => {
       ? { data: { events: [], meta: { total_count: 0 } } } : result()))
     mount('/events?search=nothing&category=dining&date=tonight&price=free&village=Hag%C3%A5t%C3%B1a')
     await screen.findByRole('heading', { name: 'No matching events' })
-    expect(screen.getByRole('textbox', { name: 'Search events and venues' })).toHaveValue('nothing')
+    expect(screen.getByRole('searchbox', { name: 'Search events and venues' })).toHaveValue('nothing')
     await userEvent.click(screen.getAllByRole('button', { name: 'Clear filters' }).at(-1))
     await screen.findByText('Event page 1')
     await waitFor(() => expect(screen.getByLabelText('Browse URL')).toHaveTextContent(/^$/))
@@ -63,10 +86,11 @@ describe('event guide filters and recovery', () => {
   it('offers hosting and hides filters for an unfiltered empty marketplace', async () => {
     apiClient.get.mockResolvedValue({ data: { events: [], meta: { total_count: 0, total_pages: 1 } } })
     mount('/events')
-    await screen.findByRole('heading', { name: 'The first events are on their way.' })
-    expect(screen.getByRole('link', { name: 'Sell tickets' })).toHaveAttribute('href', '/host')
-    expect(document.querySelector('.public-listing-min-height')).not.toBeInTheDocument()
-    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    await screen.findByRole('heading', { name: 'No public events are on sale right now.' })
+    expect(screen.getByRole('link', { name: 'Host an event' })).toHaveAttribute('href', '/host')
+    // The footer band has the one email signup.
+    expect(screen.queryByRole('textbox', { name: 'Email for event alerts' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
   })
 
@@ -78,12 +102,12 @@ describe('event guide filters and recovery', () => {
     apiClient.get.mockResolvedValue({ data: { events: [], meta: { total_count: 0 } } })
     mount(`/events?${query}`)
     await screen.findByRole('heading', { name: 'No matching events' })
-    expect(screen.getByRole('textbox', { name: 'Search events and venues' })).toBeInTheDocument()
+    expect(screen.getByRole('searchbox', { name: 'Search events and venues' })).toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Category' })).toBeInTheDocument()
-    expect(screen.queryByText('The first events are on their way.')).not.toBeInTheDocument()
+    expect(screen.queryByText('No public events are on sale right now.')).not.toBeInTheDocument()
     expect(apiClient.get).toHaveBeenCalledTimes(1)
     await userEvent.click(screen.getAllByRole('button', { name: 'Clear filters' }).at(-1))
-    await screen.findByRole('heading', { name: 'The first events are on their way.' })
+    await screen.findByRole('heading', { name: 'No public events are on sale right now.' })
     expect(screen.getByLabelText('Browse URL')).toHaveTextContent(/^$/)
   })
 
@@ -93,7 +117,7 @@ describe('event guide filters and recovery', () => {
   ])('accepts q links and canonicalizes the search URL: %s', async (query, value) => {
     mount(`/events?${query}`)
     await screen.findByText('Event page 1')
-    expect(screen.getByRole('textbox', { name: 'Search events and venues' })).toHaveValue(value)
+    expect(screen.getByRole('searchbox', { name: 'Search events and venues' })).toHaveValue(value)
     expect(apiClient.get).toHaveBeenLastCalledWith('/events', { params: { page: 1, per_page: 12, q: value } })
     expect(screen.getByLabelText('Browse URL')).toHaveTextContent(`?search=${value}`)
     expect(screen.getByLabelText('Browse URL')).not.toHaveTextContent('?q=')
@@ -105,7 +129,7 @@ describe('event guide filters and recovery', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Open next event' }))
     await waitFor(() => expect(screen.getByLabelText('Browse URL')).toHaveTextContent('?waitlist_offer=protected-fixture'))
     expect(screen.getByLabelText('Browse URL')).not.toHaveTextContent('search=')
-    expect(screen.queryByRole('textbox', { name: 'Search events and venues' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('searchbox', { name: 'Search events and venues' })).not.toBeInTheDocument()
   })
 
 })

@@ -1,3 +1,4 @@
+import i18n from '../i18n'
 import { describe, expect, it } from 'vitest'
 import parity from './__fixtures__/serviceFeeParity.json'
 import {
@@ -29,20 +30,20 @@ describe('parseHostPricing', () => {
 
 describe('fee wording', () => {
   it('describes the configured fee without inventing parts', () => {
-    expect(describeFee(launch)).toBe('5% + $1.00 per paid ticket')
-    expect(describeFee({ basisPoints: 325, flatCents: 0 })).toBe('3.25% per paid ticket')
-    expect(describeFee({ basisPoints: 0, flatCents: 75 })).toBe('$0.75 per paid ticket')
-    expect(describeFee({ basisPoints: 0, flatCents: 0 })).toBe('No fee on tickets')
+    expect(describeFee(launch, i18n.t)).toBe('5% + $1.00 per paid ticket')
+    expect(describeFee({ basisPoints: 325, flatCents: 0 }, i18n.t)).toBe('3.25% per paid ticket')
+    expect(describeFee({ basisPoints: 0, flatCents: 75 }, i18n.t)).toBe('$0.75 per paid ticket')
+    expect(describeFee({ basisPoints: 0, flatCents: 0 }, i18n.t)).toBe('No fee on tickets')
     expect(formatPercent(350)).toBe('3.5%')
   })
 })
 
 describe('input parsing', () => {
-  it.each([['25', 2500], ['12.5', 1250], ['12.50', 1250], ['$1,250.00', 125000], ['.99', 99], ['0', 0], [' 7 ', 700]])('reads %j as %i cents', (input, cents) => {
+  it.each([['25', 2500], ['12.5', 1250], ['12.50', 1250], ['$1,250.00', 125000], ['1,250', 125000], ['.99', 99], ['0', 0], [' 7 ', 700]])('reads %j as %i cents', (input, cents) => {
     expect(parsePriceInput(input)).toBe(cents)
   })
 
-  it.each([[''], ['abc'], ['-5'], ['12.345'], ['1e3'], ['10000.01'], ['.']])('rejects %j', input => {
+  it.each([[''], ['abc'], ['-5'], ['12.345'], ['1e3'], ['10000.01'], ['.'], ['12,50'], ['1,25'], ['1,2500'], ['12,500,0'], [',250'], ['25,']])('rejects %j', input => {
     expect(parsePriceInput(input)).toBeNull()
   })
 

@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Heart, Minus, Plus, ShoppingBag } from 'lucide-react'
 import { formatMoneyCents } from '../utils/money'
+import PaidCheckoutGate from './PaidCheckoutGate'
+import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
 
 const MINIMUM_CARD_CENTS = 50
 const DEFAULT_PRESET_CENTS = [1000, 2500, 5000]
@@ -26,13 +28,6 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
 
   const activeItems = useMemo(() => (Array.isArray(items) ? items : []), [items])
 
-  const emitDraft = (nextQuantities, nextDonationText) => {
-    if (!onDraftChange) return
-    onDraftChange(buildSelections(activeItems, nextQuantities, nextDonationText))
-  }
-
-  if (activeItems.length === 0) return null
-
   const hasDonations = activeItems.some(item => item.kind === 'donation')
   const hasNonDonations = activeItems.some(item => item.kind !== 'donation')
   const heading = hasDonations && hasNonDonations
@@ -43,6 +38,9 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
 
   const selections = buildSelections(activeItems, quantities, donationText)
   const selectedEntries = Object.entries(selections)
+  // The page is told what is shown here, also when a refresh changes the items.
+  const draftKey = JSON.stringify(selections)
+  useEffect(() => { onDraftChange?.(JSON.parse(draftKey)) }, [onDraftChange, draftKey])
 
   const validationErrors = {}
   activeItems.forEach(item => {
@@ -71,19 +69,21 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
     return item?.kind === 'donation'
   })
 
+  const paidAdminOnly = usePaidCheckoutAdminOnly(totalCents > 0)
+
+  if (activeItems.length === 0) return null
+
   const updateMerchQuantity = (item, delta) => {
     const cap = item.quantity_remaining == null ? 10 : Math.min(item.quantity_remaining, 10)
     const current = quantities[item.id] || 0
     const next = Math.max(0, Math.min(cap, current + delta))
     const nextQuantities = { ...quantities, [item.id]: next }
     setQuantities(nextQuantities)
-    emitDraft(nextQuantities, donationText)
   }
 
   const updateDonationAmount = (item, value) => {
     const nextDonationText = { ...donationText, [item.id]: value }
     setDonationText(nextDonationText)
-    emitDraft(quantities, nextDonationText)
   }
 
   const handleSubmit = () => {
@@ -231,16 +231,18 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
 
       {selectedEntries.length > 0 && (
         <div className="mt-3">
-          <button
-            type="button"
-            disabled={hasErrors}
-            onClick={handleSubmit}
-            className="btn-primary min-h-11 w-full text-sm disabled:opacity-50"
-          >
-            {onlyDonationsSelected
-              ? t('buyer.EventDetail.donateTotal', { total: formatMoneyCents(totalCents) })
-              : t('buyer.EventDetail.checkoutExtrasTotal', { total: formatMoneyCents(totalCents) })}
-          </button>
+          <PaidCheckoutGate active={paidAdminOnly && totalCents > 0}>
+            <button
+              type="button"
+              disabled={hasErrors}
+              onClick={handleSubmit}
+              className="btn-primary min-h-11 w-full text-sm disabled:opacity-50"
+            >
+              {onlyDonationsSelected
+                ? t('buyer.EventDetail.donateTotal', { total: formatMoneyCents(totalCents) })
+                : t('buyer.EventDetail.checkoutExtrasTotal', { total: formatMoneyCents(totalCents) })}
+            </button>
+          </PaidCheckoutGate>
           <p className="mt-1.5 text-center text-xs text-neutral-500">{t('buyer.EventDetail.noServiceFeeOnExtras')}</p>
         </div>
       )}

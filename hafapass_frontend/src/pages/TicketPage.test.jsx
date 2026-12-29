@@ -68,7 +68,7 @@ describe('ticket download recovery', () => {
       expect(screen.queryByText('Valid', { exact: true })).not.toBeInTheDocument()
       expect(screen.getAllByText(reason, { exact: false })[0]).toBeInTheDocument()
       expect(screen.queryByText('Entry QR')).not.toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Download PDF' })).toBeDisabled()
+      expect(screen.queryByRole('button', { name: 'Download PDF' })).not.toBeInTheDocument()
     })
   }
 
@@ -86,7 +86,11 @@ describe('ticket download recovery', () => {
     </Routes></MemoryRouter>)
     const download = await screen.findByRole('button', { name: 'Download PDF' })
     // Door credentials must be visible immediately rather than waiting for an animation.
-    expect(screen.getByText('Entry QR').parentElement.parentElement).toHaveStyle({ opacity: '1' })
+    const qr = screen.getByText('Entry QR')
+    expect(qr).toBeVisible()
+    for (let node = qr; node; node = node.parentElement) {
+      expect(getComputedStyle(node).opacity || '1').toBe('1')
+    }
     await userEvent.setup().click(download)
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('Use this browser ticket or contact the organizer')

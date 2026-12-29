@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 describe('preview-only demo-data mode', () => {
   afterEach(() => {
+    window.history.replaceState({}, '', '/')
+    window.sessionStorage.removeItem('hafapass_demo_sample')
     vi.unstubAllEnvs()
     vi.resetModules()
     vi.restoreAllMocks()
@@ -38,20 +40,28 @@ describe('preview-only demo-data mode', () => {
     const { default: apiClient } = await import('../api/client')
     const { DEMO_SAMPLE_ORDER_ID, DEMO_SAMPLE_PASS_ORDER_ID, DEMO_SAMPLE_TICKET_CREDENTIAL } = await import('./demoFixtures')
 
+    expect((await apiClient.get('/events')).data.meta.total_count).toBe(20)
+    for (const count of [0, 1, 3, 20]) {
+      window.history.replaceState({}, '', '/?sample=' + count)
+      const { data } = await apiClient.get('/events')
+      expect(data.meta.total_count).toBe(count)
+      if (count === 1) expect(data.events.map(event => event.slug)).toEqual(['lantern-market'])
+    }
+    window.history.replaceState({}, '', '/?sample=classic')
     const eventsRes = await apiClient.get('/events')
     expect(eventsRes.data.events.length).toBeGreaterThanOrEqual(3)
-    expect(eventsRes.data.events[0].title).toBe('Copa de Marianas 2027 (demo)')
+    expect(eventsRes.data.events[0].title).toBe('Reef Cup Volleyball 2027 (demo)')
 
-    const copaRes = await apiClient.get('/events/copa-de-marianas-2027')
-    expect(copaRes.data.venue_name).toBe('UOG Calvo Field House')
-    expect(copaRes.data.ticket_types.some(tt => tt.price_cents === 1500 && tt.all_in_price_cents === 1675)).toBe(true)
-    expect(copaRes.data.ticket_types.some(tt => tt.price_cents === 0)).toBe(true)
-    expect(copaRes.data.ticket_types.some(tt => tt.quantity_remaining === 0)).toBe(true)
+    const reefCupRes = await apiClient.get('/events/reef-cup-2027')
+    expect(reefCupRes.data.venue_name).toBe('Harbor Point Arena')
+    expect(reefCupRes.data.ticket_types.some(tt => tt.price_cents === 1500 && tt.all_in_price_cents === 1675)).toBe(true)
+    expect(reefCupRes.data.ticket_types.some(tt => tt.price_cents === 0)).toBe(true)
+    expect(reefCupRes.data.ticket_types.some(tt => tt.quantity_remaining === 0)).toBe(true)
 
-    const fdRes = await apiClient.get('/events/fd-alumni-basketball-night-1')
+    const fdRes = await apiClient.get('/events/island-alumni-basketball-night-1')
     expect(fdRes.data.ticket_types.some(tt => tt.is_pass && tt.included_events.length === 2)).toBe(true)
 
-    const orgRes = await apiClient.get('/organizers/marianas-grappling-federation-demo')
+    const orgRes = await apiClient.get('/organizers/lagoon-volleyball-club-demo')
     expect(orgRes.data.name).toContain('(demo)')
     expect(orgRes.data.events.length).toBeGreaterThan(0)
 
@@ -62,6 +72,8 @@ describe('preview-only demo-data mode', () => {
     const passOrderRes = await apiClient.get(`/orders/${DEMO_SAMPLE_PASS_ORDER_ID}`)
     expect(passOrderRes.data.tickets[0].pass_parent).toBe(true)
     expect(passOrderRes.data.tickets[0].child_tickets.length).toBe(2)
+    // Each night's ticket holds that night alone, as the API sends it.
+    for (const child of passOrderRes.data.tickets[0].child_tickets) expect(child.event).not.toHaveProperty('ticket_types')
 
     const ticketRes = await apiClient.get(`/tickets/${DEMO_SAMPLE_TICKET_CREDENTIAL}`)
     expect(ticketRes.data.scan_credential).toContain('DEMO')

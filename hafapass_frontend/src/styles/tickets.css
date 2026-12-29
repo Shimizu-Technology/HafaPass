@@ -1,0 +1,197 @@
+/* Tickets. Every event prints its own: the stock takes its color from the
+   event's poster (or a solid stock when it has none), the poster is printed on
+   it, and the red stub is always the thing you do next. */
+.tk { --hole: 4px; --pitch: 14px; --tk-ink: #032827; --tk-soft: color-mix(in srgb, var(--tk-ink) 88%, transparent); --tk-line: rgb(3 40 39 / .24); position: relative; isolation: isolate; min-width: 0; color: var(--tk-ink); container: ticket / inline-size; filter: drop-shadow(0 18px 24px rgb(0 0 0 / .34)); }
+.tk[data-stock="solid"] { --tk-soft: var(--tk-ink); }
+.tk-body { position: relative; }
+.tk-main, .tk-stub, .tk-behind { -webkit-mask-repeat: repeat-x; mask-repeat: repeat-x; -webkit-mask-size: var(--pitch) 100%; mask-size: var(--pitch) 100%; }
+.tk-main { position: relative; overflow: hidden; border-radius: 14px 14px 0 0; padding: 12px 12px 1.1rem; }
+.tk[data-stub] .tk-main, .tk[data-torn] .tk-main { -webkit-mask-image: radial-gradient(circle var(--hole) at 50% 100%, transparent 94%, #000); mask-image: radial-gradient(circle var(--hole) at 50% 100%, transparent 94%, #000); }
+.tk:not([data-stub], [data-torn]) .tk-main { border-radius: 14px; }
+.tk-paper { position: absolute; z-index: -1; inset: 0; overflow: hidden; background: var(--tk-ground, #f7f0e1); }
+.tk-main { isolation: isolate; }
+.tk-paper img { position: absolute; inset: -30%; width: 160%; height: 160%; max-width: none; object-fit: cover; filter: blur(34px) saturate(2.1); }
+.tk-paper::after { content: ""; position: absolute; inset: 0; background: url('../assets/ticket-grain.png'), repeating-linear-gradient(115deg, rgb(3 40 39 / .05) 0 1px, transparent 1px 7px); }
+.tk-paper:has(img)::after { background: url('../assets/ticket-grain.png'), repeating-linear-gradient(115deg, rgb(3 40 39 / .05) 0 1px, transparent 1px 7px), rgb(251 245 232 / .7); }
+.tk-art { aspect-ratio: 16 / 9; overflow: hidden; border-radius: 6px; }
+.tk[data-stock="solid"] .tk-art { margin: -12px -12px 0; border-radius: 0; }
+.tk-print { padding: .8rem .45rem 0; }
+.tk-kind { display: block; margin-bottom: .3rem; font-size: 1rem; font-weight: 700; }
+.tk-title { font-size: clamp(2.35rem, 11.2vw, 3.1rem); font-weight: 700; line-height: .93; letter-spacing: -.01em; text-wrap: balance; overflow-wrap: anywhere; }
+.tk-title[data-long] { font-size: clamp(1.8rem, 8vw, 2.4rem); line-height: .98; }
+.tk-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: .8rem; border-top: 1.5px solid var(--tk-line); }
+.tk-fields > div { min-width: 0; padding: .5rem .6rem .5rem 0; border-bottom: 1.5px solid var(--tk-line); }
+.tk-fields > .tk-half + .tk-half { padding-left: .8rem; border-left: 1.5px solid var(--tk-line); }
+.tk-fields > div:not(.tk-half) { grid-column: 1 / -1; }
+.tk-fields > :is(div:last-child, .tk-half) { border-bottom: 0; padding-bottom: 0; }
+.tk-fields dt { font-size: .875rem; font-weight: 600; color: var(--tk-soft); }
+.tk-fields dd { font-size: 1rem; line-height: 1.35; overflow-wrap: anywhere; }
+.tk-fields .tk-big { font-size: 1.1875rem; font-weight: 700; line-height: 1.25; }
+.tk-fields a { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.tk-fields a.tk-big { display: inline-flex; min-height: 44px; align-items: center; margin-block: -.35rem; }
+
+.tk-stub { position: relative; isolation: isolate; display: flex; width: 100%; min-height: 5rem; align-items: center; justify-content: space-between; gap: .3rem 1rem; padding: .85rem 1.1rem .8rem; border-radius: 0 0 14px 14px; background: #c9362e; color: #fff; text-align: left; -webkit-mask-image: radial-gradient(circle var(--hole) at 50% 0, transparent 94%, #000); mask-image: radial-gradient(circle var(--hole) at 50% 0, transparent 94%, #000); }
+.tk-stub b { font-size: 1.75rem; font-weight: 700; line-height: 1; }
+.tk-stub > span { font-size: 1rem; font-weight: 700; line-height: 1.3; text-align: right; }
+.tk-stub[data-quiet] { background: #e4dccb; color: #032827; }
+p.tk-stub[data-quiet] { font-size: 1.125rem; font-weight: 700; }
+a.tk-stub:focus-visible, button.tk-stub:focus-visible { outline: none; box-shadow: inset 0 0 0 3px #fff; }
+@media (hover: hover) and (pointer: fine) { a.tk-stub:hover, button.tk-stub:hover { background: #b32c25; } }
+
+/* More than one ticket: the others show behind. */
+.tk-behind { position: absolute; z-index: calc(-1 * var(--n)); inset: 0 0 auto; height: 70%; border-radius: 14px; overflow: hidden; transform: rotate(calc(var(--n) * 2.6deg)) translate(calc(var(--n) * 5px), calc(var(--n) * -7px)); transform-origin: 40% 70%; }
+.tk-behind::after { content: ""; position: absolute; inset: 0; background: rgb(3 40 39 / calc(var(--n) * .12)); }
+
+/* A used ticket is stamped, then kept. */
+.tk-stamp { width: fit-content; margin: .75rem auto; padding: .35rem .7rem .3rem; border: 3px solid currentColor; border-radius: 8px; background: rgb(251 245 232 / .92); color: #a3271f; font-size: 1.5rem; font-weight: 700; line-height: 1; transform: rotate(-9deg); text-align: center; }
+.tk-stamp small { display: block; margin-top: .2rem; font-family: theme('fontFamily.sans'); font-size: .875rem; font-weight: 700; }
+
+/* The ticket at the door: the poster gives way to the QR, which sits on plain
+   white and never moves. The poster is smaller, but all of it is there. */
+.tk.tp .tk-art { float: left; width: 9rem; margin: 0 .95rem .85rem 0; border-radius: 5px; }
+.tk.tp .tk-art:has([data-whole]) { width: 5.25rem; aspect-ratio: 4 / 5; border-radius: 0; }
+.tp .ev-cover[data-whole] { object-position: 0 0; }
+.tp .tk-print { padding: .1rem 0 0; }
+.tp .tk-title { font-size: 1.625rem; }
+.tp .tk-title[data-long] { font-size: 1.3125rem; line-height: 1.05; }
+.tp-when { margin: .35rem 0 .85rem; font-size: 1rem; font-weight: 600; line-height: 1.4; }
+.tp-pass { clear: both; overflow: hidden; border-radius: 8px; background: #fff; color: theme('colors.ink.DEFAULT'); }
+/* My tickets: the same ticket, small, with the way into it on the stub. */
+.mt .tk-title a { display: inline-block; margin-block: -.75rem; padding-block: .75rem; }
+.mt .tk-main { padding-bottom: 1.2rem; }
+.mt-who { clear: both; padding-top: .7rem; border-top: 1.5px solid var(--tk-line); font-size: 1rem; line-height: 1.45; overflow-wrap: anywhere; }
+.mt .tk-stub { min-height: 4.25rem; }
+.mt-more { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1.25rem; padding: .6rem .25rem 0; }
+/* One ticket of an order: the same stock, no poster, its stub to the right. */
+.or-tk { --hole: 4px; --pitch: 14px; --tk-ink: #032827; display: grid; grid-template-columns: minmax(0, 1fr) 7.25rem; color: var(--tk-ink); filter: drop-shadow(0 6px 10px rgb(3 40 39 / .16)); }
+.or-tk > * { position: relative; isolation: isolate; overflow: hidden; -webkit-mask-size: 100% var(--pitch); mask-size: 100% var(--pitch); -webkit-mask-repeat: repeat-y; mask-repeat: repeat-y; }
+.or-tk-main { padding: 1rem .9rem 1.05rem 1.1rem; border-radius: 12px 0 0 12px; -webkit-mask-image: radial-gradient(circle var(--hole) at 100% 50%, transparent 94%, #000); mask-image: radial-gradient(circle var(--hole) at 100% 50%, transparent 94%, #000); overflow-wrap: anywhere; }
+.or-tk-main h3 { font-size: 1.5rem; font-weight: 700; line-height: 1.05; }
+.or-tk-main p { margin-top: .3rem; font-size: 1rem; line-height: 1.4; font-weight: 500; }
+.or-tk-stub { display: grid; min-height: 5.5rem; place-items: center start; padding: .75rem .75rem .75rem 1rem; border-radius: 0 12px 12px 0; background: #c9362e; color: #fff; font-size: 1.375rem; font-weight: 700; line-height: 1.05; -webkit-mask-image: radial-gradient(circle var(--hole) at 0 50%, transparent 94%, #000); mask-image: radial-gradient(circle var(--hole) at 0 50%, transparent 94%, #000); }
+.or-tk-stub[data-quiet] { background: #e4dccb; color: #032827; }
+.or-tk-stub:focus-visible { outline: none; box-shadow: inset 0 0 0 3px #fff; }
+.or-tk-stub[data-quiet]:focus-visible { box-shadow: inset 0 0 0 3px #032827; }
+@media (hover: hover) and (pointer: fine) { a.or-tk-stub:not([data-quiet]):hover { background: #b32c25; } }
+.or-acts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 1.25rem; padding: .25rem .25rem 0; }
+.or-acts :is(button, summary) { display: inline-flex; min-height: 44px; align-items: center; gap: .45rem; font-size: 1rem; font-weight: 600; color: theme('colors.ink.DEFAULT'); }
+.or-acts summary { cursor: pointer; }
+.or-acts details[open] { flex-basis: 100%; }
+.or-acts details > div { display: flex; flex-wrap: wrap; gap: 0 1.25rem; }
+/* The top of a pass for several nights, on the same stock. */
+.tk-head { position: relative; isolation: isolate; color: var(--tk-ink, #032827); }
+.tk .tp-stub { display: block; padding: 1.35rem 1.15rem 1.25rem; background: #fffdf8; color: theme('colors.ink.DEFAULT'); }
+
+/* Wide: the stub sits at the right end, like a long concert ticket. */
+@container ticket (min-width: 34rem) {
+  .tk-body[data-stub] { display: grid; grid-template-columns: minmax(0, 1fr) 9.25rem; }
+  /* The tickets behind stop before the perforation, or they show through it. */
+  .tk[data-stub] .tk-behind { right: 11rem; height: 100%; }
+  .tk .tk-main, .tk .tk-stub { -webkit-mask-size: 100% var(--pitch); mask-size: 100% var(--pitch); -webkit-mask-repeat: repeat-y; mask-repeat: repeat-y; }
+  .tk[data-stub] .tk-main { border-radius: 14px 0 0 14px; padding: 14px 14px 1.2rem; -webkit-mask-image: radial-gradient(circle var(--hole) at 100% 50%, transparent 94%, #000); mask-image: radial-gradient(circle var(--hole) at 100% 50%, transparent 94%, #000); }
+  .tk[data-stub] .tk-stub { flex-direction: column; align-items: flex-start; justify-content: space-between; padding: 1.4rem 1rem; border-radius: 0 14px 14px 0; -webkit-mask-image: radial-gradient(circle var(--hole) at 0 50%, transparent 94%, #000); mask-image: radial-gradient(circle var(--hole) at 0 50%, transparent 94%, #000); }
+  .tk .tk-stub b { font-size: 1.875rem; }
+  .tk .tk-stub > span { text-align: left; font-size: 1.0625rem; }
+  .tk .tk-title { font-size: 3.6rem; }
+  .tk .tk-title[data-long] { font-size: 2.6rem; }
+  .tk .tk-print { padding: 1.1rem .5rem 0; }
+}
+
+/* A rack of tickets: every event in a list. The stub holds what people scan
+   for, the day and the price, in the same place on every ticket. */
+.et { --hole: 3.5px; --pitch: 12px; --tk-ink: #032827; position: relative; isolation: isolate; display: flex; width: 100%; min-width: 0; flex-direction: column; color: var(--tk-ink); border-radius: 12px; filter: drop-shadow(0 6px 10px rgb(3 40 39 / .16)); }
+.et:focus-visible { outline: 3px solid var(--focus-ring, theme('colors.focus')); outline-offset: 5px; }
+.et-main, .et-stub { position: relative; isolation: isolate; overflow: hidden; -webkit-mask-size: var(--pitch) 100%; mask-size: var(--pitch) 100%; -webkit-mask-repeat: repeat-x; mask-repeat: repeat-x; }
+.et-main { flex: 1; padding: 10px 10px 1rem; border-radius: 12px 12px 0 0; -webkit-mask-image: radial-gradient(circle var(--hole) at 50% 100%, transparent 94%, #000); mask-image: radial-gradient(circle var(--hole) at 50% 100%, transparent 94%, #000); }
+.et-stub { display: flex; min-height: 5.75rem; align-items: center; justify-content: space-between; gap: 1rem; padding: .9rem 1.1rem .8rem; border-radius: 0 0 12px 12px; -webkit-mask-image: radial-gradient(circle var(--hole) at 50% 0, transparent 94%, #000); mask-image: radial-gradient(circle var(--hole) at 50% 0, transparent 94%, #000); }
+.et-art { position: relative; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 5px; }
+.et[data-stock="solid"] .et-art { margin: -10px -10px 0; border-radius: 0; }
+.et-say { padding: .85rem .4rem 0; }
+.et-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; font-size: 1.75rem; font-weight: 700; line-height: 1; overflow-wrap: anywhere; }
+.et-meta { margin-top: .5rem; font-size: 1rem; line-height: 1.4; font-weight: 500; overflow-wrap: anywhere; }
+.et-free { margin-top: .15rem; font-weight: 700; }
+.et-tag { display: inline-block; margin-bottom: .35rem; padding: .3rem .6rem; border-radius: 6px; background: #fff; color: #032827; font-size: 1rem; font-weight: 700; line-height: 1.15; }
+.et-tag[data-tone="now"] { background: #ffb12e; }
+.et-tag[data-tone="closed"] { background: #032827; color: #fff; }
+.et-price { text-align: right; font-size: 1.25rem; font-weight: 700; line-height: 1.25; }
+.et-price small { display: block; font-size: .9375rem; font-weight: 500; }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .et-stub { transform-origin: 0 0; transition: transform 200ms cubic-bezier(.23, 1, .32, 1); }
+  .et:hover .et-stub { transform: rotate(1.4deg); }
+}
+
+/* On a phone the first ticket is whole and the rest lie flat, stub to the
+   right, so four or five fit on one screen. */
+@media (max-width: 639px) {
+  .ev-list > li + li .et { flex-direction: row; }
+  .ev-list > li + li :is(.et-main, .et-stub) { -webkit-mask-size: 100% var(--pitch); mask-size: 100% var(--pitch); -webkit-mask-repeat: repeat-y; mask-repeat: repeat-y; }
+  .ev-list > li + li .et-main { display: grid; min-width: 0; grid-template-columns: 6.25rem minmax(0, 1fr); align-content: center; gap: .5rem .75rem; padding: .8rem .75rem .8rem .85rem; border-radius: 12px 0 0 12px; background: #fffdf8; color: #032827; -webkit-mask-image: radial-gradient(circle var(--hole) at 100% 50%, transparent 94%, #000); mask-image: radial-gradient(circle var(--hole) at 100% 50%, transparent 94%, #000); }
+  .ev-list > li + li .et-main > .tk-paper { display: none; }
+  .ev-list > li + li .et-stub { width: 6.1rem; flex: none; flex-direction: column; justify-content: center; gap: .35rem; padding: .6rem .35rem; border-radius: 0 12px 12px 0; -webkit-mask-image: radial-gradient(circle var(--hole) at 0 50%, transparent 94%, #000); mask-image: radial-gradient(circle var(--hole) at 0 50%, transparent 94%, #000); }
+  .ev-list > li + li .et-say { display: contents; }
+  .ev-list > li + li .et-title { grid-column: 1 / -1; grid-row: 1; font-size: 1.3125rem; line-height: 1.05; -webkit-line-clamp: 2; }
+  .ev-list > li + li .et[data-stock] .et-art { grid-row: 2; align-self: start; margin: .15rem 0 0; border-radius: 4px; }
+  .ev-list > li + li .et-meta { grid-row: 2; margin: 0; font-size: .9375rem; line-height: 1.35; }
+  .ev-list > li + li .et-tag { margin-bottom: .2rem; padding: .2rem .45rem; font-size: .9375rem; }
+  .ev-list > li + li .et-tag:not([data-tone="now"], [data-tone="closed"]) { background: theme('colors.paper.deep'); }
+  .ev-list > li + li .ev-date { font-size: .9375rem; }
+  .ev-list > li + li .ev-date b { font-size: 2rem; }
+  .ev-list > li + li .et-price { text-align: center; font-size: 1rem; line-height: 1.15; }
+  .ev-list > li + li .et-price small { display: none; }
+}
+
+/* The narrowest phones: the poster over the words, so a venue keeps its line. */
+@media (max-width: 374px) {
+  .ev-list > li + li .et-main { grid-template-columns: minmax(0, 1fr); }
+  .ev-list > li + li .et-meta { grid-row: 3; }
+}
+
+/* One event: one long ticket. */
+@media (min-width: 900px) {
+  .et[data-size="feature"] { flex-direction: row; }
+  .et[data-size="feature"] :is(.et-main, .et-stub) { -webkit-mask-size: 100% var(--pitch); mask-size: 100% var(--pitch); -webkit-mask-repeat: repeat-y; mask-repeat: repeat-y; }
+  .et[data-size="feature"] .et-main { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); gap: 1.75rem; align-items: center; padding: 14px; border-radius: 14px 0 0 14px; -webkit-mask-image: radial-gradient(circle var(--hole) at 100% 50%, transparent 94%, #000); mask-image: radial-gradient(circle var(--hole) at 100% 50%, transparent 94%, #000); }
+  .et[data-size="feature"][data-stock="solid"] .et-art { height: 100%; margin: -14px 0 -14px -14px; aspect-ratio: auto; min-height: 20rem; height: calc(100% + 28px); }
+  .et[data-size="feature"] .et-stub { width: 14rem; flex-direction: column; justify-content: space-between; padding: 2rem 1rem; border-radius: 0 14px 14px 0; -webkit-mask-image: radial-gradient(circle var(--hole) at 0 50%, transparent 94%, #000); mask-image: radial-gradient(circle var(--hole) at 0 50%, transparent 94%, #000); }
+  .et[data-size="feature"] .et-title { font-size: 3.25rem; }
+  .et[data-size="feature"] .et-meta { margin-top: 1rem; font-size: 1.1875rem; }
+  .et[data-size="feature"] .ev-date { font-size: 1.5rem; }
+  .et[data-size="feature"] .ev-date b { font-size: 6rem; }
+  .et[data-size="feature"] .et-price { text-align: center; font-size: 1.5rem; }
+}
+
+/* The tickets being chosen, held like a hand of cards. The box keeps one
+   height so the steppers below never move. */
+.tf { padding-top: .5rem; }
+.tf-hand { position: relative; height: 13.25rem; }
+.tf-card { position: absolute; left: 50%; top: .9rem; width: 9.5rem; margin-left: -4.75rem; transform-origin: 50% 130%; filter: drop-shadow(0 5px 9px rgb(3 40 39 / .26)); }
+.tf-in { --notch: 7px; --tk-ink: #032827; position: relative; isolation: isolate; height: 11.4rem; overflow: hidden; border-radius: 9px; padding: 7px; color: var(--tk-ink); -webkit-mask: radial-gradient(circle var(--notch) at 0 8.6rem, transparent 95%, #000) left / 51% 100% no-repeat, radial-gradient(circle var(--notch) at 100% 8.6rem, transparent 95%, #000) right / 51% 100% no-repeat; mask: radial-gradient(circle var(--notch) at 0 8.6rem, transparent 95%, #000) left / 51% 100% no-repeat, radial-gradient(circle var(--notch) at 100% 8.6rem, transparent 95%, #000) right / 51% 100% no-repeat; }
+.tf-art { aspect-ratio: 16 / 9; overflow: hidden; border-radius: 4px; }
+.tf-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: .45rem .3rem 0; font-size: 1.1875rem; font-weight: 700; line-height: 1; overflow-wrap: anywhere; }
+.tf-name[data-covered] { font-size: .9375rem; }
+@media (max-width: 374px) { .tf-hand { transform: scale(.86); transform-origin: 50% 0; margin-bottom: -1.5rem; } }
+.tf-count { position: absolute; inset: 8.6rem 0 0; display: flex; align-items: center; border-top: 2px dashed rgb(3 40 39 / .35); padding-left: .6rem; background: #c9362e; color: #fff; font-size: 1.5rem; font-weight: 700; }
+.tf-card[data-tier="top"] .tk-paper { background: #032827; }
+.tf-card[data-tier="top"] .tk-paper img { display: none; }
+.tf-card[data-tier="top"] .tk-paper::after { background: url('../assets/ticket-grain.png'), linear-gradient(120deg, transparent 20%, rgb(255 217 138 / .3) 45%, transparent 62%); }
+.tf-card[data-tier="top"] .tf-in { --tk-ink: #ffd98a; }
+.tf-card[data-tier="top"] .tf-count { background: #ffd98a; color: #032827; }
+.tf-card[data-tier="free"] .tk-paper { background: #fffdf8; }
+.tf-card[data-tier="free"] .tk-paper img { display: none; }
+.tf-card[data-tier="free"] .tk-paper::after { background: url('../assets/ticket-grain.png'); }
+.tf-card[data-tier="free"] .tf-in { --tk-ink: #032827; }
+/* Under the fan, so it reads as a caption: one name a line. */
+.tf-list { margin-bottom: .5rem; text-align: center; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.tf-note { text-align: center; font-size: 1rem; line-height: 1.4; color: theme('colors.ink.muted'); }
+.tf-note[data-empty] { padding-top: 1rem; border-top: 1px solid theme('colors.perforation'); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .tf-card { transition: transform 260ms cubic-bezier(.2, .9, .3, 1.15); }
+  .tf-in { animation: tf-in 260ms cubic-bezier(.2, .9, .3, 1.1); }
+  @keyframes tf-in { from { opacity: 0; transform: translateY(46px) scale(.92); } }
+  .tk[data-tearing] .tk-stub { transform-origin: 3% 0; animation: tk-rip 520ms cubic-bezier(.45, 0, .75, .6) both; }
+  @keyframes tk-rip {
+    32% { transform: rotate(11deg); opacity: 1; animation-timing-function: cubic-bezier(.5, 0, .9, .5); }
+    100% { transform: translate(30px, 240px) rotate(38deg); opacity: 0; }
+  }
+}

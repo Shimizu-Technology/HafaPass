@@ -1,6 +1,6 @@
 import LatestEventUpdate from '../components/LatestEventUpdate'
-import { TicketTop, TicketStub } from '../components/Ticket'
-import { approvedImageUrl, focalPosition } from '../utils/eventPageDesign'
+import EventTicket from '../components/EventTicket'
+import TicketStamp from '../components/TicketStamp'
 import useTranslatedContent from '../hooks/useTranslatedContent'
 import MachineTranslationNotice from '../components/MachineTranslationNotice'
 import { useTranslation } from 'react-i18next'
@@ -13,9 +13,7 @@ import { apiErrorCodeMessage, buyerApiErrorMessage, isTimeoutError, slowConnecti
 import QRCode from '../components/QRCode'
 import PassTicketCard from '../components/PassTicketCard'
 import TicketSwitcher from '../components/TicketSwitcher'
-import useMotionOk from '../hooks/useMotionOk'
 import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion'
-import useTilt from '../hooks/useTilt'
 import SEO from '../components/SEO'
 import { formatEventDate, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
 import { checkoutBuyerIdentity, getOrderAccess, orderAccessHeaders } from '../utils/orderAccess'
@@ -130,7 +128,7 @@ function AuthenticatedTicket({ orderId }) {
   const accountReady = context?.ready && context.userId === userId && context.sessionId === sessionId
   if (!isLoaded || checkoutBuyerIdentity() !== (userId || null)
     || (userId ? !accountReady : context?.userId)) {
-    return <div className="grid min-h-[60vh] place-items-center" role="status">{t('buyerAccount.ticketPage.preparingYourAccount')}</div>
+    return <div className="grid min-h-[30rem] place-items-center" role="status">{t('buyerAccount.ticketPage.preparingYourAccount')}</div>
   }
   // Guests keep their explicit order capability; signed-in requests bind to the
   // authoritative session. A changed session remounts private state immediately.
@@ -179,7 +177,7 @@ function OrderTickets({ orderId, authContext }) {
   const position = list.findIndex(item => item.display_credential === credential)
   const sibling = item => item && { to: `/tickets/${encodeURIComponent(item.display_credential)}?order=${encodeURIComponent(orderId)}`, state: { ticketSwitch: true } }
   return (
-    <div className="min-h-dvh bg-brand-950 flex items-start justify-center px-3 sm:px-4 py-6 sm:py-8">
+    <div className="pp-full bg-brand-950 flex items-start justify-center px-3 sm:px-4 py-6 sm:py-8">
       <div className="flex w-full flex-col items-center">
         {position >= 0 && list.length > 1 && <div className="mb-4 w-full max-w-[380px] sm:max-w-sm">
           <TicketSwitcher tone="dark" position={position + 1} total={list.length} name={list[position].attendee_name}
@@ -204,7 +202,6 @@ const subscribeConnectivity = callback => {
 const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false
 
 // The keepsake lean follows a mouse only: on a phone the QR must lie flat for the scanner.
-const finePointer = () => typeof window !== 'undefined' && window.matchMedia?.('(hover: hover) and (pointer: fine)').matches === true
 
 // The other single tickets in this order, in order, for the previous/next switcher.
 const switchableTickets = order => (Array.isArray(order?.tickets) ? order.tickets : [])
@@ -227,7 +224,6 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
   const { t, i18n } = useTranslation()
   const language = i18n.resolvedLanguage || i18n.language
   const offline = useSyncExternalStore(subscribeConnectivity, isOffline, () => false)
-  const reducedMotion = usePrefersReducedMotion()
   const { credential } = useParams()
   const location = useLocation()
   const orderId = new URLSearchParams(location.search).get('order')
@@ -242,9 +238,6 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
   const [walletLoading, setWalletLoading] = useState(null)
   const [walletError, setWalletError] = useState(null)
   // A ticket reached with previous/next appears in place, without the entrance.
-  const [enter] = useState(() => !shown?.current)
-  const motionOk = useMotionOk()
-  const tilt = useTilt({ enabled: motionOk && finePointer(), max: 4 })
   const lifecycle = useRef({ active: false, generation: 0 })
   const access = useRef({ buyerId: checkoutBuyerIdentity(), auth: getApiAuthContext(), token: getOrderAccess(orderId) })
   useLayoutEffect(() => {
@@ -410,13 +403,13 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
         <Loader2 aria-hidden="true" className="w-10 h-10 text-brand-300 animate-spin" />
         <span className="sr-only">{t('buyerAccount.ticketPage.loadingTicket')}</span>
       </div>
-      : <div className="flex justify-center items-center min-h-dvh bg-brand-950">
+      : <div className="flex justify-center items-center pp-full bg-brand-950">
         <Loader2 className="w-10 h-10 text-brand-500 animate-spin" />
       </div>
   }
 
   if (error) {
-    return page('min-h-dvh bg-brand-950 px-4 py-12 text-center', (
+    return page('pp-full bg-brand-950 px-4 py-12 text-center', (
         <div className={`card p-8 max-w-md mx-auto ${framed ? 'w-full text-center' : ''}`}>
           <AlertTriangle className="w-12 h-12 text-red-400 mx-auto mb-3" />
           <h1 className="text-xl font-bold text-neutral-950 mb-3">{t('buyerAccount.ticketPage.ticketUnavailable')}</h1>
@@ -428,14 +421,14 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
           {offlineDirections.length > 0 && (
             <section aria-label={t('directions.savedVenueDirections')} className="mt-6 border-t border-neutral-200 pt-5 text-left">
               <h2 className="text-sm font-semibold text-neutral-900">{t('directions.savedVenueDirections')}</h2>
-              <p className="mt-1 text-xs text-neutral-600">{t('directions.savedDirectionsOfflineHint')}</p>
+              <p className="mt-1 text-sm text-neutral-600">{t('directions.savedDirectionsOfflineHint')}</p>
               <div className="mt-3 space-y-3">
                 {offlineDirections.map(loc => (
                   <div key={loc.event_id} className="rounded-xl border border-neutral-200 bg-neutral-50 p-3">
                     {loc.venue_name && <p className="text-sm font-semibold text-neutral-900 [overflow-wrap:anywhere]">{loc.venue_name}</p>}
-                    {loc.venue_address && <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">{loc.venue_address}</p>}
+                    {loc.venue_address && <p className="text-sm text-neutral-600 [overflow-wrap:anywhere]">{loc.venue_address}</p>}
                     {loc.getting_there_notes && (
-                      <p className="mt-1.5 text-xs text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
+                      <p className="mt-1.5 text-sm text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
                         <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
                         {loc.getting_there_notes}
                       </p>
@@ -456,7 +449,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
   const isPassParent = Boolean(ticket.pass_parent || (ticket.is_pass && !ticket.pass_child))
 
   if (isPassParent) {
-    return page('min-h-dvh bg-brand-950 flex items-start sm:items-center justify-center px-3 sm:px-4 py-6 sm:py-8', <>
+    return page('pp-full bg-brand-950 flex items-start sm:items-center justify-center px-3 sm:px-4 py-6 sm:py-8', <>
         <SEO title={t('pageTitles.ticket')} noIndex />
         <div className="w-full max-w-md">
           <LatestEventUpdate update={ticket.latest_event_update} />
@@ -484,109 +477,30 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
   const position = orderTickets.findIndex(item => item.display_credential === credential)
   const attendeeName = ticket.attendee_name || (position >= 0 ? orderTickets[position].attendee_name : null)
 
-  return page('min-h-dvh bg-brand-950 flex items-start sm:items-center justify-center px-3 sm:px-4 py-6 sm:py-8', <>
+  return page('pp-full bg-brand-950 flex items-start sm:items-center justify-center px-3 sm:px-4 py-6 sm:py-8', <>
       <SEO title={t('pageTitles.ticket')} noIndex />
-      <div className={`w-full max-w-[380px] sm:max-w-sm${enter && !reducedMotion ? ' ticket-card-enter' : ''}`}>
+      <div className="w-full max-w-[25rem]">
         <LatestEventUpdate update={ticket.latest_event_update} />
         {['postponed', 'cancelled'].includes(event.status) && (
           <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
             <strong className="capitalize">{t('buyerAccount.ticketPage.event', { status: t(`buyerAccount.ticketPage.eventStatus.${event.status}`, { defaultValue: event.status }) })}</strong>{t('buyerAccount.ticketPage.keepThisTicketAndWatchYourEmailFor')}</div>
         )}
         {ticket.event_change_refund_contact_support && <TransferredRefundSupport />}
-        {!ticket.admission_allowed && !['postponed', 'cancelled'].includes(event.status) && (
+        {!ticket.admission_allowed && ticket.status !== 'checked_in' && !['postponed', 'cancelled'].includes(event.status) && (
           <div className="mb-4 rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-900">
             <strong>{t('buyerAccount.ticketPage.ticketUnavailable2')}</strong> {ticket.admission_block_reason || t('buyerAccount.ticketPage.thisTicketIsNotCurrentlyValidForEntry')}
           </div>
         )}
-        {/* Main Ticket Card */}
-        <div className="wallet-tilt" {...tilt.handlers}>
-        <div ref={tilt.ref} className="ticket wallet-ticket">
-          <TicketTop className="overflow-hidden">
-          {motionOk && finePointer() && <span aria-hidden="true" className="wallet-foil"><span ref={tilt.sheenRef} /></span>}
-          {/* Cover image banner */}
-          {approvedImageUrl(event.cover_image_url, event.image_asset_host) && (
-            <div className="aspect-video overflow-hidden relative">
-              <img
-                src={event.cover_image_url}
-                alt={eventContent.title}
-                className="w-full h-full object-cover"
-                style={{ objectPosition: focalPosition(event.page_customization) }}
-              />
-            </div>
-          )}
-
-          {/* Status Badge */}
-          <div className={`px-4 py-2.5 ${status.bg} ${status.border} border-b text-center`}>
-            <span className={`inline-flex items-center gap-2 text-sm font-semibold ${status.text}`}>
-              <span className={`w-2 h-2 rounded-full ${status.dot}`} />
-              {status.label}
-            </span>
-            {ticket.status === 'checked_in' && ticket.checked_in_at && (
-              <span className={`block text-xs ${status.text} opacity-75 mt-0.5`}>{t('buyerAccount.ticketPage.checkedInAt', { time: formatTime(ticket.checked_in_at) })}</span>
-            )}
-          </div>
-
-          {ticket.pass_child && ticket.parent_pass?.ticket_type_name && (
-            <div className="px-4 pt-4 text-center">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-brand-200 bg-brand-50 px-3 py-1 text-xs font-semibold text-brand-900">
-                <Sparkles aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                {t('buyerAccount.ticketPage.partOfPass', { name: ticket.parent_pass.ticket_type_name })}
-              </span>
-            </div>
-          )}
-
-          {/* QR Code Section */}
-          {showCredential ? <div
-            className="px-4 sm:px-6 pt-6 pb-4 flex flex-col items-center"
-            style={{ opacity: 1 }}
-          >
-            <ScreenWakeLock />
-            <div className="bg-white p-3 rounded-xl border border-neutral-100 shadow-sm">
-              <QRCode value={ticket.scan_credential} size={280} className="block w-full max-w-[17.5rem] h-auto" />
-            </div>
-            <p className="mt-2 text-sm text-content-muted tabular-nums break-all text-center select-all">{t('buyerAccount.ticketPage.ticketHPT', { id: ticket.id })}</p>
-          </div> : (
-            <div className="px-6 py-8 text-center">
-              <AlertTriangle className="mx-auto mb-2 h-8 w-8 text-neutral-400" />
-              <p className="text-sm font-medium text-neutral-700">{t('buyerAccount.ticketPage.entryCodeUnavailable')}</p>
-              <p className="mt-1 text-sm text-neutral-500">{ticket.admission_allowed === true
-                ? t('buyerAccount.ticketPage.openThisTicketFromYourSecureOrderConfirmation')
-                : ticket.admission_block_reason || t(`buyerAccount.ticketPage.entryState.${ticket.status}`, { defaultValue: t('buyerAccount.ticketPage.thisTicketIsNotCurrentlyValidForEntry') })}</p>
-            </div>
-          )}
-
-          {/* Who and what, readable at arm's length for door staff. */}
-          <div className="px-4 pb-5 text-center sm:px-6">
-            <p className="font-display text-2xl font-bold leading-tight text-neutral-950 [overflow-wrap:anywhere]">{ticket_type.name}</p>
-            {attendeeName && <p className="mt-1 text-xl font-semibold text-neutral-800 [overflow-wrap:anywhere]">{attendeeName}</p>}
-            {ticket.seat && <p className="mt-1 text-lg font-semibold text-brand-800">{ticket.seat.display_label}</p>}
-            {ticket.age_disclosure && (
-              <div className="mt-2.5 flex justify-center">
-                <TicketAgeNotice disclosure={ticket.age_disclosure} align="center" />
-              </div>
-            )}
-            {showCredential && <p className="mt-4 flex items-center justify-center gap-2 rounded-xl bg-amber-50 px-4 py-3 text-left text-base font-medium text-amber-950">
-              <Sun aria-hidden="true" className="h-5 w-5 shrink-0" />{t('buyerAccount.ticketPage.brightnessTip')}
-            </p>}
-          </div>
-
-          </TicketTop>
-          <TicketStub>
-
-          {/* Event Details */}
-          <div className="px-4 sm:px-6 py-5 space-y-3">
-            <div>
-              <h1 className="font-display text-lg font-bold text-neutral-900">{eventContent.title}</h1>
-              <MachineTranslationNotice {...eventContent.notice} />
-              {ticket.seat?.obstructed_view && <p className="mt-1 text-sm text-amber-700">{t('buyerAccount.ticketPage.obstructedView')}{ticket.seat.view_note ? `: ${ticket.seat.view_note}` : ''}</p>}
-            </div>
-
+        {/* The event's own ticket. Nothing on it moves: the QR has to scan. */}
+        <EventTicket event={event} title={eventContent.title} eager className="tp" data-testid="ticket-card"
+          stub={<div className="tk-stub tp-stub">
+            {ticket.seat?.obstructed_view && <p className="mb-3 text-base text-amber-800">{t('buyerAccount.ticketPage.obstructedView')}{ticket.seat.view_note ? `: ${ticket.seat.view_note}` : ''}</p>}
             <div className="space-y-2.5">
               <div className="flex items-start gap-2.5">
-                <Calendar className="w-4 h-4 text-neutral-400 mt-0.5 flex-shrink-0" />
+                <Calendar className="w-4 h-4 text-neutral-600 mt-0.5 flex-shrink-0" />
                 <div>
-                  <p className="text-sm text-neutral-700 font-sans">{formatDate(event.starts_at)}</p>
-                  <p className="text-sm text-neutral-500 font-sans">
+                  <p className="text-base font-semibold text-neutral-900 font-sans">{formatDate(event.starts_at)}</p>
+                  <p className="text-sm text-neutral-700 font-sans">
                     {formatEventTimeRange(event.starts_at, event.ends_at, event.timezone)}
                   </p>
                 </div>
@@ -594,14 +508,14 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
 
               {(event.venue_name || event.venue_address) && (
                 <div className="flex items-start gap-2.5">
-                  <MapPin className="w-4 h-4 text-neutral-400 mt-0.5 flex-shrink-0" />
+                  <MapPin className="w-4 h-4 text-neutral-600 mt-0.5 flex-shrink-0" />
                   <div className="min-w-0 flex-1">
-                    {event.venue_name && <p className="text-sm text-neutral-700 font-sans [overflow-wrap:anywhere]">{event.venue_name}</p>}
+                    {event.venue_name && <p className="text-base font-semibold text-neutral-900 font-sans [overflow-wrap:anywhere]">{event.venue_name}</p>}
                     {event.venue_address && (
-                      <p className="text-sm text-neutral-500 font-sans [overflow-wrap:anywhere]">{event.venue_address}</p>
+                      <p className="text-sm text-neutral-700 font-sans [overflow-wrap:anywhere]">{event.venue_address}</p>
                     )}
                     {hasDirections(event) && event.getting_there_notes && (
-                      <p className="mt-1.5 rounded-lg bg-neutral-50 px-2.5 py-1.5 text-xs text-neutral-700 font-sans whitespace-pre-line [overflow-wrap:anywhere]">
+                      <p className="mt-1.5 rounded-lg bg-neutral-50 px-2.5 py-1.5 text-sm text-neutral-700 font-sans whitespace-pre-line [overflow-wrap:anywhere]">
                         <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
                         {event.getting_there_notes}
                       </p>
@@ -617,17 +531,15 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
 
               {event.doors_open_at && (
                 <div className="flex items-center gap-2.5">
-                  <Clock className="w-4 h-4 text-neutral-400 flex-shrink-0" />
-                  <p className="text-sm text-neutral-500 font-sans">{t('buyerAccount.ticketPage.doorsOpenAt', { time: formatTime(event.doors_open_at) })}</p>
+                  <Clock className="w-4 h-4 text-neutral-600 flex-shrink-0" />
+                  <p className="text-sm text-neutral-700 font-sans">{t('buyerAccount.ticketPage.doorsOpenAt', { time: formatTime(event.doors_open_at) })}</p>
                 </div>
               )}
             </div>
             <SellerLine seller={ticket.seller} className="mt-3 font-sans" />
 
-          </div>
-
           {/* Action Buttons: one tap to a wallet, or a printable PDF. */}
-          <div className="px-4 sm:px-6 pb-5 space-y-2.5">
+          <div className="mt-5 space-y-2.5">
             {walletError && <p role="alert" className="text-center text-sm text-red-700">{walletError}</p>}
             {(wallets.apple || wallets.google) && (
               <div className={`grid grid-cols-1 gap-2 ${wallets.apple && wallets.google ? 'sm:grid-cols-2' : ''}`}>
@@ -641,10 +553,10 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
                 )}
               </div>
             )}
-            {/* Download PDF */}
-            <button
+            {/* Download PDF: only for a ticket that still gets someone in. */}
+            {showCredential && <button
               onClick={handleDownload}
-              disabled={downloading || !showCredential}
+              disabled={downloading}
               className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl min-h-12 bg-action-teal hover:bg-action-teal-hover text-content-inverse text-base font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
             >
               {downloading ? (
@@ -653,7 +565,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
                 <Download aria-hidden="true" className="w-5 h-5" />
               )}
               <span>{downloading ? t('buyerAccount.ticketPage.generating') : t('buyerAccount.ticketPage.downloadPDF')}</span>
-            </button>
+            </button>}
             {downloadError && <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">{downloadError}</p>}
             {showCredential && !downloadError && <p className="text-center text-sm text-neutral-600">{t('buyerAccount.ticketPage.saveForWeakSignal')}</p>}
 
@@ -668,20 +580,60 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
               </button>
             )}
             {typeof navigator !== 'undefined' && navigator.share && (
-              <p className="text-center text-sm text-neutral-500">{t('buyerAccount.ticketPage.sharingDoesNotTransfer')}</p>
+              <p className="text-center text-sm text-neutral-700">{t('buyerAccount.ticketPage.sharingDoesNotTransfer')}</p>
             )}
 
           </div>
 
-          {/* Footer */}
-          <div className="px-4 sm:px-6 py-3 bg-neutral-50 text-center border-t border-neutral-100">
-            <p className="text-sm text-content-muted font-sans">
-              {showCredential ? t('buyerAccount.ticketPage.presentThisQRCodeAtTheDoor') : t('buyerAccount.ticketPage.thisTicketHasNoActiveEntryCode')}
-            </p>
+          </div>}>
+          <h1 data-long={eventContent.title?.length > 30 || undefined} className="tk-title font-display">{eventContent.title}</h1>
+          <MachineTranslationNotice {...eventContent.notice} />
+          <p className="tp-when">{formatEventDate(event.starts_at, event.timezone, { weekday: 'short', year: undefined })} · {formatTime(event.starts_at)}{event.venue_name && <><br />{event.venue_name}</>}</p>
+
+          <div className="tp-pass">
+            <div className={`px-4 py-2 ${status.bg} ${status.border} border-b text-center`}>
+              <span className={`inline-flex items-center gap-2 text-base font-semibold ${status.text}`}>
+                <span className={`w-2 h-2 rounded-full ${status.dot}`} />
+                {status.label}
+              </span>
+              {ticket.status === 'checked_in' && ticket.checked_in_at && (
+                <span className={`block text-sm ${status.text}`}>{t('buyerAccount.ticketPage.checkedInAt', { time: formatTime(ticket.checked_in_at) })}</span>
+              )}
+            </div>
+            {showCredential ? <div className="flex flex-col items-center p-4 pb-3">
+              <ScreenWakeLock />
+              <QRCode value={ticket.scan_credential} size={280} className="block w-full max-w-[17.5rem] h-auto" />
+              <p className="mt-2 text-sm text-content-muted tabular-nums break-all text-center select-all">{t('buyerAccount.ticketPage.ticketHPT', { id: ticket.id })}</p>
+            </div> : (
+              <div className="px-6 py-7 text-center">
+                {ticket.status === 'checked_in' ? <TicketStamp event={event} ticket={ticket} />
+                  : <p className="text-lg font-semibold text-neutral-900">{t('buyerAccount.ticketPage.entryCodeUnavailable')}</p>}
+                <p className="mt-1 text-base text-neutral-700">{ticket.admission_allowed === true
+                  ? t('buyerAccount.ticketPage.openThisTicketFromYourSecureOrderConfirmation')
+                  : ticket.admission_block_reason || t(`buyerAccount.ticketPage.entryState.${ticket.status}`, { defaultValue: t('buyerAccount.ticketPage.thisTicketIsNotCurrentlyValidForEntry') })}</p>
+              </div>
+            )}
           </div>
-          </TicketStub>
-        </div>
-        </div>
+
+          {/* Who and what, readable at arm's length for door staff. */}
+          <div className="mt-4 text-center">
+            <p className="font-display text-2xl font-bold leading-tight [overflow-wrap:anywhere]">{ticket_type.name}</p>
+            {attendeeName && <p className="mt-1 text-xl font-semibold [overflow-wrap:anywhere]">{attendeeName}</p>}
+            {ticket.seat && <p className="mt-1 text-lg font-semibold">{ticket.seat.display_label}</p>}
+            {ticket.status !== 'checked_in' && <TicketStamp event={event} ticket={ticket} />}
+            {ticket.pass_child && ticket.parent_pass?.ticket_type_name && <p className="mt-1 flex items-center justify-center gap-1.5 text-base font-semibold">
+              <Sparkles aria-hidden="true" className="h-4 w-4 shrink-0" />{t('buyerAccount.ticketPage.partOfPass', { name: ticket.parent_pass.ticket_type_name })}
+            </p>}
+            {ticket.age_disclosure && (
+              <div className="mt-2.5 flex justify-center rounded-lg bg-white/90 p-2 text-ink">
+                <TicketAgeNotice disclosure={ticket.age_disclosure} align="center" />
+              </div>
+            )}
+          </div>
+        </EventTicket>
+        {showCredential && <p className="mt-4 flex items-center justify-center gap-2 text-base font-medium text-brand-100">
+          <Sun aria-hidden="true" className="h-5 w-5 shrink-0" />{t('buyerAccount.ticketPage.brightnessTip')}
+        </p>}
 
         {/* Add to Home Screen */}
         <AddToHomeScreenInstructions />

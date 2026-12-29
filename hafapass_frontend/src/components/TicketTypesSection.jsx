@@ -10,6 +10,8 @@ import { formatTicketPrice, ticketPriceCents, ticketAllInCents, ticketServiceFee
 import { formatScheduleTime, getServerNow } from '../utils/serverClock'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate } from '../utils/eventTime'
 import { AgeBadge, PassAgeNotice } from './AgeDisclosureBadge'
+import TicketFan from './TicketFan'
+import { readPicks } from '../utils/ticketPicks'
 
 // Rows and the buy button lead with all-in prices (ticket + the buyer's
 // service fee), with the breakdown as a smaller secondary line.
@@ -17,9 +19,9 @@ import { AgeBadge, PassAgeNotice } from './AgeDisclosureBadge'
 // ones only for platform admins.
 // `showOriginal` follows the event page's "Show original" switch for
 // machine-translated ticket names.
-export default function TicketTypesSection({ ticketTypes = [], onCheckout, showOriginal = false, showTranslationNotice = true, onSelectionChange, primaryAction, onPrimaryAction }) {
+export default function TicketTypesSection({ event, ticketTypes = [], onCheckout, showOriginal = false, showTranslationNotice = true, onSelectionChange, primaryAction, onPrimaryAction, startEmpty = false }) {
   const { t } = useTranslation()
-  const [quantities, setQuantities] = useState({})
+  const [quantities, setQuantities] = useState(() => startEmpty ? {} : readPicks(event))
   const [expandedPasses, setExpandedPasses] = useState({})
 
   const togglePassSchedule = (id) => setExpandedPasses(prev => ({ ...prev, [id]: !prev[id] }))
@@ -40,16 +42,19 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
   })
   const totalSelected = lineItems.reduce((sum, item) => sum + item.quantity, 0)
   const totalCents = totalSelected ? ticketTypes.reduce((sum, tt) => sum + (getClampedQty(tt) * ticketAllInCents(tt)), 0) : 0
-  const paidAdminOnly = usePaidCheckoutAdminOnly(totalCents > 0)
+  const paidAdminOnly = usePaidCheckoutAdminOnly(totalCents > 0) && totalCents > 0
+  // Told to the page, so its other buttons can't skip the rule below.
+  const [blocked, setBlocked] = useState(false)
 
   const handleCheckout = () => {
-    if (lineItems.length > 0) onCheckout(lineItems)
+    if (!lineItems.length) return
+    onCheckout(lineItems)
   }
 
   const selectionKey = JSON.stringify(lineItems)
   useEffect(() => {
-    onSelectionChange?.({ lineItems: JSON.parse(selectionKey), count: totalSelected, totalCents })
-  }, [onSelectionChange, selectionKey, totalSelected, totalCents])
+    onSelectionChange?.({ lineItems: JSON.parse(selectionKey), count: totalSelected, totalCents, blocked })
+  }, [onSelectionChange, selectionKey, totalSelected, totalCents, blocked])
   const submitAction = selectionAction({ count: totalSelected, totalCents, formattedTotal: formatPrice(totalCents) })
 
   const daysUntil = (dateStr) => {
@@ -60,10 +65,10 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
 
   return (
     <div className="tabular-nums">
-      <h2 className="font-display text-2xl font-bold text-neutral-950 mb-4">{t('eventActions.tickets')}</h2>
+      <h2 className="pp-h3 font-display mb-2 text-ink">{t('eventActions.tickets')}</h2>
       {primaryAction?.kind === 'notify' && <p className="mb-4 text-sm text-neutral-700">{t('eventActions.salesOpen', { date: formatEventDate(primaryAction.opensAt, ticketTypes[0]?.pricing_schedule?.timezone) })}</p>}
       {primaryAction?.kind === 'notify' && <button type="button" className="btn-primary event-buy mb-4 min-h-12 w-full" onClick={onPrimaryAction}>{t(primaryAction.labelKey)}</button>}
-      <div className="space-y-3">
+      <div className="divide-y divide-perforation">
         {ticketTypes.map(tt => {
           const saleUnavailable = isTicketSaleUnavailable(tt)
           const available = remainingTickets(tt) ?? 0
@@ -107,21 +112,21 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
 
 
           return (
-            <TranslatedTicketContent key={tt.id} record={tt} showOriginal={showOriginal}>{content => <div data-selected={qty > 0 ? 'true' : 'false'} className={`rounded-xl border p-4 transition-[border-color,background-color,box-shadow] duration-200 ease-out-strong ${qty > 0 ? 'border-brand-600 bg-brand-50/25 shadow-soft ring-1 ring-brand-500/20' : 'border-neutral-200 bg-white'}`}>
-              <div className="flex flex-col gap-3">
-                <div className="min-w-0 w-full sm:flex-1">
+            <TranslatedTicketContent key={tt.id} record={tt} showOriginal={showOriginal}>{content => <div data-selected={qty > 0 ? 'true' : 'false'} className={`-mx-3 px-3 py-4 transition-colors duration-200 ${qty > 0 ? 'bg-paper' : ''}`}>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-3">
+                <div className="min-w-0 flex-[1_1_9.5rem]">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="font-medium text-neutral-900 break-words max-w-full">{content.name}</h3>
+                    <h3 className="text-lg font-semibold leading-snug text-ink break-words max-w-full">{content.name}</h3>
                     {tt.is_pass && tt.included_events?.length > 0 && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-brand-200 bg-brand-50 px-2.5 py-0.5 text-xs font-semibold text-brand-900">
+                      <span className="inline-flex items-center gap-1 rounded-full border border-brand-200 bg-brand-50 px-2.5 py-0.5 text-sm font-semibold text-brand-900">
                         <Sparkles aria-hidden="true" className="h-3 w-3" />
                         {t('buyer.TicketTypesSection.multiNightPass', { count: tt.included_events.length })}
                       </span>
                     )}
                     {saleUnavailable && qty > 0 ? (
-                      <span role="status" className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-700">{t('checkout.ticketSelectionUnavailable')}</span>
+                      <span role="status" className="rounded-full bg-neutral-100 px-2 py-0.5 text-sm font-medium text-neutral-700">{t('checkout.ticketSelectionUnavailable')}</span>
                     ) : soldOut && (
-                      <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${opensAt ? 'bg-amber-50 text-amber-900' : 'bg-neutral-100 text-neutral-700'}`}>{unavailableLabel}</span>
+                      <span className={`text-sm px-2 py-0.5 rounded-full font-medium ${opensAt ? 'bg-amber-50 text-amber-900' : 'bg-neutral-100 text-neutral-700'}`}>{unavailableLabel}</span>
                     )}
                   </div>
                   {content.description && <p className="text-sm text-neutral-600 mt-0.5 break-words">{content.description}</p>}
@@ -141,7 +146,7 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
                         aria-expanded={Boolean(expandedPasses[tt.id])}
                         aria-controls={`pass-nights-${tt.id}`}
                         onClick={() => togglePassSchedule(tt.id)}
-                        className="flex min-h-11 w-full items-center justify-between gap-2 text-left text-xs font-semibold text-brand-800 hover:text-brand-950"
+                        className="flex min-h-11 w-full items-center justify-between gap-2 text-left text-sm font-semibold text-brand-800 hover:text-brand-950"
                       >
                         <span>
                           {expandedPasses[tt.id]
@@ -154,7 +159,7 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
                         />
                       </button>
                       {expandedPasses[tt.id] && (
-                        <ul id={`pass-nights-${tt.id}`} className="mt-2 space-y-1.5 border-t border-neutral-200/80 pt-2 text-xs text-neutral-700">
+                        <ul id={`pass-nights-${tt.id}`} className="mt-2 space-y-1.5 border-t border-neutral-200/80 pt-2 text-sm text-neutral-700">
                           {tt.included_events.map(night => (
                             <li key={night.id} className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
                               <span className="flex flex-wrap items-center gap-1.5 font-medium text-neutral-900 [overflow-wrap:anywhere]">
@@ -183,14 +188,14 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
                           {t(schedule ? 'pricing.scheduledPrice' : 'pricing.currentPrice', { name: activeTier.name, price: formatPrice(currentPrice) })}
                         </p>
                         {hasDiscount && (
-                          <p className="text-xs text-neutral-600 line-through">{formatPrice(regularPrice)}</p>
+                          <p className="text-sm text-neutral-600 line-through">{formatPrice(regularPrice)}</p>
                         )}
                       </div>
                     ) : (
-                      <p className="text-sm font-semibold text-neutral-900">{formatPrice(currentPrice)}</p>
+                      <p className="text-lg font-bold text-ink">{formatPrice(currentPrice)}</p>
                     )}
                     {feeCents > 0 && (
-                      <p className="text-xs text-neutral-500">
+                      <p className="text-sm text-neutral-600">
                         {t('pricing.ticketPlusFee', { price: formatTicketPrice(basePrice), fee: formatTicketPrice(feeCents) })}
                       </p>
                     )}
@@ -200,13 +205,13 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
                   {tt.active_tier && (
                     <div className="mt-1.5 space-y-0.5">
                       {tt.active_tier.tier_type === 'quantity_based' && tt.active_tier.remaining != null && tt.active_tier.remaining <= 20 && (
-                        <p className="text-xs text-amber-600 font-medium flex items-center gap-1">
+                        <p className="text-sm text-amber-800 font-medium flex items-center gap-1">
                           <Zap className="w-3 h-3" />
                           {t('pricing.onlyLeft', { count: tt.active_tier.remaining })}
                         </p>
                       )}
                       {!schedule && tt.active_tier.tier_type === 'time_based' && tt.active_tier.ends_at && daysUntil(tt.active_tier.ends_at) <= 7 && (
-                        <p className="text-xs text-amber-600 font-medium flex items-center gap-1">
+                        <p className="text-sm text-amber-800 font-medium flex items-center gap-1">
                           <Clock className="w-3 h-3" />
                           {t('pricing.endsIn', { count: daysUntil(tt.active_tier.ends_at) })}
                         </p>
@@ -216,20 +221,20 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
 
                   {/* Next tier info */}
                   {(!schedule || (activeTier?.tier_type === 'quantity_based' && !nextWindow)) && nextTierPrice !== null && !(hasDiscount && nextTierPrice === regularPrice) && (
-                    <p className="text-xs text-neutral-600 mt-1">
+                    <p className="text-sm text-neutral-600 mt-1">
                       {t('pricing.regularPrice', { price: formatPrice(nextTierPrice) })}
                     </p>
                   )}
-                  {transitionDate && <p className="mt-1 text-xs text-neutral-700">
+                  {transitionDate && <p className="mt-1 text-sm text-neutral-700">
                     {t(transitionKey, { date: transitionDate, price: followingPrice })}
                   </p>}
-                  {salesClose && <p className="mt-1 text-xs text-neutral-700">
+                  {salesClose && <p className="mt-1 text-sm text-neutral-700">
                     {t('pricing.salesClose', { date: formatScheduleTime(salesClose, schedule.timezone) })}
                   </p>}
                 </div>
 
                 {(!soldOut || (saleUnavailable && qty > 0)) && (
-                  <div className="flex shrink-0 items-center gap-3 self-end">
+                  <div className="relative ml-auto flex shrink-0 items-center gap-1">
                     <button
                       onClick={() => setQty(tt.id, qty - 1)}
                       disabled={qty === 0}
@@ -245,6 +250,10 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
                     >
                       <Plus aria-hidden="true" className="w-5 h-5" />
                     </button>
+                    {/* Why plus stopped. It hangs under the buttons so nothing moves. */}
+                    <p aria-live="polite" className="absolute right-0 top-full mt-0.5 whitespace-nowrap text-sm text-neutral-700 max-[374px]:w-24 max-[374px]:whitespace-normal max-[374px]:text-right max-[374px]:leading-tight max-[374px]:right-full max-[374px]:top-1/2 max-[374px]:mr-3 max-[374px]:mt-0 max-[374px]:-translate-y-1/2">
+                      {!saleUnavailable && qty > 0 && qty >= maxQty && t(maxQty >= available ? 'public.ticket.lastOnes' : 'public.ticket.limit', { count: maxQty })}
+                    </p>
                   </div>
                 )}
               </div>
@@ -253,12 +262,15 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
         })}
       </div>
 
-      {totalSelected > 0 && <div className="lg:sticky lg:bottom-0 z-10 border-t border-neutral-100 bg-white pt-3 pb-1"><PaidCheckoutGate active={paidAdminOnly && totalCents > 0}>
+      {totalSelected > 0 && <div className="border-t border-perforation pt-4 pb-1"><PaidCheckoutGate active={paidAdminOnly} onBlocked={setBlocked}>
         <button onClick={handleCheckout} className="w-full event-buy btn-primary text-base !py-4 gap-2">
           <ShoppingCart className="w-5 h-5" />
           {t(submitAction.key, submitAction.values)}
         </button>
       </PaidCheckoutGate></div>}
+      {/* Under the controls, so a growing hand never moves the buttons being pressed. */}
+      {event && ticketTypes.some(tt => getMaxQty(tt) > 0) && <TicketFan event={event} types={ticketTypes} showOriginal={showOriginal}
+        quantities={Object.fromEntries(ticketTypes.map(tt => [tt.id, getClampedQty(tt)]))} />}
     </div>
   )
 }

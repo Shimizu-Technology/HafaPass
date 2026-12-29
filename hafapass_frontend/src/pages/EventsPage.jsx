@@ -1,20 +1,18 @@
 import { useTranslation } from 'react-i18next'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Link, useSearchParams, useMatch } from 'react-router-dom'
-import { Search, CalendarPlus, Ticket, X } from 'lucide-react'
+import { Search, X } from 'lucide-react'
 import apiClient from '../api/client'
-import EventCard from '../components/EventCard'
-import EmptyInventory from '../components/EmptyInventory'
-import { TicketTop } from '../components/Ticket'
+import EventRack from '../components/EventRack'
+import EmptyInventory, { EmptyInventoryActions } from '../components/EmptyInventory'
+import PublicMessage from '../components/PublicMessage'
 import SEO from '../components/SEO'
 import BuyerTitleBand from '../components/BuyerTitleBand'
 import ChipRow from '../components/ui/ChipRow'
-import { StaggerContainer, StaggerItem } from '../components/ui/ScrollReveal'
 import useEventCategories from '../hooks/useEventCategories'
 import useContentLanguage from '../hooks/useContentLanguage'
-import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion'
+import useEndedRefresh from '../hooks/useEndedRefresh'
 import { PUBLIC_WEB_URL } from '../utils/site'
-import { categoryIcon } from '../utils/categoryIcons'
 import { GUAM_VILLAGES, EVENT_DATES } from '../utils/eventFilters'
 
 function guamDate(offsetDays = 0) {
@@ -23,6 +21,13 @@ function guamDate(offsetDays = 0) {
   }).formatToParts(new Date())
   const value = type => Number(parts.find(part => part.type === type)?.value)
   return new Date(Date.UTC(value('year'), value('month') - 1, value('day') + offsetDays)).toISOString().slice(0, 10)
+}
+
+function FilterSelect({ id, label, value, active, onChange, children }) {
+  return <div className="chip-select-wrap" data-active={active ? 'true' : undefined}>
+    <label htmlFor={id} className="chip-select-prefix max-sm:sr-only">{label}:</label>
+    <select id={id} aria-label={label} value={value} onChange={event => onChange(event.target.value)} className="chip-select max-sm:!pl-3.5">{children}</select>
+  </div>
 }
 
 export default function EventsPage() {
@@ -44,9 +49,33 @@ export default function EventsPage() {
   const activeFilterCount = [activeCategory !== 'all', dateRange !== 'upcoming', price !== 'all', Boolean(village)].filter(Boolean).length
   const [page, setPage] = useState(Number(searchParams.get('page')) || 1)
   const categories = useEventCategories().map(category => ({ ...category, label: t(`buyer.categories.${category.value}`, { defaultValue: category.label }) }))
-  const reducedMotion = usePrefersReducedMotion()
-  const ResultsContainer = reducedMotion ? 'div' : StaggerContainer
-  const ResultItem = reducedMotion ? 'div' : StaggerItem
+
+  const listingParams = () => {
+    const params = { page, per_page: 12 }
+    if (search.trim()) params.q = search.trim()
+    if (activeCategory !== 'all') params.category = activeCategory
+    if (price !== 'all') params.price = price
+    if (village) params.village = village
+    if (dateRange === 'today') {
+      params.date_from = guamDate()
+      params.date_to = guamDate()
+    } else if (dateRange === 'week') {
+      params.date_from = guamDate()
+      params.date_to = guamDate(7)
+    } else if (dateRange === 'tonight' || dateRange === 'weekend') {
+      params.window = dateRange
+    }
+    return params
+  }
+  const showListing = data => {
+    const list = data.events || data
+    const unfiltered = !search.trim() && activeCategory === 'all' && price === 'all' && !village && dateRange === 'upcoming'
+    setInventoryEmpty(unfiltered && Array.isArray(list) && list.length === 0 && (data.meta?.total_count ?? 0) === 0)
+    setEvents(Array.isArray(list) ? list : [])
+    setMeta(data.meta || { current_page: 1, total_pages: 1, total_count: list.length })
+  }
+  const listing = useRef(null)
+  listing.current = { listingParams, showListing }
 
   useEffect(() => {
     if (!onListingRoute) return undefined
@@ -54,31 +83,8 @@ export default function EventsPage() {
     setLoading(true)
     setLoadError(false)
     const timer = setTimeout(() => {
-      const params = { page, per_page: 12 }
-      if (search.trim()) params.q = search.trim()
-      if (activeCategory !== 'all') params.category = activeCategory
-      if (price !== 'all') params.price = price
-      if (village) params.village = village
-      if (dateRange === 'today') {
-        params.date_from = guamDate()
-        params.date_to = guamDate()
-      } else if (dateRange === 'week') {
-        params.date_from = guamDate()
-        params.date_to = guamDate(7)
-      } else if (dateRange === 'tonight' || dateRange === 'weekend') {
-        params.window = dateRange
-      }
-
-      apiClient.get('/events', { params })
-      .then(res => {
-        if (!active) return
-        const data = res.data.events || res.data
-        const filtered = Boolean(params.q || params.category || params.price || params.village || params.date_from || params.window)
-        const empty = !filtered && Array.isArray(data) && data.length === 0 && (res.data.meta?.total_count ?? 0) === 0
-        setInventoryEmpty(empty)
-        setEvents(Array.isArray(data) ? data : [])
-        setMeta(res.data.meta || { current_page: 1, total_pages: 1, total_count: data.length })
-      })
+      apiClient.get('/events', { params: listing.current.listingParams() })
+      .then(res => { if (active) listing.current.showListing(res.data) })
       .catch(() => {
         if (!active) return
         setEvents([])
@@ -90,6 +96,9 @@ export default function EventsPage() {
 
     return () => { active = false; clearTimeout(timer) }
   }, [search, activeCategory, dateRange, price, village, page, retry, onListingRoute, contentLanguage])
+
+  useEndedRefresh(onListingRoute && !loading ? events : [], JSON.stringify([search, activeCategory, dateRange, price, village, page, contentLanguage, loading, onListingRoute]),
+    () => apiClient.get('/events', { params: listingParams() }), showListing)
 
   useEffect(() => {
     if (!onListingRoute) return
@@ -106,175 +115,95 @@ export default function EventsPage() {
   }, [search, activeCategory, dateRange, price, village, page, searchParams, setSearchParams, onListingRoute])
 
   const changeCategory = (value) => { setActiveCategory(value); setPage(1) }
+  const changePage = value => { setPage(value); window.scrollTo({ top: 0, behavior: 'instant' }) }
   const clearFilters = () => { setSearch(''); setActiveCategory('all'); setDateRange('upcoming'); setPrice('all'); setVillage(''); setPage(1) }
 
   if (!onListingRoute) return null
-  // An empty marketplace is one short ticket; reserving listing height would leave a blank gap.
+  const filtered = activeFilterCount > 0 || Boolean(search.trim())
   const showEmptyInventory = !loading && !loadError && inventoryEmpty
 
   return (
-    <div className={`${showEmptyInventory ? '' : 'public-listing-min-height '}pass-public bg-paper`}>
+    <div className="public-listing-min-height bg-paper">
       <SEO
         title={t('buyer.Events.browseEvents')}
         description={t('buyer.Events.discoverWhatsHappeningOnGuamBrowseConcertsNightlife')}
         url={`${PUBLIC_WEB_URL}/events`}
       />
-      <BuyerTitleBand title={t('buyer.Events.events')} description={t('buyer.Events.discoverWhatsHappeningOnGuam')} />
-      {showEmptyInventory ? <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8"><EmptyInventory className="mx-auto max-w-2xl" /></div> : <>
-      <div className="mx-auto max-w-6xl px-4 pt-6 sm:px-6 lg:px-8">
-          {/* Search bar */}
-          <div className="max-w-2xl">
-            <label htmlFor="browse-event-search" className="mb-2 block text-sm font-medium text-neutral-800">{t('buyer.Events.searchEventsAndVenues')}</label>
-            <div className="relative">
-              <Search aria-hidden="true" className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-neutral-500" />
-              <input
-                id="browse-event-search"
-                type="text"
-                aria-label={t('buyer.Events.searchEventsAndVenues')}
-                value={search}
-                onChange={(e) => { setSearch(e.target.value); setPage(1) }}
-                placeholder={t('buyer.Events.searchEventsVenues')}
-                className="input min-h-12 !pl-12"
-              />
-            </div>
-          </div>
-      </div>
-
-      {/* Light content area */}
-      <div className="min-h-[50vh]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <BuyerTitleBand title={t('public.events.title')} description={t('public.events.lede')}>
+        {/* The same slot either way, so nothing below it moves. */}
+        {showEmptyInventory ? <div className="mt-5 flex min-h-[3.25rem] flex-wrap items-center gap-x-6 gap-y-2"><EmptyInventoryActions /></div> : <div className="relative mt-5 max-w-xl">
+          <label htmlFor="browse-event-search" className="sr-only">{t('buyer.Events.searchEventsAndVenues')}</label>
+          <Search aria-hidden="true" className="absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-neutral-500" />
+          <input
+            id="browse-event-search"
+            type="search"
+            enterKeyHint="search"
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setPage(1) }}
+            placeholder={t('buyer.Events.searchEventsVenues')}
+            className="input min-h-[3.25rem] !pl-12"
+          />
+        </div>}
+      </BuyerTitleBand>
+      <div className="pp-wrap pb-16 pt-5 md:pt-8">
+        {showEmptyInventory ? <EmptyInventory actions={false} /> : <>
           <h2 className="sr-only">{t('pass.buyer.eventResults')}</h2>
-          {/* Responsive discovery filters: two single-line ChipRows at every width */}
-          <div className="flex flex-col gap-3 mb-8">
-            <ChipRow role="group" ariaLabel={t('buyer.Events.category')} activeKey={activeCategory}>
-              {[{ value: 'all', label: t('buyer.Events.allEvents') }, ...categories].map(({ value, label }) => {
-                const Icon = value === 'all' ? Ticket : categoryIcon(value)
-                return (
-                  <button
-                    key={value}
-                    type="button"
-                    onClick={() => changeCategory(value)}
-                    aria-pressed={activeCategory === value}
-                    className="chip"
-                  >
-                    <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />
-                    {label}
-                  </button>
-                )
-              })}
+          {/* Two rows: what, then when, price and where. On phones the choices
+              speak for themselves, so all three filters show. */}
+          <div className="flex flex-col gap-2">
+            <ChipRow role="group" ariaLabel={t('buyer.Events.category')} activeKey={activeCategory} className="lg:flex-wrap">
+              {[{ value: 'all', label: t('buyer.Events.allEvents') }, ...categories].map(({ value, label }) => (
+                <button key={value} type="button" onClick={() => changeCategory(value)} aria-pressed={activeCategory === value} className="chip">{label}</button>
+              ))}
             </ChipRow>
-
             <ChipRow role="group" ariaLabel={t('buyer.Events.filters')}>
-              <div className="chip-select-wrap" data-active={dateRange !== 'upcoming' ? 'true' : undefined}>
-                <label htmlFor="event-date-range" className="chip-select-prefix">{t('buyer.Events.when')}:</label>
-                <select
-                  id="event-date-range"
-                  aria-label={t('buyer.Events.when')}
-                  value={dateRange}
-                  onChange={event => { setDateRange(event.target.value); setPage(1) }}
-                  className="chip-select"
-                >
-                  {EVENT_DATES.map(([value, key]) => <option key={value} value={value}>{t(key)}</option>)}
-                </select>
-              </div>
-
-              <div className="chip-select-wrap" data-active={price !== 'all' ? 'true' : undefined}>
-                <label htmlFor="event-price" className="chip-select-prefix">{t('buyer.Events.price')}:</label>
-                <select
-                  id="event-price"
-                  aria-label={t('buyer.Events.price')}
-                  value={price}
-                  onChange={event => { setPrice(event.target.value); setPage(1) }}
-                  className="chip-select"
-                >
-                  <option value="all">{t('buyer.Events.anyPrice')}</option>
-                  <option value="free">{t('buyer.Events.free')}</option>
-                  <option value="under_25">{t('buyer.Events.under25')}</option>
-                  <option value="under_50">{t('buyer.Events.under50')}</option>
-                </select>
-              </div>
-
-              <div className="chip-select-wrap" data-active={village ? 'true' : undefined}>
-                <label htmlFor="event-village" className="chip-select-prefix">{t('buyer.Events.village')}:</label>
-                <select
-                  id="event-village"
-                  aria-label={t('buyer.Events.village')}
-                  value={village}
-                  onChange={event => { setVillage(event.target.value); setPage(1) }}
-                  className="chip-select"
-                >
-                  <option value="">{t('buyer.Events.allVillages')}</option>
-                  {GUAM_VILLAGES.map(item => <option key={item}>{item}</option>)}
-                </select>
-              </div>
-
-              {(activeFilterCount > 0 || search.trim()) && (
+              <FilterSelect id="event-date-range" label={t('buyer.Events.when')} value={dateRange} active={dateRange !== 'upcoming'} onChange={value => { setDateRange(value); setPage(1) }}>
+                {EVENT_DATES.map(([value, key]) => <option key={value} value={value}>{t(key)}</option>)}
+              </FilterSelect>
+              <FilterSelect id="event-price" label={t('buyer.Events.price')} value={price} active={price !== 'all'} onChange={value => { setPrice(value); setPage(1) }}>
+                <option value="all">{t('buyer.Events.anyPrice')}</option>
+                <option value="free">{t('buyer.Events.free')}</option>
+                <option value="under_25">{t('buyer.Events.under25')}</option>
+                <option value="under_50">{t('buyer.Events.under50')}</option>
+              </FilterSelect>
+              <FilterSelect id="event-village" label={t('buyer.Events.village')} value={village} active={Boolean(village)} onChange={value => { setVillage(value); setPage(1) }}>
+                <option value="">{t('buyer.Events.allVillages')}</option>
+                {GUAM_VILLAGES.map(item => <option key={item}>{item}</option>)}
+              </FilterSelect>
+              {filtered && (
                 <button type="button" onClick={clearFilters} className="chip-ghost">
                   <X aria-hidden="true" className="h-4 w-4" />
                   {t('buyer.Events.clearFilters')}
                 </button>
               )}
             </ChipRow>
-
-            {!loading && !loadError && <span role="status" className="text-sm text-content-muted">{t('buyer.Events.eventCount', { count: meta.total_count })}</span>}
           </div>
+          <p role="status" className="mb-4 mt-4 min-h-6 text-base font-semibold text-ink-muted md:mb-6">{!loading && !loadError && events.length > 0 && t('public.events.count', { count: meta.total_count })}</p>
 
           {loading ? (
-            <div role="status" aria-label={t('buyer.Events.loadingEvents')}><p className="sr-only">{t('buyer.Events.loadingEvents2')}</p><div aria-hidden="true" className="stub-list">
-              {Array.from({ length: 3 }).map((_, i) => <div key={i} className="stub-row-ticket animate-pulse motion-reduce:animate-none" />)}
+            <div role="status" aria-label={t('buyer.Events.loadingEvents')}><p className="sr-only">{t('buyer.Events.loadingEvents2')}</p><div aria-hidden="true" className="ev-grid ev-list">
+              {Array.from({ length: 6 }).map((_, i) => <div key={i} className="ev-skeleton animate-pulse motion-reduce:animate-none" />)}
             </div></div>
           ) : loadError ? (
-            <div role="alert" className="rounded-2xl border border-neutral-200 bg-white p-6 sm:p-10 text-center">
-              <h2 className="text-xl font-bold text-neutral-900 mb-2">{t('buyer.Events.couldntLoadEvents')}</h2>
-              <p className="text-neutral-600 mb-6">{t('buyer.Events.yourFiltersAreSavedTryAgainToSee')}</p>
-              <button type="button" onClick={() => setRetry(value => value + 1)} className="btn-primary">{t('buyer.Events.tryAgain')}</button>
-            </div>
+            <PublicMessage role="alert" title={t('buyer.Events.couldntLoadEvents')} className="!pt-4"
+              actions={<button type="button" onClick={() => setRetry(value => value + 1)} className="btn-primary">{t('buyer.Events.tryAgain')}</button>}>
+              {t('buyer.Events.yourFiltersAreSavedTryAgainToSee')}
+            </PublicMessage>
           ) : events.length === 0 ? (
-            <TicketTop className="mx-auto max-w-2xl px-5 py-8 text-center sm:p-10">
-              <p className="pass-label mb-4 flex items-center justify-center gap-2"><Ticket aria-hidden="true" className="h-4 w-4 text-action" />{t('pass.home.admitOne')}</p>
-
-              <h2 className="text-xl font-bold text-neutral-900 mb-2">
-                {search || activeCategory !== 'all' || dateRange !== 'upcoming' || price !== 'all' || village ? t('buyer.Events.noMatchingEvents') : t('buyer.Events.noEventsYet')}
-              </h2>
-              {(search || activeCategory !== 'all' || dateRange !== 'upcoming' || price !== 'all' || village) && <button type="button" className="btn-secondary mt-4 mb-4" onClick={clearFilters}>{t('buyer.Events.clearFilters')}</button>}
-              <p className="text-neutral-600 max-w-md mx-auto mb-8">
-                {!search && activeCategory === 'all' && dateRange === 'upcoming' && price === 'all' && !village
-                  ? t('buyer.Events.thereAreNoUpcomingEventsListedRightNow')
-                  : t('buyer.Events.tryAdjustingYourSearchOrFiltersToFind')
-                }
-              </p>
-
-              {!search && activeCategory === 'all' && dateRange === 'upcoming' && price === 'all' && !village && (
-                <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-                  <Link
-                    to="/dashboard"
-                    className="inline-flex min-h-11 items-center gap-2 px-5 py-3 bg-action text-white rounded-lg font-semibold hover:bg-action-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
-                  >
-                    <CalendarPlus aria-hidden="true" className="w-4 h-4" />{t('buyer.Events.createAnEvent')}</Link>
-                  <Link
-                    to="/"
-                    className="inline-flex min-h-11 items-center rounded text-content-muted hover:text-brand-800 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
-                  >{t('pass.buyer.home')}</Link>
-                </div>
-              )}
-
-
-            </TicketTop>
-          ) : (
-            <ResultsContainer className="stub-list">
-              {events.map(event => <ResultItem key={event.id}><EventCard event={event} variant="stub" /></ResultItem>)}
-            </ResultsContainer>
-          )}
+            <PublicMessage title={filtered ? t('buyer.Events.noMatchingEvents') : t('buyer.Events.noEventsYet')} className="!pt-4"
+              actions={filtered ? <button type="button" className="btn-primary" onClick={clearFilters}>{t('public.events.showAll')}</button> : <Link to="/host" className="btn-primary">{t('nav.hostEvent')}</Link>}>
+              {filtered ? t('buyer.Events.tryAdjustingYourSearchOrFiltersToFind') : t('buyer.Events.thereAreNoUpcomingEventsListedRightNow')}
+            </PublicMessage>
+          ) : <EventRack events={events} />}
           {!loading && !loadError && meta.total_pages > 1 && (
-            <nav className="mt-10 flex items-center justify-center gap-3" aria-label={t('buyer.Events.eventResultsPages')}>
-              <button type="button" className="btn-secondary" disabled={!meta.prev_page} onClick={() => setPage(meta.prev_page)}>{t('buyer.Events.previous')}</button>
-              <span className="text-sm text-neutral-600">{t('buyer.Events.pageOf', { page: meta.current_page, total: meta.total_pages })}</span>
-              <button type="button" className="btn-secondary" disabled={!meta.next_page} onClick={() => setPage(meta.next_page)}>{t('buyer.Events.next')}</button>
+            <nav className="mt-12 flex items-center justify-center gap-4" aria-label={t('buyer.Events.eventResultsPages')}>
+              <button type="button" className="btn-secondary" disabled={!meta.prev_page} onClick={() => changePage(meta.prev_page)}>{t('buyer.Events.previous')}</button>
+              <span className="whitespace-nowrap text-base text-ink-muted">{t('buyer.Events.pageOf', { page: meta.current_page, total: meta.total_pages })}</span>
+              <button type="button" className="btn-secondary" disabled={!meta.next_page} onClick={() => changePage(meta.next_page)}>{t('buyer.Events.next')}</button>
             </nav>
           )}
-        </div>
+        </>}
       </div>
-      </>}
     </div>
   )
 }

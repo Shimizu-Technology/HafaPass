@@ -12,6 +12,8 @@ import {
   DEMO_VENUES,
   buildDemoPublicConfig,
 } from './demoFixtures'
+import { demoSampleSize } from '../utils/demoMode'
+import { SAMPLE_COLLECTIONS, SAMPLE_EVENTS, SAMPLE_ORDERS, SAMPLE_TICKETS, listedSampleEvents } from './sampleEvents'
 import { lowestPurchasablePrice } from '../utils/ticketPricing'
 import { runDemoHandlers } from './handlers/registry'
 import { createDemoStaffState } from './staff/fixtures'
@@ -77,7 +79,7 @@ function paginate(items, params) {
 }
 
 function filterEvents(params) {
-  let results = [...DEMO_EVENTS]
+  let results = [...listedSampleEvents(DEMO_EVENTS)]
   const q = (params.get('q') || params.get('search') || '').trim().toLowerCase()
   const category = (params.get('category') || '').trim().toLowerCase()
   const village = (params.get('village') || '').trim().toLowerCase()
@@ -210,7 +212,7 @@ export function createDemoAdapter() {
     const eventMatch = path.match(/^\/events\/([^/]+)$/)
     if (method === 'get' && eventMatch) {
       const slug = decodeURIComponent(eventMatch[1])
-      const event = DEMO_EVENTS.find(item => item.slug === slug || String(item.id) === slug)
+      const event = [...DEMO_EVENTS, ...SAMPLE_EVENTS].find(item => item.slug === slug || String(item.id) === slug)
       if (!event) return fail(config, 404, { error: 'Event not found' })
       return ok(config, { ...event, server_now: serverNow })
     }
@@ -220,7 +222,7 @@ export function createDemoAdapter() {
       const slug = decodeURIComponent(organizerMatch[1])
       const organizer = DEMO_ORGANIZERS[slug]
       if (!organizer) return fail(config, 404, { error: 'Organizer not found' })
-      const orgEvents = DEMO_EVENTS.filter(event => event.organizer?.slug === slug)
+      const orgEvents = listedSampleEvents(DEMO_EVENTS).filter(event => event.organizer?.slug === slug)
       const { items, meta } = paginate(orgEvents, params)
       return ok(config, { ...organizer, events: items, meta, server_now: serverNow })
     }
@@ -230,19 +232,19 @@ export function createDemoAdapter() {
       const slug = decodeURIComponent(venueMatch[1])
       const venue = DEMO_VENUES[slug]
       if (!venue) return fail(config, 404, { error: 'Venue not found' })
-      const venueEvents = DEMO_EVENTS.filter(event => event.venue?.slug === slug)
+      const venueEvents = listedSampleEvents(DEMO_EVENTS).filter(event => event.venue?.slug === slug)
       const { items, meta } = paginate(venueEvents, params)
       return ok(config, { ...venue, events: items, meta, server_now: serverNow })
     }
 
     if (method === 'get' && path === '/marketplace_collections') {
-      return ok(config, { collections: DEMO_COLLECTIONS, server_now: serverNow })
+      return ok(config, { collections: demoSampleSize() === '0' ? [] : demoSampleSize() === 'classic' ? DEMO_COLLECTIONS : SAMPLE_COLLECTIONS, server_now: serverNow })
     }
 
     const collectionMatch = path.match(/^\/marketplace_collections\/([^/]+)$/)
     if (method === 'get' && collectionMatch) {
       const slug = decodeURIComponent(collectionMatch[1])
-      const collection = DEMO_COLLECTIONS.find(item => item.slug === slug)
+      const collection = [...DEMO_COLLECTIONS, ...SAMPLE_COLLECTIONS].find(item => item.slug === slug)
       if (!collection) return fail(config, 404, { error: 'Collection not found' })
       const { items, meta } = paginate(collection.events, params)
       return ok(config, { ...collection, events: items, meta, server_now: serverNow })
@@ -251,7 +253,7 @@ export function createDemoAdapter() {
     const orderMatch = path.match(/^\/orders\/([^/]+)$/)
     if (method === 'get' && orderMatch) {
       const id = decodeURIComponent(orderMatch[1])
-      const order = DEMO_ORDERS[id]
+      const order = DEMO_ORDERS[id] || SAMPLE_ORDERS[id]
       if (!order) return fail(config, 404, { error: 'Order not found' })
       return ok(config, { ...order, server_now: serverNow })
     }
@@ -259,7 +261,7 @@ export function createDemoAdapter() {
     const ticketMatch = path.match(/^\/tickets\/([^/]+)$/)
     if (method === 'get' && ticketMatch) {
       const credential = decodeURIComponent(ticketMatch[1])
-      const ticket = DEMO_TICKETS[credential]
+      const ticket = DEMO_TICKETS[credential] || SAMPLE_TICKETS[credential]
       if (!ticket) return fail(config, 404, { error: 'Ticket not found' })
       return ok(config, { ...ticket, server_now: serverNow })
     }

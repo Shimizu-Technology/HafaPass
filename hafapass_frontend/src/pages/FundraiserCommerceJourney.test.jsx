@@ -235,7 +235,7 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
     apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : closedCatalogEvent }))
     renderApp('/events/alumni-fundraiser')
 
-    expect(await screen.findByText('Alumni Scholarship Fundraiser')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Alumni Scholarship Fundraiser' })).toBeInTheDocument()
     expect(screen.queryByText('Scholarship Fund Donation')).not.toBeInTheDocument()
   })
 

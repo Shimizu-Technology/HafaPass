@@ -87,17 +87,3 @@ export default function ChipRow({
     </Tag>
   )
 }
-
-/**
- * Edge-to-edge swipeable event card track on phones, switching to a multi-column
- * grid at 768px+. Shares the ChipRow edge-fade indicator on scrollable screens.
- */
-export function EventTrack({ ariaLabel, className = '', children, ...rest }) {
-  const trackRef = useRef(null)
-  useEdgeFade(trackRef, [children])
-  return (
-    <ul ref={trackRef} aria-label={ariaLabel} className={`event-track ${className}`.trim()} {...rest}>
-      {children}
-    </ul>
-  )
-}

@@ -9,33 +9,15 @@ import apiClient, { getApiAuthContext, subscribeApiAuthContext } from '../api/cl
 import LanguageSwitcher from './LanguageSwitcher'
 import NoTranslate from './NoTranslate'
 import { isWorkspacePath, publishAccountRole } from '../utils/workspace'
-import { usesPublicTicketStock } from '../utils/routeTitle'
+import { usesPublicStyle } from '../utils/routeTitle'
 import { useCanManageOrganizationSettings, useCanManageOrganizationSponsors, useCanViewOrganizationSeries, useCanViewOrganizationFinances, useCanViewOrganizationActivity } from '../utils/organizerOrganizations'
 import { clerkPublishableKey } from '../utils/demoMode'
 
 const clerkPubKey = clerkPublishableKey()
 
-// A dark page introduction marks itself with data-header-band="dark". The
-// header stays dark while that band (or a light sheet tucked over its lower
-// edge) has not yet reached the header. Pages without one use a small offset.
-function pastDarkBand(header) {
-  const band = document.querySelector('[data-header-band="dark"]')
-  if (!band) return window.scrollY > 10
-  const headerBottom = header ? header.getBoundingClientRect().bottom : 64
-  const bandRect = band.getBoundingClientRect()
-  const next = band.nextElementSibling?.getBoundingClientRect()
-  // Ignore a hidden or unrelated sibling; only a sheet overlapping the band counts.
-  const overlaps = next && next.height > 0 && next.top > bandRect.top && next.top < bandRect.bottom
-  return (overlaps ? next.top : bandRect.bottom) <= headerBottom
-}
-
 function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
   const menuTrigger = useRef(null)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
-  const header = useRef(null)
-  // Scroll-driven header theme for the current path. `fade` marks a change the
-  // reader caused by scrolling; route changes swap instantly with the page.
-  const [scrollTheme, setScrollTheme] = useState({ path: null, past: false, fade: false })
   const [roleState, setRoleState] = useState(null)
   const [roleAttempt, setRoleAttempt] = useState(0)
   const authContext = useSyncExternalStore(subscribeApiAuthContext, getApiAuthContext)
@@ -47,44 +29,6 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
   const location = useLocation()
   const navigate = useNavigate()
   const { t } = useTranslation()
-
-  useEffect(() => {
-    const path = location.pathname
-    // Measure on the next frame: Layout resets scroll after this effect, and
-    // that reset is part of the route change (an instant swap). Later scroll
-    // events on the same path are the reader's and fade.
-    let frame = 0
-    const measure = () => {
-      frame = 0
-      setScrollTheme(previous => {
-        const past = pastDarkBand(header.current)
-        if (previous.path === path && previous.past === past) return previous
-        return { path, past, fade: previous.path === path }
-      })
-    }
-    const schedule = () => { if (!frame) frame = window.requestAnimationFrame(measure) }
-    schedule()
-    window.addEventListener('scroll', schedule, { passive: true })
-    window.addEventListener('resize', schedule)
-    // Content can resize the band while the reader is still (e.g. Home's ticket
-    // settling after events load).
-    const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null
-    resize?.observe(document.body)
-    return () => {
-      window.cancelAnimationFrame(frame)
-      resize?.disconnect()
-      window.removeEventListener('scroll', schedule)
-      window.removeEventListener('resize', schedule)
-    }
-  }, [location.pathname])
-  // Drop the fade once it has run so hover and menu colors stay instant.
-  useEffect(() => {
-    if (!scrollTheme.fade) return undefined
-    const timer = window.setTimeout(() => setScrollTheme(previous => ({ ...previous, fade: false })), 260)
-    return () => window.clearTimeout(timer)
-  }, [scrollTheme])
-  const currentScrollTheme = scrollTheme.path === location.pathname ? scrollTheme : { past: false, fade: false }
-  const scrolled = currentScrollTheme.past
 
   useEffect(() => {
     if (!accountReady) return
@@ -134,8 +78,9 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
 
   const roleAlert = isSignedIn && currentRole?.status === 'failed'
 
-  // Determine if navbar should be in "dark/transparent" mode
-  const isDarkMode = isDarkHeaderPath(location.pathname, scrolled)
+  // Public pages scroll their header away with the page, so its color only
+  // depends on the page it sits on. Checkout and the workspace keep theirs.
+  const isDarkMode = isDarkHeaderPath(location.pathname)
 
   useEffect(() => {
     const theme = document.querySelector('meta[name="theme-color"]')
@@ -178,30 +123,23 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
   // Organizer/admin accounts keep the wider breakpoint for their full link set.
   const desktopDisplay = isSignedIn ? 'hidden xl:flex' : 'hidden lg:flex'
   const mobileDisplay = isSignedIn ? 'xl:hidden' : 'lg:hidden'
-  const ticketStock = usesPublicTicketStock(location.pathname)
+  const publicStyle = usesPublicStyle(location.pathname)
   const isActive = (path) => location.pathname === path || location.pathname.startsWith(path + '/')
 
 
   return (
     <header
-      ref={header}
-      className={`app-nav sticky top-0 z-50 ${ticketStock ? 'pass-public pass-navbar ' : ''}${currentScrollTheme.fade ? 'app-nav-fade ' : ''}${
-        isDarkMode
-          ? 'bg-brand-950 border-b border-transparent'
-          : scrolled
-            ? 'bg-white border-b border-neutral-200 shadow-sm'
-            : 'bg-white border-b border-neutral-200'
-      }`}
+      className={`app-nav z-50 border-b ${publicStyle ? 'relative pass-public pass-navbar' : 'sticky top-0'} ${isDarkMode ? 'border-transparent bg-brand-950' : publicStyle ? 'border-perforation bg-paper' : 'border-neutral-200 bg-white'}`}
     >
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div className={publicStyle ? 'pp-wrap' : 'max-w-6xl mx-auto px-4 sm:px-6 lg:px-8'}>
         <div className="flex min-h-16 flex-wrap items-center justify-between gap-y-2 py-2">
           {/* Logo */}
           <Link to="/" className="flex min-h-11 items-center gap-2.5 group">
             <div className="w-9 h-9 rounded-xl bg-brand-700 flex items-center justify-center">
               <HafaPassMark className="h-5 w-5 text-white" />
             </div>
-            <span className={`${ticketStock ? 'font-display ' : ''}text-xl font-bold tracking-tight transition-colors duration-300 ${isDarkMode ? 'text-white' : 'text-neutral-900'}`}>
-              {ticketStock ? t('nav.brandName') : <>Håfa<span className={isDarkMode ? 'text-brand-400' : 'text-brand-500'}>Pass</span></>}
+            <span className={`${publicStyle ? 'font-display ' : ''}text-xl font-bold tracking-tight transition-colors duration-300 ${isDarkMode ? 'text-white' : 'text-neutral-900'}`}>
+              {publicStyle ? t('nav.brandName') : <>Håfa<span className={isDarkMode ? 'text-brand-400' : 'text-brand-500'}>Pass</span></>}
             </span>
           </Link>
 
@@ -218,7 +156,7 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
                       : 'text-brand-600 bg-brand-50/80'
                     : isDarkMode
                       ? 'text-neutral-300 hover:text-white hover:bg-white/10'
-                      : 'text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100/80'
+                      : 'text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100/80'
                 }`}
               >
                 {link.label}
@@ -263,7 +201,7 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
                 className={`w-11 h-11 flex items-center justify-center rounded-lg transition-colors ${
                   isDarkMode
                     ? 'text-neutral-300 hover:text-white hover:bg-white/10'
-                    : 'text-neutral-400 hover:text-neutral-600 hover:bg-neutral-100/80'
+                    : 'text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100/80'
                 }`}
                 aria-label={t('nav.searchEvents')}
               >
@@ -284,7 +222,7 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
             ) : (
               <>
                 <Link to="/sign-in" className={`inline-flex min-h-11 items-center text-sm font-medium transition-colors px-3 py-2 ${
-                  isDarkMode ? 'text-neutral-300 hover:text-white' : 'text-neutral-500 hover:text-neutral-900'
+                  isDarkMode ? 'text-neutral-300 hover:text-white' : 'text-neutral-600 hover:text-neutral-900'
                 }`}>
                   {t('nav.signIn')}
                 </Link>
@@ -298,13 +236,16 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
           {/* Mobile menu button */}
           <div className={`flex items-center gap-1 ${mobileDisplay}`}>
           <LanguageSwitcher isDarkMode={isDarkMode} />
+          <Link to="/events" aria-label={t('nav.searchEvents')} className={`flex h-11 w-11 items-center justify-center rounded-xl transition-colors ${isDarkMode ? 'text-neutral-300 hover:bg-white/10 hover:text-white' : 'text-neutral-600 hover:bg-neutral-100/80 hover:text-neutral-900'}`}>
+            <Search aria-hidden="true" className="h-5 w-5" />
+          </Link>
           <button
             ref={menuTrigger}
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
             className={`${mobileDisplay} w-11 h-11 flex items-center justify-center rounded-xl transition-colors ${
               isDarkMode
                 ? 'text-neutral-300 hover:text-white hover:bg-white/10'
-                : 'text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100/80'
+                : 'text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100/80'
             }`}
             aria-label={t('nav.toggleMenu')}
             aria-expanded={mobileMenuOpen}
@@ -343,8 +284,8 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
                         ? 'bg-white/10 text-white'
                         : 'bg-brand-50/80 text-brand-600'
                       : isDarkMode
-                        ? 'text-neutral-400 hover:bg-white/5 hover:text-white'
-                        : 'text-neutral-500 hover:bg-neutral-50 hover:text-neutral-900'
+                        ? 'text-neutral-200 hover:bg-white/5 hover:text-white'
+                        : 'text-neutral-600 hover:bg-neutral-50 hover:text-neutral-900'
                   }`}
                 >
                   <Icon className="w-4 h-4" />
@@ -355,7 +296,7 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
             {!isSignedIn && (
               <div className={`pt-3 border-t space-y-2 ${isDarkMode ? 'border-white/10' : 'border-neutral-200/50'}`}>
                 <Link to="/sign-in" className={`block px-4 py-3 rounded-xl text-sm font-medium ${
-                  isDarkMode ? 'text-neutral-400 hover:bg-white/5' : 'text-neutral-500 hover:bg-neutral-50'
+                  isDarkMode ? 'text-neutral-200 hover:bg-white/5' : 'text-neutral-600 hover:bg-neutral-50'
                 }`}>
                   {t('nav.signIn')}
                 </Link>
