@@ -3145,6 +3145,20 @@
       "createAlt": "The HåfaPass event form on a phone, with a title and description filled in.",
       "salesAlt": "An event dashboard on a phone, showing tickets sold, revenue and guests checked in.",
       "doorAlt": "The HåfaPass door scanner on a phone, confirming a guest’s entry."
+    },
+    "ticket": {
+      "pick": "Pick below",
+      "picked_one": "{{count}} ticket. It’s yours after checkout.",
+      "picked_other": "{{count}} tickets. Yours after checkout.",
+      "yoursAfter": "It’s yours, with your entry QR, after checkout.",
+      "none": "Add a ticket and it shows up here.",
+      "tear": "Tear here",
+      "inside_one": "Your QR is inside",
+      "inside_other": "Your {{count}} QRs are inside",
+      "open_one": "Open your ticket",
+      "open_other": "Open your {{count}} tickets",
+      "name": "Name",
+      "admitted": "Admitted"
     }
   }
 }

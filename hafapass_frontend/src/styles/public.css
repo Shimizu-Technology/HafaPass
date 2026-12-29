@@ -239,3 +239,24 @@
   .ho-verify, .ho-faq { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
   .ho-tools { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 2.75rem; }
 }
+.evp-ticket { margin-top: .35rem; }
+.evp-yours { margin-top: 1rem; font-size: 1rem; line-height: 1.4; color: theme('colors.brand.100'); }
+.evp-where { margin-top: 1.4rem; font-size: 1.0625rem; }
+
+/* Order confirmation: the ticket is the page; managing it comes after. */
+.or { background: theme('colors.paper.DEFAULT'); }
+.or-head { background: theme('colors.ink.DEFAULT'); color: #fff; }
+.or-in { max-width: 40rem; margin-inline: auto; padding: 1.5rem 1.25rem 2.25rem; }
+.or-badge { margin-bottom: .9rem; }
+.or-in[data-ticket] .pp-h1 { font-size: 2.125rem; }
+.or-in[data-ticket] .or-badge { float: right; margin: 0 0 .5rem 1rem; }
+.or-ticket { margin-top: 1.6rem; }
+.or-in:has(.tk-behind) .or-ticket { margin-top: 2.4rem; }
+.or-receipt { margin-top: .35rem; }
+.or-body { max-width: 40rem; margin-inline: auto; padding: 2rem 1.25rem 2.5rem; }
+@media (min-width: 1024px) {
+  .or-in[data-ticket] { display: grid; max-width: 72rem; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 4rem; align-items: center; padding: 3rem 2rem 4rem; }
+  .or-in[data-ticket] .or-ticket { margin-top: 0; }
+  .or-in .pp-h1, .or-in[data-ticket] .pp-h1 { font-size: 4rem; }
+  .or-in[data-ticket] .or-badge { float: none; margin: 0 0 1rem; }
+}

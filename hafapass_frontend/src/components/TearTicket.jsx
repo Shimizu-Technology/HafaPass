@@ -11,7 +11,7 @@ const RIP_AT = 46 // px of pull before the stub gives
  * on the phone as the QR you show at the door. The QR is a sample: it opens
  * the public events page and is never an entry code.
  */
-export default function TearTicket({ cover, title, date, time, place, ticketType, qrValue, after = null }) {
+export default function TearTicket({ cover, paper, stock, title, date, time, place, ticketType, qrValue, after = null }) {
   const { t } = useTranslation()
   const label = key => t(`public.tear.${key}`)
   const [state, setState] = useState('paper')
@@ -46,12 +46,13 @@ export default function TearTicket({ cover, title, date, time, place, ticketType
 
   return (
     <div className="min-w-0">
-      <div ref={root} className="tt" data-state={state} data-testid="tear-ticket">
+      <div ref={root} className="tt" style={stock} data-stock={stock ? 'solid' : 'dyed'} data-state={state} data-testid="tear-ticket">
         <div className="tt-phone" aria-hidden="true">
           <div className="tt-screen">
             <div className="tt-bar"><HafaPassMark /> HåfaPass</div>
             <p className="tt-wait">{label('wait')}</p>
             <div className="tt-app">
+              {paper}
               <div className="tt-art">{cover}</div>
               <div className="tt-valid">{label('ready')}</div>
               <div className="tt-qr"><QRCodeSVG value={qrValue} level="M" marginSize={0} fgColor="#032827" /></div>
@@ -63,6 +64,7 @@ export default function TearTicket({ cover, title, date, time, place, ticketType
         <p className="tt-sample">{label('sample')}</p>
         <div className="tt-paper" inert={state === 'torn' ? '' : undefined}>
           <div className="tt-face">
+            {paper}
             <div className="tt-art">{cover}</div>
             <div className="tt-body">
               <p className="tt-title font-display">{title}</p>

@@ -13,6 +13,7 @@ import SupportLink from '../components/SupportLink'
 import ChipRow from '../components/ui/ChipRow'
 import { SUPPORT_FALLBACK_PATH } from '../utils/supportContact'
 import useLaunchCapabilities from '../hooks/useLaunchCapabilities'
+import OrderTicket from '../components/OrderTicket'
 import SEO from '../components/SEO'
 import TransferTicketDialog from '../components/TransferTicketDialog'
 import PendingTransfer from '../components/PendingTransfer'
@@ -260,6 +261,10 @@ function OrderConfirmationContent() {
     (ticket.status === 'issued' && ticket.admission_allowed === true && !ticket.admission_block_reason) ||
     ((ticket.pass_parent || ticket.is_pass) && ticket.child_tickets?.some(child => child.status === 'issued' && child.admission_allowed === true && !child.admission_block_reason))
   )) && !order?.ticket_access_blocked)
+  // The ticket at the top of the page opens the first one that gets someone in.
+  const admits = ticket => ticket.status === 'issued' && ticket.admission_allowed === true && !ticket.admission_block_reason && Boolean(ticket.display_credential)
+  const myTickets = order?.status === 'completed' && usableTickets ? order.tickets.filter(ticket => ticket.pass_parent || ticket.is_pass ? ticket.child_tickets?.some(admits) : admits(ticket)) : []
+  const openTicket = myTickets.flatMap(ticket => [ticket, ...(ticket.child_tickets || [])]).find(ticket => !ticket.pass_parent && !(ticket.is_pass && !ticket.pass_child) && admits(ticket))
   const deliveryUnconfirmed = !delivery?.simulated && delivery?.reconciliation_required === true
   const deliveryFailed = !delivery?.simulated && !deliveryUnconfirmed && ['failed', 'bounced', 'complained', 'suppressed'].includes(delivery?.status)
   const deliveryMessage = delivery?.simulated
@@ -477,34 +482,39 @@ function OrderConfirmationContent() {
   }
 
   return (
-    <div className="public-listing-min-height bg-surface tabular-nums">
+    <div className="public-listing-min-height or tabular-nums">
       <SEO title={t('buyerAccount.orderConfirmationPage.order', { reference: order.reference })} noIndex />
-      <div className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
-        <div className="mb-7 text-center">
-          <div className={`relative mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full ${isProcessing || isPartiallyRefunded ? 'bg-amber-100' : isClosed || isRefunded ? 'bg-neutral-100' : 'bg-emerald-100 confirm-check-badge'}`} data-testid={order.status === 'completed' ? 'order-confirmed-badge' : undefined}>
-            {isProcessing ? <Clock3 aria-label={t('buyerAccount.orderConfirmationPage.paymentPending')} className="h-8 w-8 text-amber-700" /> : isClosed ? <XCircle aria-label={t('buyerAccount.orderConfirmationPage.orderClosed')} className="h-8 w-8 text-neutral-600" /> : isRefunded ? <RotateCcw aria-label={t('buyerAccount.orderConfirmationPage.orderRefunded')} className="h-8 w-8 text-neutral-600" /> : isPartiallyRefunded ? <AlertTriangle aria-label={t('buyerAccount.orderConfirmationPage.orderPartiallyRefunded')} className="h-8 w-8 text-amber-700" /> : <>
+      <header data-header-band="dark" className="or-head surface-dark">
+        <div className="or-in" data-ticket={openTicket ? '' : undefined}>
+        <div className="or-say">
+          <div className={`or-badge relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full ${isProcessing || isPartiallyRefunded ? 'bg-amber-100' : isClosed || isRefunded ? 'bg-neutral-100' : 'bg-emerald-100 confirm-check-badge'}`} data-testid={order.status === 'completed' ? 'order-confirmed-badge' : undefined}>
+            {isProcessing ? <Clock3 aria-label={t('buyerAccount.orderConfirmationPage.paymentPending')} className="h-6 w-6 text-amber-700" /> : isClosed ? <XCircle aria-label={t('buyerAccount.orderConfirmationPage.orderClosed')} className="h-6 w-6 text-neutral-600" /> : isRefunded ? <RotateCcw aria-label={t('buyerAccount.orderConfirmationPage.orderRefunded')} className="h-6 w-6 text-neutral-600" /> : isPartiallyRefunded ? <AlertTriangle aria-label={t('buyerAccount.orderConfirmationPage.orderPartiallyRefunded')} className="h-6 w-6 text-amber-700" /> : <>
               <span aria-hidden="true" className="confirm-check-ring" />
-              <svg role="img" aria-label={t('buyerAccount.orderConfirmationPage.orderConfirmed')} className="confirm-check-svg h-8 w-8 text-emerald-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+              <svg role="img" aria-label={t('buyerAccount.orderConfirmationPage.orderConfirmed')} className="confirm-check-svg h-6 w-6 text-emerald-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M5 13l4.5 4.5L19 7.5" />
               </svg>
             </>}
           </div>
-          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-neutral-950">
+          <h1 className="pp-h1 font-display">
             {awaitingPayment ? t('buyerAccount.orderConfirmationPage.yourPaymentIsNotComplete') : isProcessing ? t('buyerAccount.orderConfirmationPage.paymentIsProcessing') : order.status === 'refunded' ? t('buyerAccount.orderConfirmationPage.yourOrderWasRefunded') : order.status === 'partially_refunded' ? t('buyerAccount.orderConfirmationPage.yourOrderWasPartiallyRefunded') : order.status === 'cancelled' ? t('buyerAccount.orderConfirmationPage.orderCancelled') : order.status === 'expired' ? t('buyerAccount.orderConfirmationPage.reservationExpired') : t('buyerAccount.orderConfirmationPage.yourOrderIsConfirmed')}
           </h1>
-          <p className="mt-2 break-words text-neutral-600">{t('buyerAccount.orderConfirmationPage.order2', { reference: order.reference, email: order.buyer_email })}</p>
+          <p className="mt-3 break-words text-base text-brand-100">{t('buyerAccount.orderConfirmationPage.order2', { reference: order.reference, email: order.buyer_email })}</p>
           {order.receipt_available === false && !['completed', 'refunded', 'partially_refunded'].includes(order.status)
             ? <p className="mt-3 rounded-lg bg-amber-100 p-3 font-semibold text-amber-950">{t('buyerAccount.orderConfirmationPage.checkoutNotCompleted')}</p>
             : ['test', 'simulate', 'simulated'].includes(order.payment_environment) && <p className="mt-3 rounded-lg bg-amber-100 p-3 font-semibold text-amber-950">{t('buyerAccount.orderConfirmationPage.testOrderNoRealCharge')}</p>}
-          {(order.completed_at || order.created_at) && <p className="mt-1 text-sm text-neutral-600">{t('buyerAccount.orderConfirmationPage.orderedOn', { date: formatEventDate(order.completed_at || order.created_at, order.event.timezone) })}</p>}
-          {finalStatuses.has(order.status) && order.receipt_available !== false && <button type="button" onClick={downloadReceipt} disabled={receiptState === 'loading'} className="btn-secondary mt-4 min-h-11">{receiptState === 'loading' ? t('buyerAccount.orderConfirmationPage.preparingReceipt') : t('buyerAccount.orderConfirmationPage.downloadReceipt')}</button>}
-          {receiptState === 'error' && <p role="alert" className="mt-2 text-sm text-red-700">{t('buyerAccount.orderConfirmationPage.receiptDownloadFailed')}</p>}
+          {(order.completed_at || order.created_at) && <p className="mt-1 text-base text-brand-100">{t('buyerAccount.orderConfirmationPage.orderedOn', { date: formatEventDate(order.completed_at || order.created_at, order.event.timezone) })}</p>}
+          {finalStatuses.has(order.status) && order.receipt_available !== false && <button type="button" onClick={downloadReceipt} disabled={receiptState === 'loading'} className="or-receipt pp-link">{receiptState === 'loading' ? t('buyerAccount.orderConfirmationPage.preparingReceipt') : t('buyerAccount.orderConfirmationPage.downloadReceipt')}</button>}
+          {receiptState === 'error' && <p role="alert" className="mt-2 text-base text-red-200">{t('buyerAccount.orderConfirmationPage.receiptDownloadFailed')}</p>}
           {awaitingPayment ? <div className="mt-3">
-            <p className="mb-3 text-sm text-amber-700">{t(!ticketsAvailable && (order.order_items || []).some(item => item.item_kind && item.item_kind !== 'ticket') ? 'buyerAccount.orderConfirmationPage.yourOrderIsHeldUntil' : 'buyerAccount.orderConfirmationPage.yourTicketsAreHeldUntilResumeTheOriginal', { time: formatEventTime(order.expires_at, event.timezone, { second: '2-digit' }) })}</p>
+            <p className="mb-3 text-base text-amber-200">{t(!ticketsAvailable && (order.order_items || []).some(item => item.item_kind && item.item_kind !== 'ticket') ? 'buyerAccount.orderConfirmationPage.yourOrderIsHeldUntil' : 'buyerAccount.orderConfirmationPage.yourTicketsAreHeldUntilResumeTheOriginal', { time: formatEventTime(order.expires_at, event.timezone, { second: '2-digit' }) })}</p>
             <Link to={`/checkout/${event.slug}?resume=${order.id}`} className="btn-primary">{t('buyerAccount.orderConfirmationPage.resumePayment')}</Link>
-          </div> : isProcessing && <p className="mt-2 text-sm text-amber-700">{t('buyerAccount.orderConfirmationPage.thisPageRefreshesAutomaticallyDoNotSubmitAnother')}</p>}
+          </div> : isProcessing && <p className="mt-2 text-base text-amber-200">{t('buyerAccount.orderConfirmationPage.thisPageRefreshesAutomaticallyDoNotSubmitAnother')}</p>}
           {pollError && <p role="status" className="mt-3 rounded-lg bg-warning-50 p-3 text-sm text-warning-800">{t('buyerAccount.orderConfirmationPage.stillCheckingOrder')}</p>}
         </div>
+        {openTicket && <div className="min-w-0"><OrderTicket orderId={id} event={event} title={eventContent.title} tickets={myTickets} to={`/tickets/${encodeURIComponent(openTicket.display_credential)}?order=${id}`} /></div>}
+        </div>
+      </header>
+      <div className="or-body">
 
         <LatestEventUpdate update={order.latest_event_update} />
         <OrderAgeNotice disclosure={order.age_disclosure} className="mb-6" />

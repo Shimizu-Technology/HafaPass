@@ -1,9 +1,8 @@
 // Shared by Navbar and the generated pre-React startup script.
-export function isDarkHeaderPath(pathname, scrolled = false) {
-  return pathname.startsWith('/tickets/') || /^\/sign-(?:in|up)(?:\/|$)/.test(pathname) || (!scrolled && (
-    ['/', '/host', '/events', '/discover', '/my-tickets', '/saved'].includes(pathname)
+export function isDarkHeaderPath(pathname) {
+  return pathname.startsWith('/tickets/') || /^\/sign-(?:in|up)(?:\/|$)/.test(pathname)
+    || ['/', '/host', '/events', '/discover', '/my-tickets', '/saved'].includes(pathname)
     || /^\/(?:events\/[^/]+(?:\/preview)?|(?:collections|organizers|venues|policies)\/[^/]+|orders\/(?:recover|[^/]+\/confirmation))\/?$/.test(pathname)
-  ))
 }
 
 // Routes whose whole first screen is dark (the Home hero, the Host pricing

@@ -39,7 +39,7 @@ const plaza = DEMO_VENUES['pelican-row-plaza-demo']
 const gym = DEMO_VENUES['breadfruit-road-gym-demo']
 
 let ticketId = 30000
-function type(name, cents, { left = 80, sold = 120, onSale = true, opensAt, description = 'One person, one entry.' } = {}) {
+function type(name, cents, { left = 80, sold = 120, onSale = true, opensAt, description = /family|four/i.test(name) ? 'Entry for four people.' : 'One person, one entry.' } = {}) {
   ticketId += 1
   return {
     id: ticketId, name, description, price_cents: cents, current_price_cents: cents,
@@ -117,7 +117,14 @@ const lanternTicket = (number, name) => ({
   wallet_availability: { apple: false, google: false },
 })
 const lanternTickets = [lanternTicket(1, 'Avery Lindqvist'), lanternTicket(2, 'Bram Okafor')]
-export const SAMPLE_TICKETS = Object.fromEntries(lanternTickets.map(ticket => [ticket.display_credential, ticket]))
+// A stub worth keeping: scanned at the door of an event that is over.
+const mic = all.find(item => item.slug === 'open-mic-night')
+const usedTicket = {
+  ...lanternTickets[0], id: 93011, display_credential: 'demo-ticket-open-mic-used', scan_credential: null, status: 'checked_in', admission_allowed: false,
+  checked_in_at: at(-7, '18:48'), ticket_type: { id: mic.ticket_types[0].id, name: mic.ticket_types[0].name },
+  event: { ...mic, starts_at: at(-7, '19:00'), ends_at: at(-7, '23:30') }, seller: mic.seller,
+}
+export const SAMPLE_TICKETS = Object.fromEntries([...lanternTickets, usedTicket].map(ticket => [ticket.display_credential, ticket]))
 export const SAMPLE_ORDERS = {
   'demo-lantern-market': {
     id: 'demo-lantern-market', reference: 'HP-DEMO-LANTERN', status: 'completed', buyer_name: 'Avery Lindqvist', buyer_email: 'guest1@example.invalid',

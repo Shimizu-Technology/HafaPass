@@ -7,6 +7,7 @@ import { loadPublicConfig } from '../api/publicConfig'
 import EventAlertsSignup from '../components/EventAlertsSignup'
 import EventCard from '../components/EventCard'
 import EventCover from '../components/EventCover'
+import { TicketPaper } from '../components/EventTicket'
 import GuamPhoto from '../components/GuamPhoto'
 import SEO from '../components/SEO'
 import TearTicket from '../components/TearTicket'
@@ -15,6 +16,7 @@ import useContentLanguage from '../hooks/useContentLanguage'
 import { listingState } from '../utils/eventListing'
 import { eventTimeZone, formatEventDate, formatEventTime } from '../utils/eventTime'
 import { describeFee, parseHostPricing } from '../utils/hostPricing'
+import { stockStyle } from '../utils/ticketStock'
 import { PUBLIC_WEB_URL } from '../utils/site'
 import { formatTicketPrice, priceSummary } from '../utils/ticketPricing'
 
@@ -117,7 +119,9 @@ export default function HomePage() {
             <div className="hm-say"><HeroWords {...listing} events={upcoming} lead={lead} /></div>
           </div>
           <TearTicket
-            cover={lead ? <EventCover key={lead.id} event={lead} eager /> : <img className="ev-cover" src="/images/app/lantern-market.webp" alt="" width="800" height="450" />}
+            cover={lead ? <EventCover bare key={lead.id} event={lead} eager /> : <img className="ev-cover" src="/images/app/lantern-market.webp" alt="" width="800" height="450" />}
+            paper={lead ? <TicketPaper event={lead} eager /> : <span aria-hidden="true" className="tk-paper"><img src="/images/app/lantern-market.webp" alt="" /></span>}
+            stock={lead ? stockStyle(lead) : undefined}
             title={lead ? lead.title : t('public.tear.title')}
             date={facts?.date || t('public.tear.date')}
             time={facts?.time || t('public.tear.time')}

@@ -10,6 +10,7 @@ import { formatTicketPrice, ticketPriceCents, ticketAllInCents, ticketServiceFee
 import { formatScheduleTime, getServerNow } from '../utils/serverClock'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate } from '../utils/eventTime'
 import { AgeBadge, PassAgeNotice } from './AgeDisclosureBadge'
+import TicketFan from './TicketFan'
 
 // Rows and the buy button lead with all-in prices (ticket + the buyer's
 // service fee), with the breakdown as a smaller secondary line.
@@ -17,7 +18,7 @@ import { AgeBadge, PassAgeNotice } from './AgeDisclosureBadge'
 // ones only for platform admins.
 // `showOriginal` follows the event page's "Show original" switch for
 // machine-translated ticket names.
-export default function TicketTypesSection({ ticketTypes = [], onCheckout, showOriginal = false, showTranslationNotice = true, onSelectionChange, primaryAction, onPrimaryAction }) {
+export default function TicketTypesSection({ event, ticketTypes = [], onCheckout, showOriginal = false, showTranslationNotice = true, onSelectionChange, primaryAction, onPrimaryAction }) {
   const { t } = useTranslation()
   const [quantities, setQuantities] = useState({})
   const [expandedPasses, setExpandedPasses] = useState({})
@@ -63,6 +64,8 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
       <h2 className="pp-h3 font-display mb-2 text-ink">{t('eventActions.tickets')}</h2>
       {primaryAction?.kind === 'notify' && <p className="mb-4 text-sm text-neutral-700">{t('eventActions.salesOpen', { date: formatEventDate(primaryAction.opensAt, ticketTypes[0]?.pricing_schedule?.timezone) })}</p>}
       {primaryAction?.kind === 'notify' && <button type="button" className="btn-primary event-buy mb-4 min-h-12 w-full" onClick={onPrimaryAction}>{t(primaryAction.labelKey)}</button>}
+      {event && ticketTypes.some(tt => getMaxQty(tt) > 0) && <TicketFan event={event} types={ticketTypes} prices={tt => formatPrice(ticketAllInCents(tt))}
+        quantities={Object.fromEntries(ticketTypes.map(tt => [tt.id, getClampedQty(tt)]))} />}
       <div className="divide-y divide-perforation">
         {ticketTypes.map(tt => {
           const saleUnavailable = isTicketSaleUnavailable(tt)
@@ -107,7 +110,7 @@ export default function TicketTypesSection({ ticketTypes = [], onCheckout, showO
 
 
           return (
-            <TranslatedTicketContent key={tt.id} record={tt} showOriginal={showOriginal}>{content => <div data-selected={qty > 0 ? 'true' : 'false'} className={`-mx-3 px-3 py-4 transition-colors duration-200 ${qty > 0 ? 'bg-brand-50' : ''}`}>
+            <TranslatedTicketContent key={tt.id} record={tt} showOriginal={showOriginal}>{content => <div data-selected={qty > 0 ? 'true' : 'false'} className={`-mx-3 px-3 py-4 transition-colors duration-200 ${qty > 0 ? 'bg-paper' : ''}`}>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-3">
                 <div className="min-w-0 flex-[1_1_9.5rem]">
                   <div className="flex flex-wrap items-center gap-2">
