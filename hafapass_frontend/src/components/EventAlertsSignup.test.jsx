@@ -18,7 +18,7 @@ it('keeps entered email available after failure', async () => {
   render(<EventAlertsSignup />)
   fireEvent.change(screen.getByLabelText('emailBase.alertsEmail'), { target: { value: 'person@example.test' } })
   fireEvent.click(screen.getByRole('button', { name: 'public.alerts.submit' }))
-  expect(await screen.findByRole('alert')).toHaveTextContent('emailBase.error')
+  expect(await screen.findByRole('alert')).toHaveTextContent('public.alerts.error')
   expect(screen.getByLabelText('emailBase.alertsEmail')).toHaveValue('person@example.test')
 })
 

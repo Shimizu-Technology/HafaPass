@@ -56,7 +56,7 @@ export default function EventCard({ event, size, eager = false }) {
         <EventDay event={event} />
         {summary && <p className="et-price tabular-nums">
           {summary.kind === 'free' ? t('events.free') : t('events.fromPrice', { price: formatTicketPrice(summary.cents) })}
-          {feeCents > 0 && <small> {t('public.feeIncluded')}</small>}
+          {feeCents > 0 && <small>{t('buyer.SeatSelector.feeIncluded', { fee: formatTicketPrice(feeCents) })}</small>}
           {summary.kind === 'from' && summary.hasFree && <small className="block">{t('events.freeTicketsAvailable')}</small>}
         </p>}
       </div>

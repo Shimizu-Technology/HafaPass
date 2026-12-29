@@ -5,7 +5,7 @@ import { ArrowRight } from 'lucide-react'
 import apiClient from '../api/client'
 import { loadPublicConfig } from '../api/publicConfig'
 import EventAlertsSignup from '../components/EventAlertsSignup'
-import EventRack from '../components/EventRack'
+import EventRack, { RackLoading } from '../components/EventRack'
 import EventCover from '../components/EventCover'
 import { TicketPaper } from '../components/EventTicket'
 import GuamPhoto from '../components/GuamPhoto'
@@ -65,13 +65,12 @@ function eventFacts(event) {
 
 function HeroWords({ status, events, total, retry, lead }) {
   const { t } = useTranslation()
-  if (status === 'loading') return <p role="status" className="pp-lede">{t('public.home.loading')}</p>
   if (status === 'failed') return <div role="alert">
     <p className="pp-lede">{t('public.home.errorLede')}</p>
     <div className="hm-actions"><button type="button" onClick={retry} className="btn-primary text-lg">{t('buyer.Home.retryEvents')}</button>
       <Link to="/orders/recover" className="pp-link">{t('pass.home.findTicket')}</Link></div>
   </div>
-  if (!events.length) return <>
+  if (status === 'ready' && !events.length) return <>
     <p className="pp-lede">{t('public.home.emptyLede')}</p>
     <div className="hm-actions"><a href="#alerts" className="btn-primary text-lg">{t('public.home.tellMe')}</a>
       <Link to="/host" className="pp-link">{t('pass.home.sellTickets')}</Link></div>
@@ -81,14 +80,15 @@ function HeroWords({ status, events, total, retry, lead }) {
     const price = priceSummary(lead.ticket_types)
     const state = listingState(lead, t)
     return <>
-      <p className="pp-lede"><strong className="font-display block text-[1.75rem] leading-[1.05] [overflow-wrap:anywhere] md:text-[2.25rem]">{lead.title}</strong>
-        <span className="mt-1.5 block">{[date, time, lead.venue_name].filter(Boolean).join(' · ')}</span></p>
+      <p className="pp-lede"><strong className="font-display block truncate text-[1.4rem] leading-[1.1] md:text-[1.6rem]">{lead.title}</strong>
+        <span className="block truncate">{[date, time, lead.venue_name].filter(Boolean).join(' · ')}</span></p>
       <div className="hm-actions"><Link to={`/events/${lead.slug}`} className="btn-primary gap-2 text-lg">{state.available ? t('public.home.getTickets') : t('pass.home.seeTickets')}<ArrowRight aria-hidden="true" className="h-5 w-5" /></Link>
         <span className="text-lg font-bold">{state.available && price ? (price.kind === 'free' ? t('events.free') : t('events.fromPrice', { price: formatTicketPrice(price.cents) })) : state.tag}</span></div>
     </>
   }
+  // Loading already offers both ways on, so nothing moves when the count lands.
   return <>
-    <p className="pp-lede">{t('public.home.manyLede', { count: total })}</p>
+    <p role={status === 'loading' ? 'status' : undefined} className="pp-lede">{status === 'loading' ? t('public.home.loading') : t('public.home.manyLede', { count: total })}</p>
     <div className="hm-actions"><Link to="/events" className="btn-primary gap-2 text-lg">{t('public.home.seeEvents')}<ArrowRight aria-hidden="true" className="h-5 w-5" /></Link>
       <Link to="/host" className="pp-link">{t('pass.home.sellTickets')}</Link></div>
   </>
@@ -105,6 +105,7 @@ export default function HomePage() {
     return open.find(event => event.is_featured) || open[0] || upcoming[0] || null
   }, [upcoming, t])
   const facts = lead ? eventFacts(lead) : null
+  const loading = listing.status === 'loading'
   const many = upcoming.length > 1
   const empty = listing.status === 'ready' && upcoming.length === 0
 
@@ -115,12 +116,13 @@ export default function HomePage() {
         <GuamPhoto photo="nightMarket" priority className="hm-photo" />
         <div className="pp-wrap hm-grid">
           <div className="min-w-0">
-            <h1 className="pp-h1 font-display">{t('public.home.title')}</h1>
+            <h1 className="pp-h1 font-display whitespace-pre-line">{t('public.home.title').replace('. ', '.\n')}</h1>
             <div className="hm-say"><HeroWords {...listing} events={upcoming} lead={lead} /></div>
           </div>
           <TearTicket
-            cover={lead ? <EventCover bare key={lead.id} event={lead} eager /> : <img className="ev-cover" src="/images/app/lantern-market.webp" alt="" width="800" height="450" />}
-            paper={lead ? <TicketPaper event={lead} eager /> : <span aria-hidden="true" className="tk-paper"><img src="/images/app/lantern-market.webp" alt="" /></span>}
+            loading={loading}
+            cover={loading ? <span className="ev-cover bg-paper-deep" /> : lead ? <EventCover bare key={lead.id} event={lead} eager /> : <img className="ev-cover" src="/images/app/lantern-market.webp" alt="" width="800" height="450" />}
+            paper={loading ? <span aria-hidden="true" className="tk-paper" /> : lead ? <TicketPaper event={lead} eager /> : <span aria-hidden="true" className="tk-paper"><img src="/images/app/lantern-market.webp" alt="" /></span>}
             stock={lead ? stockStyle(lead) : undefined}
             title={lead ? lead.title : t('public.tear.title')}
             date={facts?.date || t('public.tear.date')}
@@ -133,22 +135,22 @@ export default function HomePage() {
         </div>
       </section>
 
-      {many && <section aria-labelledby="upcoming-heading" className="pp-sec">
+      {(many || loading) && <section aria-labelledby="upcoming-heading" className="pp-sec">
         <div className="pp-wrap">
           <div className="mb-5 flex items-end justify-between gap-4 md:mb-6">
             <h2 id="upcoming-heading" className="pp-h2 font-display">{t('public.home.nextOnGuam')}</h2>
-            <Link to="/events" className="pp-link shrink-0">{t('public.home.allEvents', { count: listing.total })}</Link>
+            {many && <Link to="/events" className="pp-link shrink-0">{t('public.home.allEvents', { count: listing.total })}</Link>}
           </div>
           <ChipRow role="group" ariaLabel={t('pass.home.quickFilters')} className="mb-5 md:mb-8">
             {[['date=tonight', t('buyer.Events.tonight')], ['date=weekend', t('buyer.Events.thisWeekend')], ['price=free', t('buyer.Events.free')],
               ['category=concert', t('buyer.Home.MusicConcerts')], ['category=dining', t('buyer.Home.FoodDrink')], ['category=sports', t('buyer.Home.Sports')], ['category=festival', t('buyer.Home.FestivalsCulture')]]
               .map(([query, label]) => <Link key={query} to={`/events?${query}`} className="chip">{label}</Link>)}
           </ChipRow>
-          <EventRack events={upcoming.slice(0, 6)} aria-labelledby="upcoming-heading" />
+          {loading ? <RackLoading label={t('buyer.Events.loadingEvents')} count={6} /> : <EventRack events={upcoming.slice(0, 6)} aria-labelledby="upcoming-heading" />}
         </div>
       </section>}
 
-      {!many && listing.status !== 'loading' && <section id="alerts" className="scroll-mt-20 pp-sec">
+      {!many && !loading && <section id="alerts" className="scroll-mt-20 pp-sec">
         <div className="pp-wrap"><EventAlertsSignup source="home" />
           {empty && <p className="mt-6 text-ink-muted"><Link to="/orders/recover" className="pp-link text-ink">{t('pass.home.findTicket')}</Link></p>}
         </div>

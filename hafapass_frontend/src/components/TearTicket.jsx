@@ -11,7 +11,7 @@ const RIP_AT = 46 // px of pull before the stub gives
  * on the phone as the QR you show at the door. The QR is a sample: it opens
  * the public events page and is never an entry code.
  */
-export default function TearTicket({ cover, paper, stock, title, date, time, place, ticketType, qrValue, after = null }) {
+export default function TearTicket({ cover, paper, stock, title, date, time, place, ticketType, qrValue, after = null, loading = false }) {
   const { t } = useTranslation()
   const label = key => t(`public.tear.${key}`)
   const [state, setState] = useState('paper')
@@ -46,7 +46,7 @@ export default function TearTicket({ cover, paper, stock, title, date, time, pla
 
   return (
     <div className="min-w-0">
-      <div ref={root} className="tt" style={stock} data-stock={stock ? 'solid' : 'dyed'} data-state={state} data-testid="tear-ticket">
+      <div ref={root} className="tt" style={stock} data-stock={stock ? 'solid' : 'dyed'} data-state={state} data-loading={loading || undefined} data-testid="tear-ticket">
         <div className="tt-phone" aria-hidden="true">
           <div className="tt-screen">
             <div className="tt-bar"><HafaPassMark /> HåfaPass</div>

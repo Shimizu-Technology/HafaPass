@@ -14,7 +14,7 @@ beforeEach(() => { apiClient.get.mockReset(); apiClient.get.mockResolvedValue({ 
 
 const other = { ...event, id: 42, slug: 'other', title: 'Other event' }
 const empty = 'No public events are on sale right now. Go ahead, tear this sample.'
-const headline = 'Get your ticket. Walk right in.'
+const headline = /^Get your ticket\.\s+Walk right in\.$/
 
 describe('the public ticket', () => {
   it('labels the sample when inventory is empty and offers alerts without search or categories', async () => {

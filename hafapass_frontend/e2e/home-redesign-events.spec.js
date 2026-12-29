@@ -43,9 +43,8 @@ for (const state of Object.keys(variants)) {
       const submit = page.locator('#tickets button.event-buy')
       await expect(submit).toHaveText(state === 'free' ? 'Reserve 1 ticket' : 'Checkout · $27.25')
       if ((await page.viewportSize()).width >= 1024) {
-        const box = await submit.boundingBox()
-        expect(box.y).toBeGreaterThanOrEqual(0)
-        expect(box.y + box.height).toBeLessThanOrEqual((await page.viewportSize()).height)
+        await expect(hero).toContainText(state === 'free' ? '1 ticket' : '1 ticket · $27.25')
+        await expect(hero.locator('b')).toBeInViewport()
       }
       if (state === 'pass') {
         await page.getByRole('button', { name: 'View included nights (2)' }).click()
@@ -87,14 +86,13 @@ for (const state of Object.keys(variants)) {
   })
 }
 
-test('desktop long panel keeps selected submit visible while content scrolls internally', async ({ page }) => {
+test('desktop long panel keeps checkout in view on the ticket stub', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await openEvent(page, { ...base, ticket_types: Array.from({ length: 7 }, (_, i) => ({ ...base.ticket_types[0], id: i + 1, name: `Admission ${i + 1}`, description: 'A detailed admission option for this night.' })) })
   await page.getByRole('button', { name: 'Increase quantity for Admission 1', exact: true }).click()
-  const submit = page.locator('#tickets button.event-buy')
-  await expect(submit).toBeVisible()
-  const box = await submit.boundingBox()
-  expect(box.y + box.height).toBeLessThanOrEqual(900)
+  const submit = page.locator('.evp-ticket a.tk-stub')
+  await expect(submit).toContainText('1 ticket · $')
+  await expect(submit.locator('b')).toBeInViewport()
   await submit.click()
   await expect(page).toHaveURL(/checkout/)
 })

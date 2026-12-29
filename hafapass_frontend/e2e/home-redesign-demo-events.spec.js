@@ -21,8 +21,8 @@ for (const [state, slug, label] of states) test(`preview event ${state} is actio
     const submit = page.locator('#tickets button.event-buy')
     await expect(submit).toContainText('Checkout · $')
     if ((await page.viewportSize()).width >= 1024) {
-      const box = await submit.boundingBox()
-      expect(box.y + box.height).toBeLessThanOrEqual((await page.viewportSize()).height)
+      await expect(page.locator('.evp-ticket a.tk-stub b')).toHaveText('Checkout')
+      await expect(page.locator('.evp-ticket a.tk-stub b')).toBeInViewport()
     }
   } else if (state === 'free-selection') {
     await page.getByRole('button', { name: /Increase quantity for Free Alumni/ }).click()

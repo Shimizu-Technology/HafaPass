@@ -18,7 +18,11 @@ export default function EventAlertsSignup({ source = 'home' }) {
   return <section data-testid={`email-signup-${source}`} aria-label={t('public.alerts.title')} className="al pass-public text-ink">
     <div>
       <h2 className={footer ? 'pp-h3 font-display' : 'pp-h2 font-display'}>{t('public.alerts.title')}</h2>
-      <p className="mt-2 max-w-md text-ink-muted">{t('public.alerts.body')}</p>
+      {/* A failed send answers here, so the form never moves. */}
+      <div className="mt-2 grid max-w-md">
+        <p className={`col-start-1 row-start-1 text-ink-muted ${state === 'error' ? 'invisible' : ''}`}>{t('public.alerts.body')}</p>
+        <p role={state === 'error' ? 'alert' : undefined} className="col-start-1 row-start-1 font-semibold text-red-800">{state === 'error' && t('public.alerts.error')}</p>
+      </div>
     </div>
     <div>
       {/* Both messages reserve their wrapped height before any response. */}
@@ -31,7 +35,6 @@ export default function EventAlertsSignup({ source = 'home' }) {
           <button disabled={state === 'busy'} className="btn-primary min-h-12 shrink-0">{t('public.alerts.submit')}</button>
         </form>
       </div>
-      <p role={state === 'error' ? 'alert' : undefined} className={`text-sm text-red-800 ${state === 'error' ? 'mt-2' : ''}`}>{state === 'error' && t('emailBase.error')}</p>
     </div>
   </section>
 }

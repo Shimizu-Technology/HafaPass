@@ -4,7 +4,7 @@ import { Link, useSearchParams, useMatch } from 'react-router-dom'
 import { Search, X } from 'lucide-react'
 import apiClient from '../api/client'
 import EventRack from '../components/EventRack'
-import EmptyInventory from '../components/EmptyInventory'
+import EmptyInventory, { EmptyInventoryActions } from '../components/EmptyInventory'
 import PublicMessage from '../components/PublicMessage'
 import SEO from '../components/SEO'
 import BuyerTitleBand from '../components/BuyerTitleBand'
@@ -122,7 +122,8 @@ export default function EventsPage() {
         url={`${PUBLIC_WEB_URL}/events`}
       />
       <BuyerTitleBand title={t('public.events.title')} description={t('public.events.lede')}>
-        {!showEmptyInventory && <div className="relative mt-5 max-w-xl">
+        {/* The same slot either way, so nothing below it moves. */}
+        {showEmptyInventory ? <div className="mt-5 flex min-h-[3.25rem] flex-wrap items-center gap-x-6 gap-y-2"><EmptyInventoryActions /></div> : <div className="relative mt-5 max-w-xl">
           <label htmlFor="browse-event-search" className="sr-only">{t('buyer.Events.searchEventsAndVenues')}</label>
           <Search aria-hidden="true" className="absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-neutral-500" />
           <input
@@ -137,7 +138,7 @@ export default function EventsPage() {
         </div>}
       </BuyerTitleBand>
       <div className="pp-wrap pb-16 pt-5 md:pt-8">
-        {showEmptyInventory ? <EmptyInventory /> : <>
+        {showEmptyInventory ? <EmptyInventory actions={false} /> : <>
           <h2 className="sr-only">{t('pass.buyer.eventResults')}</h2>
           {/* Two single-line rows at every width: what, then when, price and where. */}
           <div className="flex flex-col gap-2">
@@ -171,8 +172,8 @@ export default function EventsPage() {
           <p role="status" className="mb-4 mt-4 min-h-6 text-base font-semibold text-ink-muted md:mb-6">{!loading && !loadError && events.length > 0 && t('public.events.count', { count: meta.total_count })}</p>
 
           {loading ? (
-            <div role="status" aria-label={t('buyer.Events.loadingEvents')}><p className="sr-only">{t('buyer.Events.loadingEvents2')}</p><div aria-hidden="true" className="ev-grid">
-              {Array.from({ length: 3 }).map((_, i) => <div key={i} className="ev-skeleton animate-pulse motion-reduce:animate-none" />)}
+            <div role="status" aria-label={t('buyer.Events.loadingEvents')}><p className="sr-only">{t('buyer.Events.loadingEvents2')}</p><div aria-hidden="true" className="ev-grid ev-list">
+              {Array.from({ length: 6 }).map((_, i) => <div key={i} className="ev-skeleton animate-pulse motion-reduce:animate-none" />)}
             </div></div>
           ) : loadError ? (
             <PublicMessage role="alert" title={t('buyer.Events.couldntLoadEvents')} className="!pt-4"

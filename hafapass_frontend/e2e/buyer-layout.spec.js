@@ -41,10 +41,10 @@ for (const [width, height] of [[375, 812], [1024, 768], [1280, 800], [1440, 900]
     if (width >= 1024) {
       expect(layout.row.bottom).toBeLessThan(height)
       expect(layout.panel.left).toBeGreaterThan(layout.image.right)
-      await expect(page.locator('a.tk-stub')).toBeVisible()
-      await page.evaluate(() => window.scrollTo(0, 400))
-      const stickyTop = await page.locator('#tickets > div').evaluate(node => node.getBoundingClientRect().top)
-      expect(stickyTop).toBeCloseTo(96, 0)
+      // Nothing is pinned: the ticket's own stub, beside the picker, is the checkout.
+      await page.getByRole('button', { name: /^Increase quantity for/ }).first().click()
+      await expect(page.locator('a.tk-stub b')).toHaveText('Checkout')
+      await expect(page.locator('a.tk-stub b')).toBeInViewport()
     } else {
       expect(layout.image.bottom).toBeLessThan(layout.title.top)
       expect(layout.image.bottom).toBeLessThan(layout.panel.top)

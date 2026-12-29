@@ -573,8 +573,9 @@ function EventDetailContent() {
   // What hangs from the event's ticket: the way to buy it, or why you can't.
   const stubNote = { past: t('eventActions.ended'), closed: t('buyer.EventDetail.salesClosed') }[primaryAction.kind]
   const closingPrice = primaryAction.kind === 'waitlist' ? t('events.soldOut') : primaryAction.kind === 'notify' ? t('eventActions.salesOpen', { date: formatEventDate(primaryAction.opensAt, event.timezone, { month: 'short', year: undefined }) }) : summary?.kind === 'free' ? t('buyer.EventDetail.free') : summary ? t('buyer.EventDetail.from', { value1: formatTicketPrice(summary.cents) }) : t('buyer.EventDetail.ticketsAvailable')
+  const picked = onSale && selection.count > 0 && !event.assigned_seating
   const ticketStub = primaryAction.actionable
-    ? <a ref={heroTicketsLink} href={`#${primaryAction.target || 'tickets'}`} onClick={openPrimaryAction} className="tk-stub"><b className="font-display">{t(primaryAction.labelKey)}</b><span className="tabular-nums">{closingPrice}</span><i aria-hidden="true" className="tk-edge font-display">{content.title}</i></a>
+    ? <a ref={heroTicketsLink} href={`#${primaryAction.target || 'tickets'}`} onClick={closingAction} className="tk-stub"><b className="font-display">{picked ? t('eventActions.checkout') : t(primaryAction.labelKey)}</b><span className="tabular-nums">{picked ? t('eventActions.selection', { count: selection.count, total: formatTicketPrice(selection.totalCents) }) : closingPrice}</span><i aria-hidden="true" className="tk-edge font-display">{content.title}</i></a>
     : stubNote ? <p className="tk-stub" data-quiet="">{stubNote}</p> : null
 
   // Build JSON-LD structured data for the event

@@ -32,13 +32,13 @@ export default function CollectionsPage() {
     return () => { active = false }
   }, [attempt])
   const showEmptyInventory = !error && collections && inventoryEmpty
-  return <div className={`${showEmptyInventory ? '' : 'public-listing-min-height '}pass-public bg-paper`}>
+  return <div className="public-listing-min-height pass-public bg-paper">
     <SEO title={t('buyerDiscovery.collections.discoverGuam')} description={t('buyerDiscovery.collections.curatedEventsForTonightThisWeekendFamilies')} />
     <BuyerTitleBand title={t('pass.buyer.discover')} description={t('pass.buyer.discoverDescription')} />
     <div className="pp-wrap pb-16 pt-8 md:pt-12">
       {error ? <PublicMessage role="alert" className="!pt-2" title={t('buyerDiscovery.collections.loadError')}
         actions={<button type="button" className="btn-primary" onClick={() => setAttempt(value => value + 1)}>{t('buyerDiscovery.collections.tryAgain')}</button>} />
-        : !collections ? <RackLoading label={t('pass.buyer.loadingCollection')} />
+        : !collections ? <RackLoading label={t('pass.buyer.loadingCollection')} count={6} />
           : showEmptyInventory ? <EmptyInventory className="mx-auto max-w-2xl" />
             : collections.length === 0 ? <PublicMessage className="!pt-2" title={t('buyerDiscovery.collections.empty')}
               actions={<Link className="btn-primary" to="/events">{t('buyerDiscovery.collections.browseEvents')}</Link>} />

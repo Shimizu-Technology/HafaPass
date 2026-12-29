@@ -488,6 +488,14 @@
    stub; Bricolage Grotesque for display type. Organizer, admin, scanner, box
    office and checkout never carry the class, so nothing here reaches them.
    Direction: out/pass/art-direction.md in the Dec 17 design bundle. */
+/* Arial Bold drawn at the poster face's width, so headlines break in the same
+   place before the real font arrives. */
+@font-face {
+  font-family: "HafaPass Poster Fallback";
+  src: local("Arial Bold"), local("Arial-BoldMT"), local("Roboto Bold"), local("Roboto-Bold");
+  font-weight: 700;
+  size-adjust: 85.5%;
+}
 @font-face {
   font-family: "HafaPass Poster";
   src: url("./fonts/bricolage-public-latin.woff2") format("woff2");

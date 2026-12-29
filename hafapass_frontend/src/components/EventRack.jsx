@@ -10,6 +10,6 @@ export default function EventRack({ events, ...list }) {
 
 export function RackLoading({ label, count = 3 }) {
   return <div role="status" aria-label={label}>
-    <div aria-hidden="true" className="ev-grid">{Array.from({ length: count }, (_, index) => <div key={index} className="ev-skeleton animate-pulse motion-reduce:animate-none" />)}</div>
+    <div aria-hidden="true" className="ev-grid ev-list">{Array.from({ length: count }, (_, index) => <div key={index} className="ev-skeleton animate-pulse motion-reduce:animate-none" />)}</div>
   </div>
 }

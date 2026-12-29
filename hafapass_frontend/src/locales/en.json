@@ -3006,13 +3006,12 @@
     "sponsorSummary": "Sponsor summary"
   },
   "public": {
-    "feeIncluded": "fee included",
     "noEventsNow": "No public events are on sale right now.",
     "home": {
       "title": "Get your ticket. Walk right in.",
       "loading": "Tickets for Guam events, on your phone.",
-      "manyLede_one": "{{count}} event coming up on Guam. Pay on your phone, then show your phone at the door.",
-      "manyLede_other": "{{count}} events coming up on Guam. Pay on your phone, then show your phone at the door.",
+      "manyLede_one": "{{count}} event coming up on Guam. Buy on your phone, show it at the door.",
+      "manyLede_other": "{{count}} events coming up on Guam. Buy on your phone, show it at the door.",
       "emptyLede": "No public events are on sale right now. Go ahead, tear this sample.",
       "errorLede": "Tickets for Guam events, on your phone. We couldn’t load the event list just now.",
       "oneEvent": "On HåfaPass now",
@@ -3053,7 +3052,8 @@
     "alerts": {
       "title": "Hear about it first.",
       "body": "Get an email when there are new events on Guam. Unsubscribe anytime.",
-      "submit": "Email me"
+      "submit": "Email me",
+      "error": "We couldn’t sign you up. Try again."
     },
     "footer": {
       "photos": "Photos show Guam, not HåfaPass events."
