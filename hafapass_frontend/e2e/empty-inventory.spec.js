@@ -25,7 +25,7 @@ for (const width of [375, 1280]) {
       if (path === '/') {
         await expect(main.getByRole('heading', { level: 1, name: 'Get your ticket. Walk right in.' })).toBeVisible()
         await expect(main.getByText('Your event guide on Guam')).toHaveCount(0)
-        await expect(main.getByRole('img')).toHaveCount(3)
+        await expect(main.getByRole('img')).toHaveCount(4)
         await expect(main.getByRole('heading', { name: 'You bring the crowd. We’ll do the tickets.' })).toBeVisible()
         await expect(main.getByRole('link', { name: 'Host an event' })).toHaveAttribute('href', '/host')
         await expect(main.getByRole('link', { name: 'Sell tickets' })).toHaveAttribute('href', '/host')
