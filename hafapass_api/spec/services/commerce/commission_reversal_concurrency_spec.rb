@@ -36,21 +36,32 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
     lingering = threads.select { |t| t&.alive? }
     return if lingering.empty?
 
-    pids_to_terminate = pid_mutex.synchronize { lingering.filter_map { |t| thread_pids[t] } }.uniq
-    if pids_to_terminate.any?
+    terminated = false
+    begin
       ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |conn|
         my_pid = conn.select_value("SELECT pg_backend_pid()").to_i
-        pids_to_terminate.each do |pid|
-          next if pid.zero? || pid == my_pid
+        # Hold pid_mutex across PID lookup and pg_terminate_backend so no worker
+        # can clear its entry and check its connection back into the pool in between.
+        pid_mutex.synchronize do
+          lingering.select(&:alive?).filter_map { |t| thread_pids[t] }.uniq.each do |pid|
+            next if pid.zero? || pid == my_pid
 
-          conn.select_value("SELECT pg_terminate_backend(#{pid.to_i})")
+            conn.select_value("SELECT pg_terminate_backend(#{pid.to_i})")
+            terminated = true
+          end
         end
       end
+    ensure
+      lingering.each(&:kill)
+      still_alive = lingering.reject do |t|
+        t.join(5)
+      rescue StandardError
+        # Thread already exited with an exception (e.g. from pg_terminate_backend).
+        true
+      end
+      ActiveRecord::Base.connection_pool.disconnect! if terminated
+      raise "race_workers cleanup failed: #{still_alive.size} thread(s) still alive after terminate + kill" if still_alive.any?
     end
-
-    lingering.each(&:kill)
-    still_alive = lingering.reject { |t| t.join(5) }
-    raise "race_workers cleanup failed: #{still_alive.size} thread(s) still alive after terminate + kill" if still_alive.any?
   end
 
   # Serialize two concurrent workers behind the order's `FOR NO KEY UPDATE`
