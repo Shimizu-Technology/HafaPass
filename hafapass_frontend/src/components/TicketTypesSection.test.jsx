@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import TicketTypesSection from './TicketTypesSection'
+import { savePicks } from '../utils/ticketPicks'
 vi.mock('../utils/workspace', () => ({ useAccountRole: () => null }))
 const config = vi.hoisted(() => ({ adminOnly: false }))
 vi.mock('../hooks/usePaidCheckoutAdminOnly', () => ({ default: enabled => enabled && config.adminOnly }))
@@ -32,11 +33,7 @@ describe('ticket selection with changing availability', () => {
     const event = { slug: 'back-from-checkout', title: 'Lantern Market' }
     const type = { id: 1, name: 'Entry', price_cents: 1000, quantity_remaining: 5, on_sale: true }
     const user = userEvent.setup()
-    const first = render(<TicketTypesSection event={event} ticketTypes={[type]} onCheckout={vi.fn()} />)
-    for (let count = 0; count < 3; count += 1) await user.click(screen.getByRole('button', { name: 'Increase quantity for Entry' }))
-    await user.click(screen.getByRole('button', { name: /Checkout/ }))
-    first.unmount()
-
+    savePicks(event.slug, [{ ticket_type_id: 1, quantity: 3 }])
     const checkout = vi.fn()
     render(<TicketTypesSection event={event} ticketTypes={[{ ...type, quantity_remaining: 2 }]} onCheckout={checkout} />)
     await user.click(screen.getByRole('button', { name: /Checkout/ }))

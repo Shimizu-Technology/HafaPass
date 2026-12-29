@@ -11,7 +11,7 @@ import { formatScheduleTime, getServerNow } from '../utils/serverClock'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate } from '../utils/eventTime'
 import { AgeBadge, PassAgeNotice } from './AgeDisclosureBadge'
 import TicketFan from './TicketFan'
-import { readPicks, savePicks } from '../utils/ticketPicks'
+import { readPicks } from '../utils/ticketPicks'
 
 // Rows and the buy button lead with all-in prices (ticket + the buyer's
 // service fee), with the breakdown as a smaller secondary line.
@@ -46,7 +46,6 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
 
   const handleCheckout = () => {
     if (!lineItems.length) return
-    savePicks(event?.slug, lineItems)
     onCheckout(lineItems)
   }
 
@@ -250,8 +249,8 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
                       <Plus aria-hidden="true" className="w-5 h-5" />
                     </button>
                     {/* Why plus stopped. It hangs under the buttons so nothing moves. */}
-                    <p aria-live="polite" className="absolute right-0 top-full mt-0.5 whitespace-nowrap text-sm text-neutral-700 max-[374px]:right-full max-[374px]:top-1/2 max-[374px]:mr-3 max-[374px]:mt-0 max-[374px]:-translate-y-1/2">
-                      {!saleUnavailable && qty > 0 && qty >= maxQty && t(maxQty >= available ? 'public.ticket.lastOnes' : maxQty === tt.max_per_buyer ? 'public.ticket.limitBuyer' : 'public.ticket.limit', { count: maxQty })}
+                    <p aria-live="polite" className="absolute right-0 top-full mt-0.5 whitespace-nowrap text-sm text-neutral-700 max-[374px]:w-24 max-[374px]:whitespace-normal max-[374px]:text-right max-[374px]:leading-tight max-[374px]:right-full max-[374px]:top-1/2 max-[374px]:mr-3 max-[374px]:mt-0 max-[374px]:-translate-y-1/2">
+                      {!saleUnavailable && qty > 0 && qty >= maxQty && t(maxQty >= available ? 'public.ticket.lastOnes' : 'public.ticket.limit', { count: maxQty })}
                     </p>
                   </div>
                 )}

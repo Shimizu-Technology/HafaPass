@@ -1,4 +1,5 @@
 import { clearWaitingRoomAdmission, getWaitingRoomAdmission, waitingRoomPath } from '../utils/checkoutWaitingRoom'
+import { savePicks } from '../utils/ticketPicks'
 import OrganizerEmailOptIn from '../components/OrganizerEmailOptIn'
 import { allInPriceNoteKey } from '../utils/priceDisclosure'
 import { useTranslation } from 'react-i18next'
@@ -384,6 +385,8 @@ function EventDetailContent() {
   const handleCheckout = (lineItems, offer = null) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
+    // Every way into checkout comes through here, so Back always finds the picks.
+    if (!offer) savePicks(slug, lineItems)
     const hasCatalog = Object.keys(catalogDraft).length > 0
     const { ref, carry, handoff } = partnerNavigationContext()
     const state = {

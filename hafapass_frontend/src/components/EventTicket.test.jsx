@@ -45,6 +45,13 @@ it.each([
   expect(screen.getByText(note)).toBeVisible()
 })
 
+it('writes the names under the fan when they do not fit on the cards', () => {
+  const long = [{ id: 1, name: 'Three-day pass', price_cents: 6000 }, { id: 2, name: 'Saturday only, with the long table lunch included', price_cents: 4800 }, { id: 3, name: 'Under 5', price_cents: 0 }]
+  render(<TicketFan event={event} types={long} quantities={{ 1: 1, 2: 2, 3: 1 }} />)
+  expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual(['Three-day pass ×1', 'Saturday only, with the long table lunch included ×2', 'Under 5 ×1'])
+  expect(document.querySelectorAll('.tf-name')).toHaveLength(1)
+})
+
 it('asks for a ticket in one line while nothing is picked', () => {
   render(<TicketFan event={event} types={types} quantities={{}} />)
   expect(screen.getByText('Add a ticket and it shows up here.')).toBeVisible()

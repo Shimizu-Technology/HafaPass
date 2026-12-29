@@ -86,4 +86,12 @@ test('mobile closing action reflects quantities and checks out directly', async 
   await bar.getByRole('link', { name: 'Checkout', exact: true }).click()
   await expect(page).toHaveURL(/checkout\/reef-cup-2027$/)
   await expect(page.getByTestId('demo-payments-off-notice')).toBeVisible()
+  // Back keeps the picks, and a change made then is the one that is kept next.
+  await page.goBack()
+  await expect(bar).toContainText('2 tickets · $33.50')
+  await plus.click()
+  await page.locator('a.tk-stub').click()
+  await expect(page).toHaveURL(/checkout\/reef-cup-2027$/)
+  await page.goBack()
+  await expect(bar).toContainText('3 tickets · $50.25')
 })

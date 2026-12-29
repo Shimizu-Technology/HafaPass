@@ -54,12 +54,14 @@ function type(name, cents, { left = 80, sold = 120, onSale = true, opensAt, desc
 let eventId = 300
 function event({ slug, title, short, category, label, days, from, to, venue, organizer = studio, art, featured = false, types, sections = [], purchasable = true, attendees = 0 }) {
   eventId += 1
+  // Read fresh each time, so a page left open past midnight still agrees with itself.
+  const day = () => (typeof days === 'function' ? days() : days)
   return {
     id: eventId, slug, title, short_description: short,
     description: `${short}\n\nThis is a sample event made up for this preview. The organizer, venue, people and prices are fictional.`,
     category, category_label: label, status: 'published', purchasable, is_featured: featured, assigned_seating: false,
     transfers_enabled: true, service_fee_includes_processing: true, buyer_fee_percent: 100, age_restriction: 'all_ages',
-    timezone: TIMEZONE, starts_at: at(days, from), ends_at: at(days, to), doors_open_at: null,
+    timezone: TIMEZONE, get starts_at() { return at(day(), from) }, get ends_at() { return at(day(), to) }, doors_open_at: null,
     venue_name: venue.name, venue_address: venue.address, venue_city: venue.village, venue: { slug: venue.slug, name: venue.name },
     organizer, seller: { seller_name: organizer.business_name, ticketing_service: 'HåfaPass', operator_name: null },
     image_asset_host: 'demo-local', cover_image_url: art || null, show_attendees: attendees > 0, attendee_count: attendees,
@@ -76,30 +78,30 @@ const FOOD = ['dining', 'Food & Drink']
 const CLASS = ['workshop', 'Classes & Workshops']
 const make = ([category, label], details) => event({ category, label, ...details })
 
-const all = [
-  make(FEST, { slug: 'lantern-market', title: 'Lantern Market', short: 'Food stalls, makers and live music under the lights.', days: next(6), from: '17:00', to: '22:00', venue: plaza, art: lanternMarket, featured: true, attendees: 290,
+const SAMPLED = [
+  make(FEST, { slug: 'lantern-market', title: 'Lantern Market', short: 'Food stalls, makers and live music under the lights.', days: () => next(6), from: '17:00', to: '22:00', venue: plaza, art: lanternMarket, featured: true, attendees: 290,
     types: [type('General admission', 1200, { left: 186, sold: 214 }), type('Family of four', 4000, { left: 24, sold: 36 }), type('Under 5', 0, { left: 90, sold: 40 })],
     sections: [{ type: 'schedule', enabled: true, items: [{ time: '5:00 PM', title: 'Gates and food stalls open', note: '' }, { time: '7:00 PM', title: 'Lanterns lit', note: '' }, { time: '7:30 PM', title: 'Live music', note: '' }] }] }),
-  make(NIGHT, { slug: 'open-mic-night', title: 'Open Mic Night', short: 'Five minutes each. Sign up at the door.', days: tonight('23:00'), from: '19:00', to: '23:30', venue: pavilion, types: [type('Entry', 500)] }),
-  make(NIGHT, { slug: 'low-tide', title: 'Low Tide: All Night', short: 'House, disco and island edits until late.', days: next(5), from: '21:00', to: '23:59', venue: pavilion, art: lowTide, types: [type('Advance', 2000, { left: 9, sold: 191 }), type('Table for six', 18000, { left: 2, sold: 6 })] }),
-  make(SPORT, { slug: 'reef-run-5k', title: 'Reef Run 5K', short: 'A sunrise 5K along the water, with a kids’ mile after.', days: next(0), from: '06:00', to: '09:00', venue: plaza, organizer: alumni, art: reefRun, types: [type('5K runner', 2500), type('Kids’ mile', 0)] }),
-  make(MUSIC, { slug: 'uke-circle', title: 'Uke Circle', short: 'Bring a ukulele or borrow one. Beginners welcome.', days: next(3), from: '18:00', to: '19:30', venue: pavilion, art: ukeCircle, types: [type('Free seat', 0)] }),
-  make(SPORT, { slug: 'village-hoops-classic', title: 'Village Hoops Classic', short: 'Eight village teams, one night, one court.', days: next(6, 1), from: '17:30', to: '22:00', venue: gym, organizer: alumni, art: villageHoops, attendees: 92, types: [type('Bleacher seat', 1000), type('Student', 500)] }),
-  make(FOOD, { slug: 'grill-off', title: 'Grill Off', short: 'Twelve teams cook. You taste and vote.', days: next(0, 1), from: '11:00', to: '15:00', venue: plaza, art: grillOff, types: [type('Tasting pass', 1800, { left: 0, sold: 300 })], purchasable: false }),
-  make(CLASS, { slug: 'weave-a-basket', title: 'Weave a Basket', short: 'A beginner’s morning. Leaves and tools included.', days: next(6, 1), from: '09:00', to: '12:00', venue: plaza, art: weaveClass, types: [type('One seat', 3500, { left: 6, sold: 14 })] }),
-  make(['business', 'Business & Networking'], { slug: 'small-business-breakfast', title: 'Small Business Breakfast', short: 'Coffee, three short talks and time to meet people.', days: next(4, 1), from: '07:30', to: '09:00', venue: pavilion, types: [type('Breakfast included', 1500)] }),
-  make(['other', 'Other'], { slug: 'big-laughs', title: 'Big Laughs', short: 'Five comics. No refunds for groaning.', days: next(5, 1), from: '20:00', to: '22:00', venue: pavilion, art: bigLaughs, types: [type('General admission', 2200)] }),
-  make(['family', 'Family'], { slug: 'lighthouse-keeper', title: 'The Lighthouse Keeper', short: 'A new play for ages six and up, by a cast of twelve.', days: next(5, 2), from: '18:30', to: '20:30', venue: gym, art: lighthouse, types: [type('Adult', 1500), type('Child', 800)] }),
-  make(['fundraiser', 'Fundraisers & Nonprofits'], { slug: 'coral-gala', title: 'The Coral Gala', short: 'Dinner, dancing and a silent auction for the reef nursery.', days: next(6, 2), from: '18:00', to: '23:00', venue: pavilion, art: coralGala, types: [type('One seat', 12500), type('Table of ten', 110000, { left: 4, sold: 16 })] }),
-  make(SPORT, { slug: 'paddle-day', title: 'Paddle Day', short: 'Try an outrigger with a crew that knows what it’s doing.', days: next(0, 2), from: '08:00', to: '12:00', venue: plaza, organizer: alumni, art: paddleDay, types: [type('Paddler', 1000, { onSale: false, opensAt: at(6, '10:00') })], purchasable: false }),
-  make(['family', 'Family'], { slug: 'yard-films', title: 'Yard Films', short: 'A big screen, a big lawn and a film the whole family can watch.', days: next(5, 3), from: '19:00', to: '21:30', venue: plaza, art: yardFilms, types: [type('Free entry', 0)] }),
-  make(CLASS, { slug: 'first-photos', title: 'Your First Good Photo: A Two-Hour Phone Camera Workshop for Absolute Beginners and Their Parents', short: 'Bring the phone you already have.', days: next(6, 3), from: '10:00', to: '12:00', venue: pavilion, types: [type('One seat', 2000)] }),
-  make(FEST, { slug: 'plant-swap', title: 'Plant Swap', short: 'Bring a cutting, leave with another.', days: next(0, 3), from: '09:00', to: '11:30', venue: plaza, types: [type('Free entry', 0)] }),
-  make(SPORT, { slug: 'sand-court-open', title: 'Sand Court Open', short: 'Four-person beach volleyball, all levels.', days: next(6, 4), from: '08:00', to: '16:00', venue: pavilion, organizer: alumni, types: [type('Team of four', 8000), type('Spectator', 0)] }),
-  make(MUSIC, { slug: 'choir-night', title: 'Choir Night', short: 'Three choirs share one stage.', days: next(5, 4), from: '19:00', to: '21:00', venue: gym, types: [type('General admission', 1000)] }),
-  make(FOOD, { slug: 'long-table-supper', title: 'Long Table Supper', short: 'One table, sixty seats, six courses.', days: next(6, 5), from: '18:30', to: '21:30', venue: plaza, types: [type('One seat', 7500, { left: 12, sold: 48 })] }),
-  make(CLASS, { slug: 'sunrise-stretch', title: 'Sunrise Stretch', short: 'An easy hour by the water.', days: next(0, 5), from: '06:15', to: '07:15', venue: pavilion, types: [type('One mat', 800)] }),
-].sort((a, b) => a.starts_at.localeCompare(b.starts_at))
+  make(NIGHT, { slug: 'open-mic-night', title: 'Open Mic Night', short: 'Five minutes each. Sign up at the door.', days: () => tonight('23:30'), from: '19:00', to: '23:30', venue: pavilion, types: [type('Entry', 500)] }),
+  make(NIGHT, { slug: 'low-tide', title: 'Low Tide: All Night', short: 'House, disco and island edits until late.', days: () => next(5), from: '21:00', to: '23:59', venue: pavilion, art: lowTide, types: [type('Advance', 2000, { left: 9, sold: 191 }), type('Table for six', 18000, { left: 2, sold: 6 })] }),
+  make(SPORT, { slug: 'reef-run-5k', title: 'Reef Run 5K', short: 'A sunrise 5K along the water, with a kids’ mile after.', days: () => next(0), from: '06:00', to: '09:00', venue: plaza, organizer: alumni, art: reefRun, types: [type('5K runner', 2500), type('Kids’ mile', 0)] }),
+  make(MUSIC, { slug: 'uke-circle', title: 'Uke Circle', short: 'Bring a ukulele or borrow one. Beginners welcome.', days: () => next(3), from: '18:00', to: '19:30', venue: pavilion, art: ukeCircle, types: [type('Free seat', 0)] }),
+  make(SPORT, { slug: 'village-hoops-classic', title: 'Village Hoops Classic', short: 'Eight village teams, one night, one court.', days: () => next(6, 1), from: '17:30', to: '22:00', venue: gym, organizer: alumni, art: villageHoops, attendees: 92, types: [type('Bleacher seat', 1000), type('Student', 500)] }),
+  make(FOOD, { slug: 'grill-off', title: 'Grill Off', short: 'Twelve teams cook. You taste and vote.', days: () => next(0, 1), from: '11:00', to: '15:00', venue: plaza, art: grillOff, types: [type('Tasting pass', 1800, { left: 0, sold: 300 })], purchasable: false }),
+  make(CLASS, { slug: 'weave-a-basket', title: 'Weave a Basket', short: 'A beginner’s morning. Leaves and tools included.', days: () => next(6, 1), from: '09:00', to: '12:00', venue: plaza, art: weaveClass, types: [type('One seat', 3500, { left: 6, sold: 14 })] }),
+  make(['business', 'Business & Networking'], { slug: 'small-business-breakfast', title: 'Small Business Breakfast', short: 'Coffee, three short talks and time to meet people.', days: () => next(4, 1), from: '07:30', to: '09:00', venue: pavilion, types: [type('Breakfast included', 1500)] }),
+  make(['other', 'Other'], { slug: 'big-laughs', title: 'Big Laughs', short: 'Five comics. No refunds for groaning.', days: () => next(5, 1), from: '20:00', to: '22:00', venue: pavilion, art: bigLaughs, types: [type('General admission', 2200)] }),
+  make(['family', 'Family'], { slug: 'lighthouse-keeper', title: 'The Lighthouse Keeper', short: 'A new play for ages six and up, by a cast of twelve.', days: () => next(5, 2), from: '18:30', to: '20:30', venue: gym, art: lighthouse, types: [type('Adult', 1500), type('Child', 800)] }),
+  make(['fundraiser', 'Fundraisers & Nonprofits'], { slug: 'coral-gala', title: 'The Coral Gala', short: 'Dinner, dancing and a silent auction for the reef nursery.', days: () => next(6, 2), from: '18:00', to: '23:00', venue: pavilion, art: coralGala, types: [type('One seat', 12500), type('Table of ten', 110000, { left: 4, sold: 16 })] }),
+  make(SPORT, { slug: 'paddle-day', title: 'Paddle Day', short: 'Try an outrigger with a crew that knows what it’s doing.', days: () => next(0, 2), from: '08:00', to: '12:00', venue: plaza, organizer: alumni, art: paddleDay, types: [type('Paddler', 1000, { onSale: false, opensAt: at(6, '10:00') })], purchasable: false }),
+  make(['family', 'Family'], { slug: 'yard-films', title: 'Yard Films', short: 'A big screen, a big lawn and a film the whole family can watch.', days: () => next(5, 3), from: '19:00', to: '21:30', venue: plaza, art: yardFilms, types: [type('Free entry', 0)] }),
+  make(CLASS, { slug: 'first-photos', title: 'Your First Good Photo: A Two-Hour Phone Camera Workshop for Absolute Beginners and Their Parents', short: 'Bring the phone you already have.', days: () => next(6, 3), from: '10:00', to: '12:00', venue: pavilion, types: [type('One seat', 2000)] }),
+  make(FEST, { slug: 'plant-swap', title: 'Plant Swap', short: 'Bring a cutting, leave with another.', days: () => next(0, 3), from: '09:00', to: '11:30', venue: plaza, types: [type('Free entry', 0)] }),
+  make(SPORT, { slug: 'sand-court-open', title: 'Sand Court Open', short: 'Four-person beach volleyball, all levels.', days: () => next(6, 4), from: '08:00', to: '16:00', venue: pavilion, organizer: alumni, types: [type('Team of four', 8000), type('Spectator', 0)] }),
+  make(MUSIC, { slug: 'choir-night', title: 'Choir Night', short: 'Three choirs share one stage.', days: () => next(5, 4), from: '19:00', to: '21:00', venue: gym, types: [type('General admission', 1000)] }),
+  make(FOOD, { slug: 'long-table-supper', title: 'Long Table Supper', short: 'One table, sixty seats, six courses.', days: () => next(6, 5), from: '18:30', to: '21:30', venue: plaza, types: [type('One seat', 7500, { left: 12, sold: 48 })] }),
+  make(CLASS, { slug: 'sunrise-stretch', title: 'Sunrise Stretch', short: 'An easy hour by the water.', days: () => next(0, 5), from: '06:15', to: '07:15', venue: pavilion, types: [type('One mat', 800)] }),
+]
 
 // Hard cases, reachable by link only and never listed: odd posters, long
 // words, many ticket types, several days. /events/test-<name>
@@ -123,14 +125,15 @@ const EDGE_EVENTS = [
   }),
 ]
 
-export const SAMPLE_EVENTS = [...all, ...EDGE_EVENTS]
-const pick = (...slugs) => slugs.map(slug => all.find(item => item.slug === slug))
+export const SAMPLE_EVENTS = [...SAMPLED, ...EDGE_EVENTS]
+const pick = (...slugs) => slugs.map(slug => SAMPLED.find(item => item.slug === slug))
 export const SAMPLE_COLLECTIONS = [
   { id: 811, slug: 'after-dark-demo', title: 'After dark', description: 'Lights, comics and late sets.', events: pick('low-tide', 'lantern-market', 'big-laughs', 'yard-films') },
   { id: 812, slug: 'out-in-the-sun-demo', title: 'Out in the sun', description: 'Mornings on the water and on the grass.', events: pick('reef-run-5k', 'paddle-day', 'plant-swap') },
   { id: 813, slug: 'learn-something-demo', title: 'Learn something', description: 'Small classes with everything included.', events: pick('weave-a-basket', 'first-photos') },
 ]
 export function listedSampleEvents(classic) {
+  const all = [...SAMPLED].sort((a, b) => a.starts_at.localeCompare(b.starts_at))
   const size = demoSampleSize()
   if (size === '0') return []
   if (size === '3') return all.slice(0, 3)
@@ -140,7 +143,7 @@ export function listedSampleEvents(classic) {
 
 // The one sample that runs through the product pictures: pick Lantern Market,
 // get its ticket, get scanned at its door.
-const lantern = all.find(item => item.slug === 'lantern-market')
+const lantern = SAMPLED.find(item => item.slug === 'lantern-market')
 const lanternTicket = (number, name) => ({
   id: 9499 + number, display_credential: `demo-ticket-lantern-market-${number}`, scan_credential: `HP-DEMO-QR-V1-LANTERN-000${number}-FICTIONAL`,
   status: 'issued', admission_allowed: true, admission_block_reason: null, attendee_name: name, attendee_email: `guest${number}@example.invalid`,
@@ -149,7 +152,7 @@ const lanternTicket = (number, name) => ({
 })
 const lanternTickets = [lanternTicket(1, 'Avery Lindqvist'), lanternTicket(2, 'Bram Okafor')]
 // A stub worth keeping: scanned at the door of an event that is over.
-const mic = all.find(item => item.slug === 'open-mic-night')
+const mic = SAMPLED.find(item => item.slug === 'open-mic-night')
 const usedTicket = {
   ...lanternTickets[0], id: 93011, display_credential: 'demo-ticket-open-mic-used', scan_credential: null, status: 'checked_in', admission_allowed: false,
   checked_in_at: at(-7, '18:48'), ticket_type: { id: mic.ticket_types[0].id, name: mic.ticket_types[0].name },

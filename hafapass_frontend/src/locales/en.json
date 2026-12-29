@@ -3086,12 +3086,10 @@
       "admitted": "Admitted",
       "show_one": "Show my ticket",
       "show_other": "Show my tickets",
-      "limit_one": "Limit {{count}} per order",
-      "limit_other": "Limit {{count}} per order",
+      "limit_one": "Limit {{count}} of this type",
+      "limit_other": "Limit {{count}} of this type",
       "lastOnes_one": "That’s the last one",
-      "lastOnes_other": "Those are the last {{count}}",
-      "limitBuyer_one": "Limit {{count}} per buyer",
-      "limitBuyer_other": "Limit {{count}} per buyer"
+      "lastOnes_other": "Those are the last {{count}}"
     },
     "recover": {
       "lede": "Enter your email. We’ll send a link that opens your tickets."

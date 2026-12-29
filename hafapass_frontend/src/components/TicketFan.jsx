@@ -21,6 +21,10 @@ function deal(groups) {
   return placed.map(card => ({ ...card, x: card.x - x / 2, turn: (card.x - x / 2) / 9, room: card.top && card !== placed.at(-1) && groups.length > 1 ? outer : null }))
 }
 
+// A name shows on a covered card only when its words fit there. Otherwise the
+// cards carry counts and the names go in full underneath.
+const namesFit = groups => groups.length < 4 && groups.slice(0, -1).every(({ type }) => type.name.length <= 22 && type.name.split(/\s+/).every(word => word.length <= 9))
+
 /** The tickets being picked, held like a hand of cards. A drawing of the
  *  selection above it, never a ticket: no code, and it says so. */
 export default function TicketFan({ event, types, quantities }) {
@@ -28,6 +32,7 @@ export default function TicketFan({ event, types, quantities }) {
   const groups = types.flatMap(type => (quantities[type.id] ? [{ type, count: quantities[type.id] }] : []))
   const total = groups.reduce((sum, group) => sum + group.count, 0)
   if (!total) return <p className="tf-note" data-empty="">{t('public.ticket.none')}</p>
+  const onCards = namesFit(groups)
   return (
     <div data-testid="ticket-fan" className="tf" data-count={total}>
       <div aria-hidden="true" className="tf-hand">
@@ -36,11 +41,12 @@ export default function TicketFan({ event, types, quantities }) {
           <div className="tf-in" style={ticketTier(type, types) !== 'base' ? undefined : stockStyle(event)}>
             <TicketPaper event={event} />
             <div className="tf-art"><EventCover bare event={event} /></div>
-            {top && <p className="tf-name font-display" data-covered={room ? '' : undefined} style={room ? { maxWidth: room - 3 } : undefined}>{type.name}</p>}
+            {top && (onCards || !room) && <p className="tf-name font-display" data-covered={room ? '' : undefined} style={room ? { maxWidth: room - 3 } : undefined}>{type.name}</p>}
             <p className="tf-count font-display tabular-nums">{top && `×${count}`}</p>
           </div>
         </div>)}
       </div>
+      {!onCards && <ul className="tf-list">{groups.map(({ type, count }) => <li key={type.id}>{type.name} <span className="whitespace-nowrap">×{count}</span></li>)}</ul>}
       <p className="tf-note">{t('public.ticket.picked', { count: total })}</p>
     </div>
   )

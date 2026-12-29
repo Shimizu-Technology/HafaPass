@@ -180,6 +180,8 @@ a.tk-stub:focus-visible, button.tk-stub:focus-visible { outline: none; box-shado
 .tf-card[data-tier="free"] .tk-paper img { display: none; }
 .tf-card[data-tier="free"] .tk-paper::after { background: url('../assets/ticket-grain.png'); }
 .tf-card[data-tier="free"] .tf-in { --tk-ink: #032827; }
+/* Under the fan, so it reads as a caption: one name a line. */
+.tf-list { margin-bottom: .5rem; text-align: center; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
 .tf-note { text-align: center; font-size: 1rem; line-height: 1.4; color: theme('colors.ink.muted'); }
 .tf-note[data-empty] { padding-top: 1rem; border-top: 1px solid theme('colors.perforation'); }
 

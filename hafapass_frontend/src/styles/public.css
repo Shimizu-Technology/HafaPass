@@ -110,17 +110,18 @@
 .pp-photo-band > picture img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 100%; }
 .pp-photo-band > picture::after { content: ""; position: absolute; inset: 0; background: linear-gradient(rgb(12 14 26 / .58), rgb(12 14 26 / .44) 34%, rgb(12 14 26 / .7) 60%, rgb(12 14 26 / .84)); }
 .pp-photo-band-in { display: flex; min-height: 31rem; flex-direction: column; justify-content: flex-end; gap: 1.1rem; padding-block: 3rem; }
-@media (min-width: 900px) { .pp-photo-band-in { min-height: 40rem; justify-content: space-between; gap: 4rem; padding-block: 5rem; } }
+@media (min-width: 900px) { .pp-photo-band-in { min-height: 34rem; justify-content: center; gap: 1.5rem; padding-block: 5rem; }
+  .pp-photo-band > picture::after { background: linear-gradient(90deg, rgb(12 14 26 / .86), rgb(12 14 26 / .78) 55%, rgb(12 14 26 / .12) 92%); } }
 
 /* Home, for organizers: their own screen, rising out of a marigold band. */
 .hm-sell { overflow: clip; background: var(--marigold); color: theme('colors.ink.DEFAULT'); }
 .hm-sell-in { display: grid; gap: 2.25rem; padding-top: 3rem; }
-.hm-sell-phone { height: 19rem; margin-inline: auto; overflow: hidden; border-radius: 2.5rem 2.5rem 0 0; padding-bottom: 0; }
+.hm-sell-phone { height: 16.4rem; margin-inline: auto; overflow: hidden; border-radius: 2.5rem 2.5rem 0 0; padding-bottom: 0; }
 .hm-sell-phone img { border-radius: 2.05rem 2.05rem 0 0; }
 @media (min-width: 900px) {
   .hm-sell-in { grid-template-columns: minmax(0, 1fr) 20rem; align-items: end; gap: 4rem; padding-top: 4rem; }
   .hm-sell-say { padding-block: 1rem 5rem; align-self: center; }
-  .hm-sell-phone { width: 20rem; max-width: none; height: 31rem; }
+  .hm-sell-phone { width: 20rem; max-width: none; height: 30rem; }
 }
 
 /* Event alerts: a line of type and one field, never a boxed form. */

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import EventDetailPage from './EventDetailPage'
+import { readPicks } from '../utils/ticketPicks'
 import apiClient from '../api/client'
 
 vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }))
@@ -187,6 +188,29 @@ describe('EventDetailPage buyer polish', () => {
     fireEvent.click(screen.getByRole('button', { name: /checkout/i }))
     const handoff = JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)
     expect(handoff).toMatchObject({ lineItems: [{ ticket_type_id: 2, quantity: 1 }], waitlistOfferToken: null, waitlistOffer: null })
+  })
+
+  it('keeps the latest picks for Back, whichever way into checkout was used', async () => {
+    apiClient.get.mockResolvedValue({ data: baseEvent })
+    const routes = <Routes>
+      <Route path="/events/:slug" element={<EventDetailPage />} />
+      <Route path="/checkout/:slug" element={<CheckoutHandoff />} />
+    </Routes>
+    // The button under the tickets, the ticket's own stub, the bar at the end.
+    const ways = [
+      () => screen.getByRole('button', { name: /^Checkout/ }),
+      () => document.querySelector('a.tk-stub'),
+      () => within(screen.getByTestId('event-closing-cta')).getByRole('link', { name: 'Checkout' }),
+    ]
+    for (const [index, way] of ways.entries()) {
+      const view = render(<MemoryRouter initialEntries={['/events/reef-night']}>{routes}</MemoryRouter>)
+      fireEvent.click(await screen.findByRole('button', { name: 'Increase quantity for General' }))
+      fireEvent.click(way())
+      const handoff = JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)
+      expect(handoff.lineItems).toEqual([{ ticket_type_id: 2, quantity: index + 1 }])
+      expect(readPicks('reef-night')).toEqual({ 2: index + 1 })
+      view.unmount()
+    }
   })
 
   it('carries the current offer through its own claim button', async () => {

@@ -52,6 +52,8 @@ test.describe('preview-only demo-data mode', () => {
     await expect(page.getByText('HP-DEMO-REEF27')).toBeVisible()
     await page.getByRole('link', { name: 'Show my tickets', exact: true }).first().click()
     await expect(page).toHaveURL(/\/tickets\/demo-ticket-reef-cup-adult-1/)
+    // The address changes before the confirmation has left the page.
+    await expect(page.getByTestId('order-ticket')).toHaveCount(0)
     await expect(page.getByText('Avery Lindqvist', { exact: true })).toBeVisible()
     await expect(page.locator('svg').first()).toBeVisible()
 
