@@ -32,6 +32,27 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
       user: create(:user), role: :finance).user
   end
 
+  def cleanup_race_threads!(threads, thread_pids, pid_mutex)
+    lingering = threads.select { |t| t&.alive? }
+    return if lingering.empty?
+
+    pids_to_terminate = pid_mutex.synchronize { lingering.filter_map { |t| thread_pids[t] } }.uniq
+    if pids_to_terminate.any?
+      ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |conn|
+        my_pid = conn.select_value("SELECT pg_backend_pid()").to_i
+        pids_to_terminate.each do |pid|
+          next if pid.zero? || pid == my_pid
+
+          conn.select_value("SELECT pg_terminate_backend(#{pid.to_i})")
+        end
+      end
+    end
+
+    lingering.each(&:kill)
+    still_alive = lingering.reject { |t| t.join(5) }
+    raise "race_workers cleanup failed: #{still_alive.size} thread(s) still alive after terminate + kill" if still_alive.any?
+  end
+
   # Serialize two concurrent workers behind the order's `FOR NO KEY UPDATE`
   # lock. The holder commits only after `pg_blocking_pids` confirms both
   # workers are blocked on it.
@@ -39,24 +60,32 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
     target_order_id = order.id
     holding = Queue.new
     pids = Queue.new
+    pid_mutex = Mutex.new
+    thread_pids = {}
     results = Queue.new
     holder = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |connection|
-        connection.transaction do
-          connection.execute("SET LOCAL lock_timeout = '#{lock_timeout}'")
-          connection.select_value(
-            "SELECT id FROM orders WHERE id = #{target_order_id} FOR NO KEY UPDATE"
-          )
-          workers.size.times { holding << true }
-          worker_pids = Array.new(workers.size) { pids.pop(timeout: deadline_seconds) || raise("worker never started") }
-          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + deadline_seconds
-          until worker_pids.all? { |pid|
-            connection.select_value("SELECT cardinality(pg_blocking_pids(#{pid.to_i}))").to_i.positive?
-          }
-            raise "workers never blocked" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+        pid = connection.select_value("SELECT pg_backend_pid()").to_i
+        pid_mutex.synchronize { thread_pids[Thread.current] = pid }
+        begin
+          connection.transaction do
+            connection.execute("SET LOCAL lock_timeout = '#{lock_timeout}'")
+            connection.select_value(
+              "SELECT id FROM orders WHERE id = #{target_order_id} FOR NO KEY UPDATE"
+            )
+            workers.size.times { holding << true }
+            worker_pids = Array.new(workers.size) { pids.pop(timeout: deadline_seconds) || raise("worker never started") }
+            deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + deadline_seconds
+            until worker_pids.all? { |wpid|
+              connection.select_value("SELECT cardinality(pg_blocking_pids(#{wpid.to_i}))").to_i.positive?
+            }
+              raise "workers never blocked" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
 
-            sleep 0.02
+              sleep 0.02
+            end
           end
+        ensure
+          pid_mutex.synchronize { thread_pids.delete(Thread.current) }
         end
       end
     end
@@ -65,11 +94,17 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
         outcome = nil
         begin
           ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |connection|
-            holding.pop(timeout: deadline_seconds) || raise("holder never locked")
-            connection.transaction do
-              connection.execute("SET LOCAL lock_timeout = '#{lock_timeout}'")
-              pids << connection.select_value("SELECT pg_backend_pid()")
-              outcome = work.call
+            pid = connection.select_value("SELECT pg_backend_pid()").to_i
+            pid_mutex.synchronize { thread_pids[Thread.current] = pid }
+            begin
+              holding.pop(timeout: deadline_seconds) || raise("holder never locked")
+              connection.transaction do
+                connection.execute("SET LOCAL lock_timeout = '#{lock_timeout}'")
+                pids << pid
+                outcome = work.call
+              end
+            ensure
+              pid_mutex.synchronize { thread_pids.delete(Thread.current) }
             end
           end
         rescue StandardError => e
@@ -84,12 +119,7 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
       threads.each { |t| raise("worker thread timed out") unless t.join(join_timeout) }
       raise("holder thread timed out") unless holder.join(join_timeout)
     ensure
-      (threads + [holder]).each do |t|
-        next unless t&.alive?
-
-        t.kill
-        t.join(5)
-      end
+      cleanup_race_threads!(threads + [holder], thread_pids, pid_mutex)
     end
     workers.size.times.map { results.pop(timeout: deadline_seconds) || raise("missing result") }
   end
