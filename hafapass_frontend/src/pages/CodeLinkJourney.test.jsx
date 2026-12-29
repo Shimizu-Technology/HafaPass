@@ -86,7 +86,7 @@ describe('code links from the event page to checkout', () => {
     expect(apiClient.get).toHaveBeenCalledWith('/events/copa?code=VIP')
     await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
     await user.click(screen.getByRole('button', { name: /Reserve/ }))
-    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP&ref=JOSE10')
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP&ref=JOSE10'))
 
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/promo_codes/validate', expect.objectContaining({
       event_id: 9, code: 'VIP', line_items: [{ ticket_type_id: 2, quantity: 1 }],
@@ -272,7 +272,7 @@ describe('code links from the event page to checkout', () => {
     expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
     await user.click(screen.getByRole('button', { name: /Reserve/ }))
-    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP')
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP'))
     expect(screen.getByTestId('route').textContent).not.toContain('ref=')
 
     await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
@@ -304,7 +304,7 @@ describe('code links from the event page to checkout', () => {
     await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/events/copa'))
     await user.click(await screen.findByRole('button', { name: 'Increase quantity for General' }))
     await user.click(screen.getByRole('button', { name: /Reserve/ }))
-    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa')
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa'))
     expect(screen.getByTestId('route').textContent).not.toContain('ref=')
 
     await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
@@ -334,7 +334,7 @@ describe('code links from the event page to checkout', () => {
     expect(await screen.findByText('Unlocked: Sponsor VIP')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
     await user.click(screen.getByRole('button', { name: /Reserve/ }))
-    expect(screen.getByTestId('route')).toHaveTextContent(`/checkout/copa?code=VIP&ref=${longPartnerCode}`)
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent(`/checkout/copa?code=VIP&ref=${longPartnerCode}`))
 
     await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
     await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
@@ -388,7 +388,7 @@ describe('code links from the event page to checkout', () => {
 
     await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
     await user.click(screen.getByRole('button', { name: /Reserve/ }))
-    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP')
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP'))
 
     await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
     await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
@@ -435,7 +435,7 @@ describe('code links from the event page to checkout', () => {
 
     await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
     await user.click(screen.getByRole('button', { name: /Reserve/ }))
-    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP&ref=LEGACY_EXPLICIT')
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP&ref=LEGACY_EXPLICIT'))
 
     await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
     await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
@@ -692,7 +692,7 @@ describe('code links from the event page to checkout', () => {
 
     await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
     await user.click(screen.getByRole('button', { name: /Reserve/ }))
-    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa-2027?code=VIP')
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa-2027?code=VIP'))
 
     await user.type(await screen.findByLabelText('Full name'), 'Ana Cruz')
     await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
@@ -748,7 +748,7 @@ describe('code links from the event page to checkout', () => {
     await user.click(screen.getByRole('button', { name: 'Increase quantity for Sponsor VIP' }))
     await user.click(screen.getByRole('button', { name: /Reserve/ }))
     expect(await screen.findByLabelText('Full name')).toBeInTheDocument()
-    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP&ref=TUMON10')
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP&ref=TUMON10'))
     expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(0)
 
     // Navigate back to event page, then advance clock to day 31 (past 30-day window) and go forward to the old carried checkout history entry.
@@ -948,7 +948,7 @@ describe('code links from the event page to checkout', () => {
     await user.click(screen.getByRole('button', { name: /Reserve/ }))
 
     expect(await screen.findByLabelText('Full name')).toBeInTheDocument()
-    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP')
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP'))
     expect(screen.getByTestId('route').textContent).not.toContain('INVALID')
 
     await user.type(screen.getByLabelText('Full name'), 'Ana Cruz')
@@ -1117,7 +1117,7 @@ describe('code links from the event page to checkout', () => {
       await user.click(screen.getByRole('button', { name: /Reserve/ }))
 
       expect(await screen.findByLabelText('Full name')).toBeInTheDocument()
-      expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP&ref=OLD')
+      await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP&ref=OLD'))
       // Destination must reuse the single pending operation without posting a second freshly timestamped landing.
       expect(apiClient.post.mock.calls.filter(([url]) => url === '/partner_landings')).toHaveLength(1)
 
@@ -1205,7 +1205,7 @@ describe('code links from the event page to checkout', () => {
       })
 
       expect(await screen.findByLabelText('Full name')).toBeInTheDocument()
-      expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP')
+      await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/checkout/copa?code=VIP'))
       expect(screen.getByTestId('route').textContent).not.toContain('OLD')
       await user.type(screen.getByLabelText('Full name'), 'Ana Cruz')
       await user.type(screen.getByLabelText('Email address'), 'ana@example.invalid')
