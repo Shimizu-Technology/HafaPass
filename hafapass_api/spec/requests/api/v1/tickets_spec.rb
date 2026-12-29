@@ -409,7 +409,7 @@ RSpec.describe "Api::V1::Tickets", type: :request do
       expect(response).to have_http_status(:ok)
       expect(response.content_type).to include("application/pdf")
       reader = PDF::Reader.new(StringIO.new(response.body))
-      expect(reader.pages.map(&:text).join("\n")).to include(event.title.delete("\uFE0F"), event.venue_name)
+      expect(reader.pages.map(&:text).join("\n")).to include(event.title, event.venue_name)
     end
 
     it "replaces unsupported PDF text for the owning guest without exposing private fields" do
