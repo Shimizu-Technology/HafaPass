@@ -189,7 +189,7 @@ export default function EventsPage() {
           {!loading && !loadError && meta.total_pages > 1 && (
             <nav className="mt-12 flex items-center justify-center gap-4" aria-label={t('buyer.Events.eventResultsPages')}>
               <button type="button" className="btn-secondary" disabled={!meta.prev_page} onClick={() => changePage(meta.prev_page)}>{t('buyer.Events.previous')}</button>
-              <span className="text-base text-ink-muted">{t('buyer.Events.pageOf', { page: meta.current_page, total: meta.total_pages })}</span>
+              <span className="whitespace-nowrap text-base text-ink-muted">{t('buyer.Events.pageOf', { page: meta.current_page, total: meta.total_pages })}</span>
               <button type="button" className="btn-secondary" disabled={!meta.next_page} onClick={() => changePage(meta.next_page)}>{t('buyer.Events.next')}</button>
             </nav>
           )}

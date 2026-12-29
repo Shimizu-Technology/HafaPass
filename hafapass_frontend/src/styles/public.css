@@ -23,7 +23,10 @@
 /* The public shell uses the largest viewport, which never changes size. */
 .app-shell-public { min-height: 100lvh; padding-bottom: 0; background: theme('colors.paper.DEFAULT'); }
 .pp-full { min-height: 100lvh; }
-.app-shell-public :is(.public-listing-min-height, .route-loading) { min-height: max(42rem, calc(100lvh - 4rem)); }
+/* Fixed heights, so a browser bar can't change them. While a page loads the
+   footer waits below the screen; it never has to be pushed there. */
+.app-shell-public .public-listing-min-height { min-height: 42rem; }
+.app-shell-public .route-loading, .app-shell-public .public-listing-min-height:has(.ev-skeleton) { min-height: 56rem; }
 
 /* Title band: every inner page opens the same way. */
 .pp-band { background: theme('colors.ink.DEFAULT'); color: #fff; }
