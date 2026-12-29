@@ -15,7 +15,7 @@ require "rails_helper"
 RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
   self.use_transactional_tests = false
 
-  def lock_timeout = "8s"
+  def lock_timeout = "15s"
   def deadline_seconds = 20
 
   let(:event) { create(:event, :published, fee_policy: :buyer_pays, buyer_fee_percent: 100) }
@@ -32,51 +32,106 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
       user: create(:user), role: :finance).user
   end
 
+  def cleanup_race_threads!(threads, thread_pids, pid_mutex)
+    lingering = threads.select { |t| t&.alive? }
+    return if lingering.empty?
+
+    terminated = false
+    begin
+      ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |conn|
+        my_pid = conn.select_value("SELECT pg_backend_pid()").to_i
+        # Hold pid_mutex across PID lookup and pg_terminate_backend so no worker
+        # can clear its entry and check its connection back into the pool in between.
+        pid_mutex.synchronize do
+          lingering.select(&:alive?).filter_map { |t| thread_pids[t] }.uniq.each do |pid|
+            next if pid.zero? || pid == my_pid
+
+            conn.select_value("SELECT pg_terminate_backend(#{pid.to_i})")
+            terminated = true
+          end
+        end
+      end
+    ensure
+      lingering.each(&:kill)
+      still_alive = lingering.reject do |t|
+        t.join(5)
+      rescue StandardError
+        # Thread already exited with an exception (e.g. from pg_terminate_backend).
+        true
+      end
+      ActiveRecord::Base.connection_pool.disconnect! if terminated
+      raise "race_workers cleanup failed: #{still_alive.size} thread(s) still alive after terminate + kill" if still_alive.any?
+    end
+  end
+
   # Serialize two concurrent workers behind the order's `FOR NO KEY UPDATE`
   # lock. The holder commits only after `pg_blocking_pids` confirms both
   # workers are blocked on it.
   def race_workers(workers)
+    target_order_id = order.id
     holding = Queue.new
     pids = Queue.new
+    pid_mutex = Mutex.new
+    thread_pids = {}
     results = Queue.new
     holder = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |connection|
-        connection.transaction do
-          connection.execute("SET LOCAL lock_timeout = '#{lock_timeout}'")
-          connection.select_value(
-            "SELECT id FROM orders WHERE id = #{order.id} FOR NO KEY UPDATE"
-          )
-          workers.size.times { holding << true }
-          worker_pids = Array.new(workers.size) { pids.pop(timeout: deadline_seconds) || raise("worker never started") }
-          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + deadline_seconds
-          until worker_pids.all? { |pid|
-            connection.select_value("SELECT cardinality(pg_blocking_pids(#{pid.to_i}))").to_i.positive?
-          }
-            raise "workers never blocked" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+        pid = connection.select_value("SELECT pg_backend_pid()").to_i
+        pid_mutex.synchronize { thread_pids[Thread.current] = pid }
+        begin
+          connection.transaction do
+            connection.execute("SET LOCAL lock_timeout = '#{lock_timeout}'")
+            connection.select_value(
+              "SELECT id FROM orders WHERE id = #{target_order_id} FOR NO KEY UPDATE"
+            )
+            workers.size.times { holding << true }
+            worker_pids = Array.new(workers.size) { pids.pop(timeout: deadline_seconds) || raise("worker never started") }
+            deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + deadline_seconds
+            until worker_pids.all? { |wpid|
+              connection.select_value("SELECT cardinality(pg_blocking_pids(#{wpid.to_i}))").to_i.positive?
+            }
+              raise "workers never blocked" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
 
-            sleep 0.02
+              sleep 0.02
+            end
           end
+        ensure
+          pid_mutex.synchronize { thread_pids.delete(Thread.current) }
         end
       end
     end
     threads = workers.each_with_index.map do |work, index|
       Thread.new do
-        ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |connection|
-          holding.pop(timeout: deadline_seconds) || raise("holder never locked")
-          connection.transaction do
-            connection.execute("SET LOCAL lock_timeout = '#{lock_timeout}'")
-            pids << connection.select_value("SELECT pg_backend_pid()")
+        outcome = nil
+        begin
+          ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |connection|
+            pid = connection.select_value("SELECT pg_backend_pid()").to_i
+            pid_mutex.synchronize { thread_pids[Thread.current] = pid }
             begin
-              results << [index, work.call]
-            rescue StandardError => e
-              results << [index, e]
+              holding.pop(timeout: deadline_seconds) || raise("holder never locked")
+              connection.transaction do
+                connection.execute("SET LOCAL lock_timeout = '#{lock_timeout}'")
+                pids << pid
+                outcome = work.call
+              end
+            ensure
+              pid_mutex.synchronize { thread_pids.delete(Thread.current) }
             end
           end
+        rescue StandardError => e
+          outcome = e
+        ensure
+          results << [index, outcome]
         end
       end
     end
-    threads.each(&:join)
-    holder.join
+    join_timeout = deadline_seconds + 20
+    begin
+      threads.each { |t| raise("worker thread timed out") unless t.join(join_timeout) }
+      raise("holder thread timed out") unless holder.join(join_timeout)
+    ensure
+      cleanup_race_threads!(threads + [holder], thread_pids, pid_mutex)
+    end
     workers.size.times.map { results.pop(timeout: deadline_seconds) || raise("missing result") }
   end
 
@@ -102,16 +157,19 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
     order.order_items.first.refund_items.create!(refund: second_refund, quantity: 0, amount_cents: 1_000,
       organizer_proceeds_cents: 1_000, fee_cents: 0, organizer_fee_cents: 0, tax_cents: 0)
 
-    # Each worker takes the order lock itself (simulating the RefundCreator
-    # prefix) so the holder's `FOR NO KEY UPDATE` lock serializes them.
-    worker = lambda { |refund|
+    # Each worker loads its own Order/Refund records and takes the order lock
+    # (simulating the RefundCreator prefix) so the holder's `FOR NO KEY UPDATE`
+    # lock serializes them without sharing mutable ActiveRecord instances.
+    order_id = order.id
+    worker = lambda { |refund_id|
       Order.transaction do
-        order.reload.lock!("FOR NO KEY UPDATE")
-        Commerce::CommissionReversal.call(order: order, source: refund)
+        locked_order = Order.find(order_id)
+        locked_order.lock!("FOR NO KEY UPDATE")
+        Commerce::CommissionReversal.call(order: locked_order, source: Refund.find(refund_id))
       end
     }
-    results = race_workers([-> { worker.call(Refund.find(first_refund.id)) },
-                             -> { worker.call(Refund.find(second_refund.id)) }])
+    results = race_workers([-> { worker.call(first_refund.id) },
+                             -> { worker.call(second_refund.id) }])
     results.each { |_i, outcome| raise outcome if outcome.is_a?(StandardError) }
 
     # Earn 1,000 at 10%. Cumulative returned proceeds = 3,000, target = 300.
@@ -123,22 +181,27 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
 
   it "caps over-subscribed concurrent credits against the same live excess" do
     seed_excess!(amount: 1_000)
+    order_id = order.id
+    finance_id = finance.id
     # Both workers ask for 700 cents against a 1,000-cent live excess; the
     # second one must observe the first's 700 posted and either refuse or
-    # cap to 300 (never exceed 1,000 total credit).
+    # cap to 300 (never exceed 1,000 total credit). Load fresh AR instances per
+    # thread (matching real HTTP requests) so concurrent `reload` calls never
+    # race on a shared Ruby Order/User object.
     results = race_workers([
       -> {
-        Commerce::CommissionCreditAuthorization.call(order: order.reload, actor: finance,
+        Commerce::CommissionCreditAuthorization.call(order: Order.find(order_id), actor: User.find(finance_id),
           reason: "r1", request_key: "oversub-a",
-          request_payload: { order_id: order.id, reason: "r1" }, authorized_cents: 700)
+          request_payload: { order_id: order_id, reason: "r1" }, authorized_cents: 700)
       },
       -> {
-        Commerce::CommissionCreditAuthorization.call(order: order.reload, actor: finance,
+        Commerce::CommissionCreditAuthorization.call(order: Order.find(order_id), actor: User.find(finance_id),
           reason: "r2", request_key: "oversub-b",
-          request_payload: { order_id: order.id, reason: "r2" }, authorized_cents: 700)
+          request_payload: { order_id: order_id, reason: "r2" }, authorized_cents: 700)
       }
     ])
     outcomes = results.map { |_i, outcome| outcome }
+    outcomes.each { |o| raise o if o.is_a?(StandardError) && !o.is_a?(Commerce::CommissionCreditAuthorization::Invalid) }
     successes = outcomes.count { |outcome| outcome.is_a?(Hash) && outcome[:replay] == false }
     expect(successes).to be >= 1
     total = PromoterCommissionEntry.where(order_id: order.id).reversal_credit.sum(:amount_cents)
@@ -184,12 +247,14 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
     Commerce::SaleEffectHold.hold!(dispute, reason: "ownership_unproven")
     Order.where(id: order.id).update_all(fulfilled_by_payment_id: payment.id)
 
+    order_id = order.id
+    finance_id = finance.id
     results = race_workers([
-      -> { Commerce::SaleEffectHold.release!(order.reload) },
+      -> { Commerce::SaleEffectHold.release!(Order.find(order_id)) },
       -> {
-        Commerce::CommissionCreditAuthorization.call(order: order.reload, actor: finance,
+        Commerce::CommissionCreditAuthorization.call(order: Order.find(order_id), actor: User.find(finance_id),
           reason: "r-vs-release", request_key: "race-release-credit",
-          request_payload: { order_id: order.id, reason: "r-vs-release" }, authorized_cents: 200)
+          request_payload: { order_id: order_id, reason: "r-vs-release" }, authorized_cents: 200)
       }
     ])
     outcomes = results.map { |_i, outcome| outcome }
@@ -272,6 +337,9 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
     order.order_items.first.refund_items.create!(refund: extra_refund, quantity: 0, amount_cents: 1_000,
       organizer_proceeds_cents: 1_000, fee_cents: 0, organizer_fee_cents: 0, tax_cents: 0)
 
+    order_id = order.id
+    finance_id = finance.id
+    extra_refund_id = extra_refund.id
     results = race_workers([
       # Mirror the RefundCreator inner work: take the order lock, run the
       # shared evaluator against the retry refund, and finalize its journal
@@ -279,14 +347,15 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
       # already succeeded at the provider.
       -> {
         Order.transaction do
-          order.reload.lock!("FOR NO KEY UPDATE")
-          Commerce::CommissionReversal.call(order: order, source: extra_refund.reload)
+          locked_order = Order.find(order_id)
+          locked_order.lock!("FOR NO KEY UPDATE")
+          Commerce::CommissionReversal.call(order: locked_order, source: Refund.find(extra_refund_id))
         end
       },
       -> {
-        Commerce::CommissionCreditAuthorization.call(order: order.reload, actor: finance,
+        Commerce::CommissionCreditAuthorization.call(order: Order.find(order_id), actor: User.find(finance_id),
           reason: "r-vs-retry", request_key: "race-credit-retry",
-          request_payload: { order_id: order.id, reason: "r-vs-retry" }, authorized_cents: 400)
+          request_payload: { order_id: order_id, reason: "r-vs-retry" }, authorized_cents: 400)
       }
     ])
     outcomes = results.map { |_i, outcome| outcome }
@@ -363,13 +432,18 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
       provider_payment_intent_id: payment.provider_payment_id)
     processor = StripeWebhookProcessor.new(event: loss_event, payload: loss_payload)
 
+    order_id = order.id
+    receipt_id = receipt.id
+    payment_id = payment.id
     results = race_workers([
-      -> { Commerce::SaleEffectHold.release!(order.reload) },
-      -> { processor.send(:process_dispute!, receipt, payment, loss_payload["data"]["object"]) }
+      -> { Commerce::SaleEffectHold.release!(Order.find(order_id)) },
+      -> { processor.send(:process_dispute!, WebhookEvent.find(receipt_id), Payment.find(payment_id), loss_payload["data"]["object"]) }
     ])
     outcomes = results.map { |_i, outcome| outcome }
     # One worker may raise a deadlock (safe retry in production); the other
-    # succeeds. At least one must have succeeded.
+    # succeeds. Any other error must fail the spec rather than hide behind the
+    # winning worker.
+    outcomes.each { |o| raise o if o.is_a?(StandardError) && !o.is_a?(ActiveRecord::Deadlocked) }
     ok = outcomes.count { |o| !o.is_a?(StandardError) }
     expect(ok).to be >= 1
     # Regardless of ordering the invariant holds: exactly one kind-3 row
