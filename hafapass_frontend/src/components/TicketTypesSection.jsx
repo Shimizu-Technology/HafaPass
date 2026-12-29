@@ -21,7 +21,7 @@ import { readPicks } from '../utils/ticketPicks'
 // machine-translated ticket names.
 export default function TicketTypesSection({ event, ticketTypes = [], onCheckout, showOriginal = false, showTranslationNotice = true, onSelectionChange, primaryAction, onPrimaryAction }) {
   const { t } = useTranslation()
-  const [quantities, setQuantities] = useState(() => readPicks(event?.slug))
+  const [quantities, setQuantities] = useState(() => readPicks(event))
   const [expandedPasses, setExpandedPasses] = useState({})
 
   const togglePassSchedule = (id) => setExpandedPasses(prev => ({ ...prev, [id]: !prev[id] }))

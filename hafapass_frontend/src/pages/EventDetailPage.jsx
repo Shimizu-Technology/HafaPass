@@ -386,7 +386,7 @@ function EventDetailContent() {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
     // Every way into checkout comes through here, so Back always finds the picks.
-    if (!offer) savePicks(slug, lineItems)
+    if (!offer) savePicks(event, lineItems)
     const hasCatalog = Object.keys(catalogDraft).length > 0
     const { ref, carry, handoff } = partnerNavigationContext()
     const state = {

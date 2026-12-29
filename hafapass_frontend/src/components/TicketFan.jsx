@@ -23,7 +23,17 @@ function deal(groups) {
 
 // A name shows on a covered card only when its words fit there. Otherwise the
 // cards carry counts and the names go in full underneath.
-const namesFit = groups => groups.length < 4 && groups.slice(0, -1).every(({ type }) => type.name.length <= 22 && type.name.split(/\s+/).every(word => word.length <= 9))
+const twoLines = (name, letters) => {
+  let line = 0
+  let lines = 1
+  for (const word of name.trim().split(/\s+/)) {
+    if (word.length > letters) return false
+    if (line && line + 1 + word.length > letters) { lines += 1; line = word.length } else line += (line ? 1 : 0) + word.length
+  }
+  return lines <= 2
+}
+// Letters a line: about 7px each on a covered card, 9px of 125px on the last.
+const namesFit = cards => cards.every(({ type, top, room }) => !top || twoLines(type.name, Math.floor(room ? (room - 3) / 7 : 14)))
 
 /** The tickets being picked, held like a hand of cards. A drawing of the
  *  selection above it, never a ticket: no code, and it says so. */
@@ -32,11 +42,12 @@ export default function TicketFan({ event, types, quantities }) {
   const groups = types.flatMap(type => (quantities[type.id] ? [{ type, count: quantities[type.id] }] : []))
   const total = groups.reduce((sum, group) => sum + group.count, 0)
   if (!total) return <p className="tf-note" data-empty="">{t('public.ticket.none')}</p>
-  const onCards = namesFit(groups)
+  const cards = deal(groups)
+  const onCards = namesFit(cards)
   return (
     <div data-testid="ticket-fan" className="tf" data-count={total}>
       <div aria-hidden="true" className="tf-hand">
-        {deal(groups).map(({ key, type, count, top, x, turn, room }) => <div key={key} className="tf-card" data-tier={ticketTier(type, types)}
+        {cards.map(({ key, type, count, top, x, turn, room }) => <div key={key} className="tf-card" data-tier={ticketTier(type, types)}
           style={{ transform: `translate(${x}px, ${(x / 60) ** 2 * 5}px) rotate(${turn}deg)` }}>
           <div className="tf-in" style={ticketTier(type, types) !== 'base' ? undefined : stockStyle(event)}>
             <TicketPaper event={event} />

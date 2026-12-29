@@ -208,7 +208,7 @@ describe('EventDetailPage buyer polish', () => {
       fireEvent.click(way())
       const handoff = JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)
       expect(handoff.lineItems).toEqual([{ ticket_type_id: 2, quantity: index + 1 }])
-      expect(readPicks('reef-night')).toEqual({ 2: index + 1 })
+      expect(readPicks(baseEvent)).toEqual({ 2: index + 1 })
       view.unmount()
     }
   })

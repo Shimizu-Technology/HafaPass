@@ -33,7 +33,7 @@ describe('ticket selection with changing availability', () => {
     const event = { slug: 'back-from-checkout', title: 'Lantern Market' }
     const type = { id: 1, name: 'Entry', price_cents: 1000, quantity_remaining: 5, on_sale: true }
     const user = userEvent.setup()
-    savePicks(event.slug, [{ ticket_type_id: 1, quantity: 3 }])
+    savePicks(event, [{ ticket_type_id: 1, quantity: 3 }])
     const checkout = vi.fn()
     render(<TicketTypesSection event={event} ticketTypes={[{ ...type, quantity_remaining: 2 }]} onCheckout={checkout} />)
     await user.click(screen.getByRole('button', { name: /Checkout/ }))
