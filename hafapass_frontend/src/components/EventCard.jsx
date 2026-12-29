@@ -4,7 +4,9 @@ import useTranslatedContent from '../hooks/useTranslatedContent'
 import { listingState } from '../utils/eventListing'
 import { DEFAULT_EVENT_TIME_ZONE, eventTimeZone, formatEventDate, formatEventTime } from '../utils/eventTime'
 import { formatTicketPrice, priceSummary, ticketServiceFeeCents } from '../utils/ticketPricing'
+import { stockStyle, ticketStock } from '../utils/ticketStock'
 import EventCover from './EventCover'
+import { TicketPaper } from './EventTicket'
 import MachineTranslationNotice from './MachineTranslationNotice'
 
 // One <time> carries the full date as its accessible name.
@@ -20,8 +22,8 @@ export function EventDay({ event }) {
   </time>
 }
 
-/** The one event card: poster, day, name, place and the price you pay.
- *  size="feature" gives a single event the whole row on wide screens. */
+/** An event in a list: its own ticket, with the day and the price on the stub.
+ *  size="feature" lays a single event out as one long ticket on wide screens. */
 export default function EventCard({ event, size, eager = false }) {
   const { t } = useTranslation()
   const location = useLocation()
@@ -32,26 +34,31 @@ export default function EventCard({ event, size, eager = false }) {
   const feeCents = summary?.ticket ? ticketServiceFeeCents(summary.ticket) : 0
 
   return (
-    <Link to={`/events/${event.slug || event.id}`} state={{ browseFrom: `${location.pathname}${location.search}` }} className="ev-card pass-public" data-size={size}>
-      <div className="ev-art">
-        <EventCover event={event} eager={eager} />
-        {state.tag && <span className="ev-tag" data-tone={state.tone}>{state.tag}</span>}
-      </div>
-      <div className="ev-body">
-        <EventDay event={event} />
-        <div className="min-w-0">
-          <h3 className="ev-title font-display">{content.title}</h3>
-          {content.notice && <MachineTranslationNotice {...content.notice} labelOnly className="mt-1" />}
-          <p className="ev-meta">
-            {event.starts_at && <>{formatEventTime(event.starts_at, zone, { includeZone: zone !== DEFAULT_EVENT_TIME_ZONE })}<br /></>}
-            {event.venue_name}
-          </p>
-          {summary && <p className="ev-price tabular-nums">
-            {summary.kind === 'free' ? t('events.free') : t('events.fromPrice', { price: formatTicketPrice(summary.cents) })}
-            {feeCents > 0 && <small> {t('public.feeIncluded')}</small>}
-            {summary.kind === 'from' && summary.hasFree && <small className="block">{t('events.freeTicketsAvailable')}</small>}
-          </p>}
+    <Link to={`/events/${event.slug || event.id}`} state={{ browseFrom: `${location.pathname}${location.search}` }} className="et pass-public"
+      data-size={size} data-stock={ticketStock(event).art ? 'dyed' : 'solid'} style={stockStyle(event)}>
+      <div className="et-main">
+        <TicketPaper event={event} eager={eager} />
+        <div className="et-art"><EventCover bare event={event} eager={eager} /></div>
+        <div className="et-say">
+          <h3 className="et-title font-display">{content.title}</h3>
+          <div className="et-meta">
+            {state.tag && <span className="et-tag" data-tone={state.tone}>{state.tag}</span>}
+            <p>
+              {event.starts_at && <>{formatEventTime(event.starts_at, zone, { includeZone: zone !== DEFAULT_EVENT_TIME_ZONE })}<br /></>}
+              {event.venue_name}
+            </p>
+            {content.notice && <MachineTranslationNotice {...content.notice} labelOnly className="mt-1" />}
+          </div>
         </div>
+      </div>
+      <div className="et-stub">
+        <TicketPaper event={event} eager={eager} />
+        <EventDay event={event} />
+        {summary && <p className="et-price tabular-nums">
+          {summary.kind === 'free' ? t('events.free') : t('events.fromPrice', { price: formatTicketPrice(summary.cents) })}
+          {feeCents > 0 && <small> {t('public.feeIncluded')}</small>}
+          {summary.kind === 'from' && summary.hasFree && <small className="block">{t('events.freeTicketsAvailable')}</small>}
+        </p>}
       </div>
     </Link>
   )

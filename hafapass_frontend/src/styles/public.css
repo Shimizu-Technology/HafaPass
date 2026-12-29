@@ -31,52 +31,15 @@
 .pp-band .pp-h1 { font-size: clamp(2.5rem, 11.5vw, 3.4rem); }
 @media (min-width: 900px) { .pp-band-in { padding-block: 3.25rem 3rem; } .pp-band .pp-h1 { font-size: 4.75rem; } }
 
-/* Event cards: the poster first, then the day, the name and the price. */
-.ev-grid { display: grid; gap: 2.25rem 1.5rem; }
+/* Event lists. The cards are tickets: see tickets.css. */
+.ev-grid { display: grid; gap: 1.75rem 1.5rem; }
 @media (min-width: 640px) { .ev-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (min-width: 1024px) { .ev-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3rem 1.75rem; } }
-.ev-card { display: block; min-width: 0; border-radius: 1rem; color: theme('colors.ink.DEFAULT'); }
-.ev-card:focus-visible { outline: 3px solid var(--focus-ring, theme('colors.focus')); outline-offset: 5px; }
-.ev-art { position: relative; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 1rem; background: theme('colors.paper.deep'); }
+@media (min-width: 1024px) { .ev-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2.25rem 1.75rem; } }
+.ev-grid > li { display: flex; min-width: 0; }
 .ev-cover { display: block; width: 100%; height: 100%; object-fit: cover; }
-.ev-tag { position: absolute; right: .75rem; top: .75rem; max-width: calc(100% - 1.5rem); padding: .4rem .7rem; border-radius: .5rem; background: #fff; color: theme('colors.ink.DEFAULT'); font-size: .875rem; font-weight: 700; line-height: 1.2; }
-.ev-tag[data-tone="now"] { background: var(--marigold, #ffb12e); }
-.ev-tag[data-tone="closed"] { background: theme('colors.ink.DEFAULT'); color: #fff; }
-.ev-body { display: grid; grid-template-columns: 3.25rem minmax(0, 1fr); gap: .9rem; padding-top: .9rem; }
-.ev-date { display: flex; flex-direction: column; align-items: center; font-size: .875rem; font-weight: 700; line-height: 1.15; color: theme('colors.ink.muted'); }
-.ev-date b { font-size: 2.5rem; font-weight: 700; line-height: .95; color: theme('colors.ink.DEFAULT'); }
-.ev-title { font-size: 1.4375rem; font-weight: 700; line-height: 1.06; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.ev-meta { margin-top: .35rem; font-size: .9375rem; line-height: 1.4; color: theme('colors.ink.muted'); overflow-wrap: anywhere; }
-.ev-price { margin-top: .35rem; font-size: 1rem; font-weight: 700; line-height: 1.35; }
-.ev-price small { font-size: .875rem; font-weight: 500; color: theme('colors.ink.muted'); }
-@media (hover: hover) and (pointer: fine) {
-  .ev-card:hover .ev-title { text-decoration: underline; text-decoration-color: theme('colors.action.DEFAULT'); text-decoration-thickness: 2px; text-underline-offset: 4px; }
-}
-@media (min-width: 900px) {
-  .ev-card[data-size="feature"] { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 3rem; align-items: center; }
-  .ev-card[data-size="feature"] .ev-body { grid-template-columns: 5rem minmax(0, 1fr); gap: 1.5rem; padding: 0; }
-  .ev-card[data-size="feature"] .ev-title { font-size: 3rem; line-height: 1; }
-  .ev-card[data-size="feature"] .ev-date { font-size: 1rem; }
-  .ev-card[data-size="feature"] .ev-date b { font-size: 4rem; }
-  .ev-card[data-size="feature"] :is(.ev-meta, .ev-price) { margin-top: .75rem; font-size: 1.125rem; }
-}
-/* On a phone the first event keeps its poster and the rest become rows, so
-   several fit on one screen. */
-@media (max-width: 639px) {
-  .ev-list { gap: 0; }
-  .ev-list > li:first-child { padding-bottom: 1.35rem; }
-  .ev-list > li + li { border-top: 1px solid theme('colors.perforation'); padding-block: .95rem; }
-  .ev-list > li + li .ev-card { display: grid; grid-template-columns: 7.75rem minmax(0, 1fr); gap: .95rem; align-items: start; }
-  .ev-list > li + li .ev-art { display: flex; flex-direction: column; aspect-ratio: auto; border-radius: .6rem; background: none; }
-  .ev-list > li + li .ev-cover { height: auto; aspect-ratio: 16 / 9; border-radius: .6rem; }
-  .ev-list > li + li .ev-tag { position: static; max-width: none; margin-top: .4rem; padding: .3rem .5rem; border-radius: .4rem; text-align: center; }
-  .ev-list > li + li .ev-tag:not([data-tone]) { background: theme('colors.paper.deep'); }
-  .ev-list > li + li .ev-body { display: block; padding: 0; }
-  .ev-list > li + li .ev-date { flex-direction: row; gap: .3rem; }
-  .ev-list > li + li .ev-date b { font-family: inherit; font-size: inherit; line-height: inherit; color: inherit; }
-  .ev-list > li + li .ev-title { margin-top: .1rem; font-size: 1.25rem; -webkit-line-clamp: 2; }
-  .ev-list > li + li :is(.ev-meta, .ev-price) { margin-top: .2rem; }
-}
+.ev-date { display: flex; flex-direction: column; align-items: center; font-size: 1rem; font-weight: 700; line-height: 1.15; }
+.ev-date b { font-size: 2.5rem; font-weight: 700; line-height: .95; }
+@media (max-width: 639px) { .ev-list { gap: .85rem; } .ev-list > li:first-child { margin-bottom: .4rem; } }
 
 /* The drawn cover for an event without artwork. Sizes follow its own width. */
 .ev-drawn { position: relative; container-type: inline-size; overflow: hidden; text-align: left; }
@@ -92,7 +55,7 @@
   .ev-drawn-small { display: none; }
 }
 
-.ev-skeleton { aspect-ratio: 16 / 9; border-radius: 1rem; background: theme('colors.paper.deep'); margin-bottom: 6.5rem; }
+.ev-skeleton { height: 24rem; border-radius: 14px; background: theme('colors.paper.deep'); }
 
 /* Home. */
 .hm-hero { position: relative; isolation: isolate; overflow: clip; padding-block: 1.6rem 1.25rem; background: theme('colors.ink.DEFAULT'); color: #fff; }
