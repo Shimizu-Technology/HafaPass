@@ -4,12 +4,15 @@ import { useEffect, useMemo, useState, useRef } from 'react'
 import { Accessibility, EyeOff, Loader2 } from 'lucide-react'
 import apiClient from '../api/client'
 import { apiErrorMessage, buyerApiErrorMessage } from '../api/errors'
+import PaidCheckoutGate from './PaidCheckoutGate'
+import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
 
 import { getWaitingRoomAdmission, waitingRoomRequired } from '../utils/checkoutWaitingRoom'
 
 // `code`: the buyer's applied access code, which lets the map show and hold
 // seats of the hidden ticket types it unlocks. Box office staff see them all.
-export default function SeatSelector({ event, onReserved, onWaitingRoomRequired, source = 'online', reserveLabel, code = null }) {
+// `beforeReserve`: asked first; an answer of false holds nothing.
+export default function SeatSelector({ event, onReserved, beforeReserve, onWaitingRoomRequired, source = 'online', reserveLabel, code = null }) {
   const { t, i18n } = useTranslation()
   const isStaff = source === 'box_office'
   const translation = useRef({ t, language: i18n.resolvedLanguage || i18n.language })
@@ -58,6 +61,8 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
   const seatPrice = seat => allIn && Number.isSafeInteger(seat.all_in_price_cents) ? seat.all_in_price_cents : seat.price_cents
   const totalCents = selected.reduce((sum, seat) => sum + seatPrice(seat), 0)
   const totalFeeCents = allIn ? selected.reduce((sum, seat) => sum + (Number.isSafeInteger(seat.service_fee_cents) ? seat.service_fee_cents : 0), 0) : 0
+  const paidOnline = allIn && totalCents > 0
+  const paidAdminOnly = usePaidCheckoutAdminOnly(paidOnline) && paidOnline
   const requiresAttestation = selected.some(seat => seat.requires_accessibility_attestation)
 
   const toggleSeat = (seat) => {
@@ -73,6 +78,7 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
     setReserving(true)
     setError(null)
     try {
+      if (beforeReserve && !(await beforeReserve())) return
       const admission = getWaitingRoomAdmission(event.slug)
       const response = await apiClient.post(`/events/${event.slug}/seat_holds`, {
         event_seat_ids: selected.map(seat => seat.id),
@@ -204,7 +210,7 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
             </label>
           )}
           {error && <p className="mt-3 text-sm text-red-700" role="alert">{error}</p>}
-          <button
+          <PaidCheckoutGate active={paidAdminOnly}><button
             type="button"
             onClick={reserve}
             disabled={reserving || map?.suspended || (requiresAttestation && !attested)}
@@ -212,7 +218,7 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
           >
             {reserving ? t('buyer.SeatSelector.reserving') : (reserveLabel || t('buyer.SeatSelector.reserve'))}
           </button>
-          <p className="mt-2 text-center text-xs text-neutral-500">{t('buyer.SeatSelector.holdDuration', { minutes: Math.round((map?.hold_duration_seconds || 600) / 60) })}</p>
+          <p className="mt-2 text-center text-xs text-neutral-500">{t('buyer.SeatSelector.holdDuration', { minutes: Math.round((map?.hold_duration_seconds || 600) / 60) })}</p></PaidCheckoutGate>
         </div>
       )}
       {error && selected.length === 0 && <p className="mt-3 text-sm text-red-700" role="alert">{error}</p>}

@@ -19,7 +19,7 @@ import { readPicks } from '../utils/ticketPicks'
 // ones only for platform admins.
 // `showOriginal` follows the event page's "Show original" switch for
 // machine-translated ticket names.
-export default function TicketTypesSection({ event, ticketTypes = [], onCheckout, showOriginal = false, showTranslationNotice = true, onSelectionChange, primaryAction, onPrimaryAction, startEmpty = false }) {
+export default function TicketTypesSection({ event, ticketTypes = [], onCheckout, showOriginal = false, showTranslationNotice = true, onSelectionChange, primaryAction, onPrimaryAction, startEmpty = false, extrasCents = 0, busy = false }) {
   const { t } = useTranslation()
   const [quantities, setQuantities] = useState(() => startEmpty ? {} : readPicks(event))
   const [expandedPasses, setExpandedPasses] = useState({})
@@ -42,7 +42,9 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
   })
   const totalSelected = lineItems.reduce((sum, item) => sum + item.quantity, 0)
   const totalCents = totalSelected ? ticketTypes.reduce((sum, tt) => sum + (getClampedQty(tt) * ticketAllInCents(tt)), 0) : 0
-  const paidAdminOnly = usePaidCheckoutAdminOnly(totalCents > 0) && totalCents > 0
+  // Extras go to the same checkout, so a free ticket with a donation is a paid one.
+  const paid = totalCents + (totalSelected ? extrasCents : 0) > 0
+  const paidAdminOnly = usePaidCheckoutAdminOnly(paid) && paid
   // Told to the page, so its other buttons can't skip the rule below.
   const [blocked, setBlocked] = useState(false)
 
@@ -263,11 +265,13 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
       </div>
 
       {totalSelected > 0 && <div className="border-t border-perforation pt-4 pb-1"><PaidCheckoutGate active={paidAdminOnly} onBlocked={setBlocked}>
-        <button onClick={handleCheckout} className="w-full event-buy btn-primary text-base !py-4 gap-2">
+        <button onClick={handleCheckout} disabled={busy} className="w-full event-buy btn-primary text-base !py-4 gap-2">
           <ShoppingCart className="w-5 h-5" />
-          {t(submitAction.key, submitAction.values)}
+          {busy ? t('public.event.checking') : t(submitAction.key, submitAction.values)}
         </button>
-      </PaidCheckoutGate></div>}
+      </PaidCheckoutGate>
+        {blocked && totalCents === 0 && <p className="mt-2 text-sm text-neutral-700">{t('public.event.freeWithoutExtras')}</p>}
+      </div>}
       {/* Under the controls, so a growing hand never moves the buttons being pressed. */}
       {event && ticketTypes.some(tt => getMaxQty(tt) > 0) && <TicketFan event={event} types={ticketTypes} showOriginal={showOriginal}
         quantities={Object.fromEntries(ticketTypes.map(tt => [tt.id, getClampedQty(tt)]))} />}

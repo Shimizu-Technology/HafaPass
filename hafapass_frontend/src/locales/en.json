@@ -3105,6 +3105,8 @@
       "reopened": "This event is open again.",
       "saleChanged": "What's on sale changed.",
       "pickAgain": "Please pick again.",
+      "checking": "One moment…",
+      "freeWithoutExtras": "Remove the donation or extras to get your free tickets now.",
       "cleared": "Anything you had picked was cleared.",
       "endedHere": "It ended while this page was open, so tickets are no longer on sale."
     }

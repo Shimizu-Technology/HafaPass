@@ -504,7 +504,7 @@ describe('EventDetailPage while it stays open', () => {
 
     await add('Under 5')
     await userEvent.click(closing())
-    expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent)).toMatchObject({ lineItems: [{ ticket_type_id: 3, quantity: 1 }], event: { starts_at: '2099-10-27T08:00:00Z' } })
+    expect(JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)).toMatchObject({ lineItems: [{ ticket_type_id: 3, quantity: 1 }], event: { starts_at: '2099-10-27T08:00:00Z' } })
   })
 
   it('keeps picks through a refresh that leaves the date alone', async () => {
@@ -531,7 +531,7 @@ describe('EventDetailPage while it stays open', () => {
     expect(screen.queryByRole('button', { name: 'Donate $25.00' })).toBeNull()
     await add('Under 5')
     await userEvent.click(closing())
-    expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent)).not.toHaveProperty('catalogSelections')
+    expect(JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)).not.toHaveProperty('catalogSelections')
   })
 
   it('says why picks are gone when Back finds the event on another date', async () => {
@@ -589,6 +589,7 @@ describe('EventDetailPage while it stays open', () => {
     expect(sessionStorage.getItem('hafapass:picks:reef-night')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Increase quantity for Under 5' }))
     fireEvent.click(closing())
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
     const sent = JSON.parse(screen.getByTestId('checkout-handoff').textContent)
     expect(sent.lineItems).toEqual([{ ticket_type_id: 3, quantity: 1 }])
     expect(sent).not.toHaveProperty('catalogSelections')
@@ -605,7 +606,7 @@ describe('EventDetailPage while it stays open', () => {
     expect(stub()).toHaveTextContent('Get tickets')
     await add('Under 5')
     await userEvent.click(closing())
-    expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent)).not.toHaveProperty('catalogSelections')
+    expect(JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)).not.toHaveProperty('catalogSelections')
   })
 
   it('sends only the extras still on the page after a refresh', async () => {
@@ -618,9 +619,96 @@ describe('EventDetailPage while it stays open', () => {
     act(() => { window.dispatchEvent(new Event('focus')) })
     await waitFor(() => expect(screen.queryByRole('button', { name: '$25.00' })).toBeNull())
     await userEvent.click(closing())
-    const sent = JSON.parse(screen.getByTestId('checkout-handoff').textContent)
+    const sent = JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)
     expect(sent.lineItems).toEqual([{ ticket_type_id: 3, quantity: 1 }])
     expect(sent).not.toHaveProperty('catalogSelections')
+  })
+
+  describe('on the way to checkout', () => {
+    const gift = { catalog_purchasable: true, catalog_items: [{ id: 101, name: 'Scholarship fund', kind: 'donation', price_cents: 2500, minimum_price_cents: 100, quantity_remaining: null }] }
+    // One flat price and no sale dates: nothing else tells this page about a move.
+    const flat = { ...event, ...gift, ticket_types: [general, free] }
+    const moved = { starts_at: '2099-10-27T08:00:00Z', ends_at: '2099-10-27T12:00:00Z' }
+
+    it.each([
+      ['tickets', async () => { await add('General'); await add('General') }, () => closing()],
+      ['a donation alone', () => userEvent.click(screen.getByRole('button', { name: '$25.00' })), () => screen.getByRole('button', { name: 'Donate $25.00' })],
+    ])('finds out that the event has moved, and clears %s', async (_name, pick, go) => {
+      live = flat
+      page()
+      await screen.findByRole('heading', { name: 'Reef Night' })
+      await pick()
+      live = { ...flat, ...moved }
+      await userEvent.click(go())
+      expect((await screen.findByText('The date changed.')).closest('[role="status"]')).toHaveTextContent('Please pick again.')
+      expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Decrease quantity for General' })).toBeDisabled()
+      expect(screen.queryByRole('button', { name: 'Donate $25.00' })).toBeNull()
+      await add('Under 5')
+      await userEvent.click(closing())
+      expect(JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)).toMatchObject({ event: moved, lineItems: [{ ticket_type_id: 3, quantity: 1 }] })
+    })
+
+    it('stops when the event has been cancelled', async () => {
+      live = flat
+      page()
+      await screen.findByRole('heading', { name: 'Reef Night' })
+      await add('General')
+      live = { ...flat, status: 'cancelled', purchasable: false }
+      await userEvent.click(closing())
+      expect(await screen.findByText("Cancelled — refunds are automatic for online card payments.")).toBeInTheDocument()
+      expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+    })
+
+    it('goes on when the server does not answer', async () => {
+      live = flat
+      page()
+      await screen.findByRole('heading', { name: 'Reef Night' })
+      await add('General')
+      apiClient.get.mockRejectedValue(new Error('Network Error'))
+      await userEvent.click(closing())
+      expect(await screen.findByTestId('checkout-handoff')).toBeInTheDocument()
+    })
+
+    it('waits three seconds at most, once, and sends what is picked by then', async () => {
+      live = flat
+      page()
+      await screen.findByRole('heading', { name: 'Reef Night' })
+      await add('General')
+      const before = eventCalls()
+      apiClient.get.mockImplementation(() => new Promise(() => {}))
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      fireEvent.click(closing())
+      fireEvent.click(closing())
+      expect(stub()).toHaveTextContent('One moment…')
+      expect(eventCalls()).toBe(before)
+      fireEvent.click(screen.getByRole('button', { name: 'Increase quantity for General' }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(2900) })
+      expect(eventCalls()).toBe(before + 1)
+      expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+      await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+      expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent).lineItems).toEqual([{ ticket_type_id: 2, quantity: 2 }])
+    })
+
+    it('counts a donation with a free ticket as a paid sale, and lets the free ticket go without it', async () => {
+      config = { payment_mode: 'test', paid_checkout_admin_only: true }
+      live = flat
+      page()
+      await screen.findByRole('heading', { name: 'Reef Night' })
+      await add('Under 5')
+      await userEvent.click(screen.getByRole('button', { name: '$25.00' }))
+      expect(await screen.findByText('Remove the donation or extras to get your free tickets now.')).toBeInTheDocument()
+      await userEvent.click(closing())
+      await act(async () => {})
+      expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+      expect(document.getElementById('tickets')).toHaveFocus()
+      await userEvent.click(screen.getByRole('button', { name: '$25.00' }))
+      expect(screen.queryByText('Remove the donation or extras to get your free tickets now.')).toBeNull()
+      await userEvent.click(closing())
+      const sent = JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)
+      expect(sent.lineItems).toEqual([{ ticket_type_id: 3, quantity: 1 }])
+      expect(sent).not.toHaveProperty('catalogSelections')
+    })
   })
 
   describe('with assigned seats', () => {
@@ -648,6 +736,17 @@ describe('EventDetailPage while it stays open', () => {
       expect(screen.queryByRole('button', { name: /^Reserve/ })).toBeNull()
     })
 
+    it('holds nothing when the event turns out to have moved', async () => {
+      apiClient.post.mockClear()
+      page()
+      await userEvent.click(await screen.findByRole('button', { name: seatName }))
+      live = { ...seated, starts_at: '2099-10-27T08:00:00Z', ends_at: '2099-10-27T12:00:00Z' }
+      await userEvent.click(reserve())
+      await screen.findByText('The date changed.')
+      expect(await screen.findByRole('button', { name: seatName })).toHaveAttribute('aria-pressed', 'false')
+      expect(apiClient.post.mock.calls.filter(([url]) => url.endsWith('/seat_holds'))).toEqual([])
+    })
+
     it('ignores a hold that comes back after the date moved', async () => {
       let answer
       apiClient.post.mockImplementation(() => new Promise(resolve => { answer = resolve }))
@@ -661,7 +760,7 @@ describe('EventDetailPage while it stays open', () => {
       await userEvent.click(await screen.findByRole('button', { name: seatName }))
       await userEvent.click(reserve())
       await act(async () => { answer({ data: { token: 'hold-2', expires_at: '2099-10-01T00:10:00Z' } }) })
-      expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent)).toMatchObject({ seatHoldToken: 'hold-2', event: { starts_at: '2099-10-27T08:00:00Z' } })
+      expect(JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)).toMatchObject({ seatHoldToken: 'hold-2', event: { starts_at: '2099-10-27T08:00:00Z' } })
     })
   })
 
@@ -682,7 +781,7 @@ describe('EventDetailPage while it stays open', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Decrease quantity for General' }))
     await add('Under 5')
     await userEvent.click(closing())
-    expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent).lineItems).toEqual([{ ticket_type_id: 3, quantity: 1 }])
+    expect(JSON.parse((await screen.findByTestId('checkout-handoff')).textContent).lineItems).toEqual([{ ticket_type_id: 3, quantity: 1 }])
   })
 
   it('holds paid extras to the same rule', async () => {

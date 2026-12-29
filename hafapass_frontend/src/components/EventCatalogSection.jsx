@@ -21,7 +21,7 @@ function presetsForDonation(item) {
   return [...new Set(candidates)].sort((a, b) => a - b).slice(0, 3)
 }
 
-export default function EventCatalogSection({ items = [], onCheckout, onDraftChange }) {
+export default function EventCatalogSection({ items = [], onCheckout, onDraftChange, busy = false }) {
   const { t } = useTranslation()
   const [quantities, setQuantities] = useState({})
   const [donationText, setDonationText] = useState({})
@@ -234,11 +234,11 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
           <PaidCheckoutGate active={paidAdminOnly && totalCents > 0}>
             <button
               type="button"
-              disabled={hasErrors}
+              disabled={hasErrors || busy}
               onClick={handleSubmit}
               className="btn-primary min-h-11 w-full text-sm disabled:opacity-50"
             >
-              {onlyDonationsSelected
+              {busy ? t('public.event.checking') : onlyDonationsSelected
                 ? t('buyer.EventDetail.donateTotal', { total: formatMoneyCents(totalCents) })
                 : t('buyer.EventDetail.checkoutExtrasTotal', { total: formatMoneyCents(totalCents) })}
             </button>

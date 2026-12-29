@@ -57,6 +57,8 @@ const publicEventUrl = (slug, code) => `/events/${slug}${code ? `?code=${encodeU
 
 const NOTHING_PICKED = { lineItems: [], count: 0, totalCents: 0, blocked: false }
 const NO_EXTRAS = {}
+const CHECK_MS = 3000
+const extrasCents = draft => Object.values(draft).reduce((sum, item) => sum + item.quantity * (item.amount_cents || 0), 0)
 const occasionOf = event => (event ? `${event.id}:${Date.parse(event.starts_at)}` : null)
 const extrasOnSale = event => event.catalog_purchasable === true && event.catalog_items?.length > 0
 // The form someone picks from, or null when there is nothing to pick from.
@@ -133,6 +135,7 @@ function EventDetailContent() {
   const { round } = seen
   const liveRound = useRef(round)
   liveRound.current = round
+  const [checking, setChecking] = useState(false)
   const [heldSelection, setHeldSelection] = useState(null)
   const [heldExtras, setHeldExtras] = useState(null)
   const selection = heldSelection?.round === round ? heldSelection : NOTHING_PICKED
@@ -305,10 +308,11 @@ function EventDetailContent() {
   // case the end has moved.
   const [, renderAgain] = useState(0)
   useWhenPassed([event ? eventEnd(event) ?? NaN : NaN])
-  const refreshEvent = useEndedRefresh(event ? [event] : [], JSON.stringify([slug, codeParam, contentLanguage]), () => (
+  const askAgain = () => (
     tokenRoute ? apiClient.get(`/events/${slug}/private_preview`, { headers: { 'X-Preview-Token': previewToken || '' } })
       : apiClient.get(isLiveMoneyProof ? `/events/${slug}?live_money_proof=true` : isPreview ? `/events/${slug}?preview=true` : publicEventUrl(slug, codeParam))
-  ), data => { if (liveRoute.current.slug === slug && data.slug === slug) setEvent(data) })
+  )
+  const refreshEvent = useEndedRefresh(event ? [event] : [], JSON.stringify([slug, codeParam, contentLanguage]), askAgain, data => { if (liveRoute.current.slug === slug && data.slug === slug) setEvent(data) })
 
   // Applying or removing a code reloads the event quietly in place, keeping
   // the page and scroll position; the first load already used the URL's code.
@@ -434,6 +438,41 @@ function EventDetailContent() {
     return false
   }
 
+  // Asked just before checkout, because nothing tells an open page that its
+  // event has moved. False when it has: the page shows the new date and what
+  // was picked is cleared. No answer in a moment is no reason to stop a buyer.
+  const stillSameDate = async () => {
+    if (!stillOn()) return false
+    let timer
+    const answer = await Promise.race([
+      Promise.resolve().then(askAgain).then(response => response.data, () => null),
+      new Promise(resolve => { timer = setTimeout(resolve, CHECK_MS, null) }),
+    ])
+    clearTimeout(timer)
+    if (!mounted.current || liveRoute.current.slug !== slug || liveRound.current !== round) return false
+    if (answer?.slug !== slug) return true
+    const kind = getPrimaryAction(answer, priceSummary(answer.ticket_types || []), getServerNow()).kind
+    if (occasionOf(answer) === occasion && formOf(answer, kind) === form) return true
+    setEvent(answer)
+    ticketPanel.current?.focus({ preventScroll: true })
+    ticketPanel.current?.scrollIntoView({ behavior: 'auto', block: 'start' })
+    return false
+  }
+
+  // Goes on with what the page shows by the time the answer is in.
+  const goOn = useRef({})
+  const asking = useRef(false)
+  const afterCheck = async (step, ...args) => {
+    if (asking.current) return
+    asking.current = true
+    setChecking(true)
+    const same = await stillSameDate()
+    asking.current = false
+    if (!mounted.current) return
+    setChecking(false)
+    if (same) goOn.current[step](...args)
+  }
+
   const joinCheckoutWaitingRoom = state => {
     if (!stillOn()) return
     const { ref, carry, handoff } = partnerNavigationContext()
@@ -449,12 +488,16 @@ function EventDetailContent() {
     navigate(`${waitingRoomPath(slug)}${checkoutSearch(ref)}`, { state: nextState })
   }
 
-  const handleCheckout = (lineItems, offer = null) => {
-    if (event?.private_preview) return
-    if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
-    if (!stillOn()) return
+  const handleCheckout = (offer = null) => {
+    if (event?.private_preview || event?.slug !== slug || !stillOn()) return
     // The picker says why paid sales are closed to this visitor.
     if (!offer && selection.blocked) return showPanel()
+    void afterCheck('tickets', offer)
+  }
+
+  goOn.current.tickets = offer => {
+    if (!offer && (selection.blocked || !selection.count)) return showPanel()
+    const lineItems = offer ? [{ ticket_type_id: offer.ticket_type_id, quantity: offer.quantity }] : selection.lineItems
     // Every way into checkout comes through here, so Back always finds the picks.
     if (!offer) savePicks(event, lineItems)
     const hasCatalog = Object.keys(catalogDraft).length > 0
@@ -473,11 +516,14 @@ function EventDetailContent() {
     else navigate(`/checkout/${slug}${checkoutSearch(ref)}`, { state })
   }
 
-  const handleCatalogCheckout = (catalogSelections) => {
-    if (event?.private_preview) return
-    if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
-    if (!stillOn()) return
-    const selectedEntries = Object.entries(catalogSelections || {}).filter(([, value]) => value?.quantity > 0)
+  const handleCatalogCheckout = () => {
+    if (event?.private_preview || event?.slug !== slug || !stillOn()) return
+    void afterCheck('extras')
+  }
+
+  goOn.current.extras = () => {
+    const catalogSelections = catalogDraft
+    const selectedEntries = Object.entries(catalogSelections).filter(([, value]) => value?.quantity > 0)
     if (selectedEntries.length === 0) return
     const isDonationOnly = selectedEntries.every(([id]) => {
       const item = event.catalog_items?.find(candidate => candidate.id === Number(id))
@@ -661,7 +707,7 @@ function EventDetailContent() {
   const blockedPick = chosen && selection.blocked
   const picked = chosen && !selection.blocked
   const closingAction = click => {
-    if (picked) { click.preventDefault(); handleCheckout(selection.lineItems) }
+    if (picked) { click.preventDefault(); handleCheckout() }
     else if (blockedPick) { click.preventDefault(); showPanel() }
     else openPrimaryAction(click)
   }
@@ -669,7 +715,7 @@ function EventDetailContent() {
   const stubNote = closedStatus ? t(`public.event.${closedStatus}`) : { past: t('eventActions.ended'), closed: t('buyer.EventDetail.salesClosed') }[primaryAction.kind]
   const closingPrice = primaryAction.kind === 'waitlist' ? t('events.soldOut') : primaryAction.kind === 'notify' ? t('eventActions.salesOpen', { date: formatEventDate(primaryAction.opensAt, event.timezone, { month: 'short', year: undefined }) }) : summary?.kind === 'free' ? t('buyer.EventDetail.free') : summary ? t('buyer.EventDetail.from', { value1: formatTicketPrice(summary.cents) }) : t('buyer.EventDetail.ticketsAvailable')
   const ticketStub = primaryAction.actionable
-    ? <a ref={heroTicketsLink} href={`#${primaryAction.target || 'tickets'}`} onClick={closingAction} className="tk-stub"><b className="font-display">{picked ? t('eventActions.checkout') : t(primaryAction.labelKey)}</b><span className="tabular-nums">{picked ? t('eventActions.selection', { count: selection.count, total: formatTicketPrice(selection.totalCents) }) : closingPrice}</span></a>
+    ? <a ref={heroTicketsLink} href={`#${primaryAction.target || 'tickets'}`} onClick={closingAction} className="tk-stub"><b className="font-display">{checking && picked ? t('public.event.checking') : picked ? t('eventActions.checkout') : t(primaryAction.labelKey)}</b><span className="tabular-nums">{picked ? t('eventActions.selection', { count: selection.count, total: formatTicketPrice(selection.totalCents) }) : closingPrice}</span></a>
     : stubNote ? <p className="tk-stub" data-quiet="">{stubNote}</p> : null
 
   // Build JSON-LD structured data for the event
@@ -826,7 +872,7 @@ function EventDetailContent() {
                       <p className="mt-1 text-sm font-semibold text-emerald-900">{t('buyer.EventDetail.eachFeesIncluded', { price: formatTicketPrice(waitlistOffer.all_in_price_cents) })}</p>
                     )}
                     <PaidCheckoutGate active={offerAdminOnly && offerPaid}>
-                      <button className="btn-primary mt-4 w-full" onClick={() => handleCheckout([{ ticket_type_id: waitlistOffer.ticket_type_id, quantity: waitlistOffer.quantity }], waitlistOffer)}>{t('buyer.EventDetail.claimWaitlistOffer')}</button>
+                      <button className="btn-primary mt-4 w-full" disabled={checking} onClick={() => handleCheckout(waitlistOffer)}>{t('buyer.EventDetail.claimWaitlistOffer')}</button>
                     </PaidCheckoutGate>
                   </div>
                 )}
@@ -854,13 +900,13 @@ function EventDetailContent() {
                       {t('checkoutWaitingRoom.join')}
                     </button>
                   ) : event.assigned_seating ? (
-                    <SeatSelector key={`seats-${round}`} event={event} onReserved={held => handleSeatCheckout(held, round)} code={event.applied_code?.valid ? event.applied_code.code : null}
+                    <SeatSelector key={`seats-${round}`} event={event} beforeReserve={stillSameDate} onReserved={held => handleSeatCheckout(held, round)} code={event.applied_code?.valid ? event.applied_code.code : null}
                       onWaitingRoomRequired={() => {
                         clearWaitingRoomAdmission(slug)
                         joinCheckoutWaitingRoom({ event, browseFrom })
                       }} />
                   ) : event.ticket_types && event.ticket_types.length > 0 ? (
-                    primaryAction.kind === 'waitlist' ? <details><summary className="min-h-11 cursor-pointer font-semibold text-neutral-700">{t('eventActions.soldOutTypes', { count: event.ticket_types.length })}</summary><TicketTypesSection key={`tickets-${round}`} startEmpty={round > 1} event={event} ticketTypes={event.ticket_types} onCheckout={handleCheckout} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} /></details> : <TicketTypesSection key={`tickets-${round}`} startEmpty={round > 1} event={event} ticketTypes={event.ticket_types} onCheckout={handleCheckout} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} />
+                    primaryAction.kind === 'waitlist' ? <details><summary className="min-h-11 cursor-pointer font-semibold text-neutral-700">{t('eventActions.soldOutTypes', { count: event.ticket_types.length })}</summary><TicketTypesSection key={`tickets-${round}`} startEmpty={round > 1} event={event} ticketTypes={event.ticket_types} onCheckout={() => handleCheckout()} busy={checking} extrasCents={extrasCents(catalogDraft)} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} /></details> : <TicketTypesSection key={`tickets-${round}`} startEmpty={round > 1} event={event} ticketTypes={event.ticket_types} onCheckout={() => handleCheckout()} busy={checking} extrasCents={extrasCents(catalogDraft)} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} />
                   ) : (
                     <p className="text-neutral-500 text-center py-4">{t('buyer.EventDetail.noTicketsAvailable')}</p>
                   )}
@@ -869,6 +915,7 @@ function EventDetailContent() {
                       key={`extras-${round}`}
                       items={event.catalog_items}
                       onCheckout={handleCatalogCheckout}
+                      busy={checking}
                       onDraftChange={setCatalogDraft}
                     />
                   )}
