@@ -118,6 +118,16 @@ describe('PostHog configuration and gating', () => {
     )
   })
 
+  it('leaves out what someone searched for on Events (search)', () => {
+    expect(sanitizeUrlForAnalytics('https://hafapass.app/events?search=maria+santos+quince&category=music'))
+      .toBe('https://hafapass.app/events?category=music')
+  })
+
+  it('leaves out what someone searched for in an older Events link (q)', () => {
+    expect(sanitizeUrlForAnalytics('https://hafapass.app/events?q=671-555-0100&date=weekend'))
+      .toBe('https://hafapass.app/events?date=weekend')
+  })
+
   it('redacts sensitive query params, hash params, and credential path segments', () => {
     const raw = 'https://hafapass.app/checkout/guam-fest?event=123&token=secret_tok&session_id=cs_live_123&payment_intent=pi_123&payment_intent_client_secret=pi_123_secret_abc&code=oauth_code&state=oauth_state&email=buyer%40example.com&utm_source=ig#token=hash_tok&section=summary'
     const sanitized = sanitizeUrlForAnalytics(raw)

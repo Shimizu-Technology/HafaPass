@@ -126,8 +126,8 @@ function DoorDemo({ onState }) {
             <p className="ho-word font-display">{t('public.host.checkAge')}</p>
             <p className="ho-name">{guest.name}<br />{label(guest.kind)}</p>
             <div className="ho-decide">
-              <button type="button" onClick={() => decide('admitted')}>{t('buyerDiscovery.host.doorDemo.confirmAdmit')}</button>
-              <button type="button" onClick={() => decide('cancelled')}>{t('buyerDiscovery.host.doorDemo.cancel')}</button>
+              <button type="button" className="min-h-12" onClick={() => decide('admitted')}>{t('buyerDiscovery.host.doorDemo.confirmAdmit')}</button>
+              <button type="button" className="min-h-12" onClick={() => decide('cancelled')}>{t('buyerDiscovery.host.doorDemo.cancel')}</button>
             </div>
           </div>}
           {screen === 'cancelled' && <div className="ho-view">

@@ -12,14 +12,26 @@ export function savePicks({ slug, starts_at }, lineItems) {
   } catch { /* storage is off or full: Back starts from zero, as before */ }
 }
 
-export function readPicks({ slug, starts_at } = {}) {
-  if (!slug) return {}
+const sameMoment = (a, b) => Object.is(Date.parse(a), Date.parse(b))
+
+function read(slug) {
   try {
     const saved = JSON.parse(sessionStorage.getItem(key(slug)))
     const age = Date.now() - saved.at
-    if (!(age >= 0 && age < KEEP_MS) || saved.starts_at !== starts_at) return {}
-    return Object.fromEntries(saved.picks.filter(([, quantity]) => Number.isSafeInteger(quantity) && quantity > 0))
-  } catch { return {} }
+    const picks = saved.picks.filter(([, quantity]) => Number.isSafeInteger(quantity) && quantity > 0)
+    return age >= 0 && age < KEEP_MS && picks.length ? { starts_at: saved.starts_at, picks } : null
+  } catch { return null }
+}
+
+export function readPicks({ slug, starts_at } = {}) {
+  const saved = slug ? read(slug) : null
+  return saved && sameMoment(saved.starts_at, starts_at) ? Object.fromEntries(saved.picks) : {}
+}
+
+/** The date tickets were picked for, when the event has moved since then. */
+export function pickedForAnotherDate({ slug, starts_at } = {}) {
+  const saved = slug ? read(slug) : null
+  return saved && !sameMoment(saved.starts_at, starts_at) ? saved.starts_at : null
 }
 
 export function clearPicks(slug) {

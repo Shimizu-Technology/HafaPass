@@ -1,5 +1,7 @@
 import i18next from 'i18next'
 import { DEFAULT_EVENT_TIME_ZONE } from './eventTime'
+import { hasEnded } from './eventEnd'
+import { getServerNow } from './serverClock'
 import { activeIntlLocale, DEFAULT_LANGUAGE, normalizeLanguage } from './locale'
 
 const NIGHT_STATUS_STYLES = {
@@ -119,6 +121,21 @@ export function selectSpotlightNight(childTickets = [], now = new Date()) {
     .reverse()
     .find(child => child.status !== 'cancelled' && child.event?.status !== 'cancelled')
   return { kind: 'recent', ticket: latestNonCancelled || ordered[ordered.length - 1], ordered }
+}
+
+/** The one ticket "Show my ticket" can open without guessing, or null when the
+ *  holder has to choose from their tickets. An ordinary order opens its first
+ *  ticket. A single pass opens the night that is on, or the next one, never a
+ *  night that is over. Several passes, a pass for a family, or a pass bought
+ *  with other tickets all lead to the list. */
+export function ticketToShow(tickets, admits, now = getServerNow()) {
+  const isPass = ticket => ticket.pass_parent || (ticket.is_pass && !ticket.pass_child)
+  if (!tickets.some(isPass)) return tickets.find(admits) || null
+  const [pass] = tickets
+  if (tickets.length > 1 || pass.admissions_per_night > 1) return null
+  const nights = (pass.child_tickets || []).filter(child => admits(child) && !hasEnded(child.event, now))
+  const { kind, ticket } = selectSpotlightNight(nights, new Date(now))
+  return kind === 'tonight' || kind === 'next' ? ticket : null
 }
 
 export function childTicketHref(child, orderId) {

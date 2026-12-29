@@ -22,6 +22,9 @@ import PendingTransfer from '../components/PendingTransfer'
 import PassTicketCard from '../components/PassTicketCard'
 import GetDirections from '../components/GetDirections'
 import { hasDirections } from '../utils/directions'
+import { eventEnd } from '../utils/eventEnd'
+import { ticketToShow } from '../utils/passTicket'
+import useWhenPassed from '../hooks/useWhenPassed'
 import { formatEventDate, formatEventDateTime, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
 import { checkoutBuyerIdentity, clearActiveCheckout, getBuyerRefundAttempt, getOrderAccess, orderAccessHeaders, prepareBuyerRefundAttempt, recordBuyerRefundOutcome, saveOrderAccess } from '../utils/orderAccess'
 import { SellerLine } from '../components/PriceDisclosure'
@@ -270,7 +273,9 @@ function OrderConfirmationContent() {
   // The ticket at the top of the page opens the first one that gets someone in.
   const admits = ticket => ticket.status === 'issued' && ticket.admission_allowed === true && !ticket.admission_block_reason && Boolean(ticket.display_credential)
   const myTickets = order?.status === 'completed' && usableTickets ? order.tickets.filter(ticket => ticket.pass_parent || ticket.is_pass ? ticket.child_tickets?.some(admits) : admits(ticket)) : []
-  const openTicket = myTickets.flatMap(ticket => [ticket, ...(ticket.child_tickets || [])]).find(ticket => !ticket.pass_parent && !(ticket.is_pass && !ticket.pass_child) && admits(ticket))
+  const openTicket = ticketToShow(myTickets, admits)
+  // Left open overnight, a pass moves on to the next night.
+  useWhenPassed(myTickets.flatMap(ticket => (ticket.child_tickets || []).map(child => eventEnd(child.event) ?? NaN)))
   const deliveryUnconfirmed = !delivery?.simulated && delivery?.reconciliation_required === true
   const deliveryFailed = !delivery?.simulated && !deliveryUnconfirmed && ['failed', 'bounced', 'complained', 'suppressed'].includes(delivery?.status)
   const deliveryMessage = delivery?.simulated
@@ -518,7 +523,7 @@ function OrderConfirmationContent() {
           </div> : isProcessing && <p className="mt-2 text-base text-amber-200">{t('buyerAccount.orderConfirmationPage.thisPageRefreshesAutomaticallyDoNotSubmitAnother')}</p>}
           {pollError && <p role="status" className="mt-3 rounded-lg bg-warning-50 p-3 text-sm text-warning-800">{t('buyerAccount.orderConfirmationPage.stillCheckingOrder')}</p>}
         </div>
-        {openTicket && <div className="min-w-0"><OrderTicket orderId={id} event={event} title={eventContent.title} tickets={myTickets} orderedAt={order.completed_at || order.created_at} to={`/tickets/${encodeURIComponent(openTicket.display_credential)}?order=${id}`} /></div>}
+        {myTickets.length > 0 && <div className="min-w-0"><OrderTicket orderId={id} event={event} title={eventContent.title} tickets={myTickets} orderedAt={order.completed_at || order.created_at} to={openTicket ? `/tickets/${encodeURIComponent(openTicket.display_credential)}?order=${id}` : '#order-tickets'} /></div>}
         </div>
       </header>
       <div className="or-body">
@@ -559,9 +564,9 @@ function OrderConfirmationContent() {
         )}
 
         {ticketsAvailable && (
-          <section id="order-tickets" className="mb-8 scroll-mt-24">
+          <section id="order-tickets" tabIndex={-1} aria-labelledby="order-tickets-title" className="mb-8 scroll-mt-24 outline-none">
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="pp-h3 font-display text-ink">{t('buyerAccount.orderConfirmationPage.tickets', { count: order.tickets.length })}</h2>
+              <h2 id="order-tickets-title" className="pp-h3 font-display text-ink">{t('buyerAccount.orderConfirmationPage.tickets', { count: order.tickets.length })}</h2>
               {['completed', 'partially_refunded'].includes(order.status) && (
                 <button onClick={resend} disabled={resendState === 'sending' || resendState === 'uncertain' || deliveryUnconfirmed} className="inline-flex min-h-11 items-center -my-3 px-2 gap-1.5 text-sm font-semibold text-brand-700"><Mail className="h-4 w-4" />{t('buyerAccount.orderConfirmationPage.resend')}</button>
               )}

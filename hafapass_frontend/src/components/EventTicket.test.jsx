@@ -114,3 +114,21 @@ it('opens immediately with reduced motion', () => {
   fireEvent.click(stub())
   expect(screen.getByText('Ticket QR')).toBeVisible()
 })
+
+it('tears, then leads down to the tickets on the same page when there are several to choose from', () => {
+  vi.useFakeTimers()
+  const scrolled = vi.fn()
+  Element.prototype.scrollIntoView = scrolled
+  render(<MemoryRouter><OrderTicket orderId={3} event={event} title={event.title} to="#order-tickets"
+    tickets={[{ ticket_type: types[0] }]} orderedAt={new Date().toISOString()} />
+  <section id="order-tickets" tabIndex={-1}>Every night</section></MemoryRouter>)
+  fireEvent.click(screen.getByRole('link', { name: 'Tear here. Show my ticket' }))
+  expect(scrolled).not.toHaveBeenCalled()
+  act(() => vi.advanceTimersByTime(480))
+  expect(screen.getByText('Every night')).toHaveFocus()
+  expect(scrolled).toHaveBeenCalledOnce()
+  expect(screen.getByTestId('order-ticket')).toHaveAttribute('data-torn')
+  fireEvent.click(screen.getByRole('link', { name: 'Show my ticket' }))
+  expect(scrolled).toHaveBeenCalledTimes(2)
+  delete Element.prototype.scrollIntoView
+})

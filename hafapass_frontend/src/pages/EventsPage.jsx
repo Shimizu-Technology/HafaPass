@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Link, useSearchParams, useMatch } from 'react-router-dom'
 import { Search, X } from 'lucide-react'
 import apiClient from '../api/client'
@@ -11,6 +11,7 @@ import BuyerTitleBand from '../components/BuyerTitleBand'
 import ChipRow from '../components/ui/ChipRow'
 import useEventCategories from '../hooks/useEventCategories'
 import useContentLanguage from '../hooks/useContentLanguage'
+import useEndedRefresh from '../hooks/useEndedRefresh'
 import { PUBLIC_WEB_URL } from '../utils/site'
 import { GUAM_VILLAGES, EVENT_DATES } from '../utils/eventFilters'
 
@@ -49,37 +50,41 @@ export default function EventsPage() {
   const [page, setPage] = useState(Number(searchParams.get('page')) || 1)
   const categories = useEventCategories().map(category => ({ ...category, label: t(`buyer.categories.${category.value}`, { defaultValue: category.label }) }))
 
+  const listingParams = () => {
+    const params = { page, per_page: 12 }
+    if (search.trim()) params.q = search.trim()
+    if (activeCategory !== 'all') params.category = activeCategory
+    if (price !== 'all') params.price = price
+    if (village) params.village = village
+    if (dateRange === 'today') {
+      params.date_from = guamDate()
+      params.date_to = guamDate()
+    } else if (dateRange === 'week') {
+      params.date_from = guamDate()
+      params.date_to = guamDate(7)
+    } else if (dateRange === 'tonight' || dateRange === 'weekend') {
+      params.window = dateRange
+    }
+    return params
+  }
+  const showListing = data => {
+    const list = data.events || data
+    const unfiltered = !search.trim() && activeCategory === 'all' && price === 'all' && !village && dateRange === 'upcoming'
+    setInventoryEmpty(unfiltered && Array.isArray(list) && list.length === 0 && (data.meta?.total_count ?? 0) === 0)
+    setEvents(Array.isArray(list) ? list : [])
+    setMeta(data.meta || { current_page: 1, total_pages: 1, total_count: list.length })
+  }
+  const listing = useRef(null)
+  listing.current = { listingParams, showListing }
+
   useEffect(() => {
     if (!onListingRoute) return undefined
     let active = true
     setLoading(true)
     setLoadError(false)
     const timer = setTimeout(() => {
-      const params = { page, per_page: 12 }
-      if (search.trim()) params.q = search.trim()
-      if (activeCategory !== 'all') params.category = activeCategory
-      if (price !== 'all') params.price = price
-      if (village) params.village = village
-      if (dateRange === 'today') {
-        params.date_from = guamDate()
-        params.date_to = guamDate()
-      } else if (dateRange === 'week') {
-        params.date_from = guamDate()
-        params.date_to = guamDate(7)
-      } else if (dateRange === 'tonight' || dateRange === 'weekend') {
-        params.window = dateRange
-      }
-
-      apiClient.get('/events', { params })
-      .then(res => {
-        if (!active) return
-        const data = res.data.events || res.data
-        const filtered = Boolean(params.q || params.category || params.price || params.village || params.date_from || params.window)
-        const empty = !filtered && Array.isArray(data) && data.length === 0 && (res.data.meta?.total_count ?? 0) === 0
-        setInventoryEmpty(empty)
-        setEvents(Array.isArray(data) ? data : [])
-        setMeta(res.data.meta || { current_page: 1, total_pages: 1, total_count: data.length })
-      })
+      apiClient.get('/events', { params: listing.current.listingParams() })
+      .then(res => { if (active) listing.current.showListing(res.data) })
       .catch(() => {
         if (!active) return
         setEvents([])
@@ -91,6 +96,9 @@ export default function EventsPage() {
 
     return () => { active = false; clearTimeout(timer) }
   }, [search, activeCategory, dateRange, price, village, page, retry, onListingRoute, contentLanguage])
+
+  useEndedRefresh(onListingRoute && !loading ? events : [], JSON.stringify([search, activeCategory, dateRange, price, village, page, contentLanguage, loading, onListingRoute]),
+    () => apiClient.get('/events', { params: listingParams() }), showListing)
 
   useEffect(() => {
     if (!onListingRoute) return

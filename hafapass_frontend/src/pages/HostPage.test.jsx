@@ -291,6 +291,9 @@ describe('door scanner demo', () => {
     const confirm = within(door()).getByRole('button', { name: 'Admit' })
     expect(confirm).toBeEnabled()
     expect(within(door()).getByRole('button', { name: 'Cancel' })).toBeEnabled()
+    // Big enough to press at a busy door.
+    expect(confirm).toHaveClass('min-h-12')
+    expect(within(door()).getByRole('button', { name: 'Cancel' })).toHaveClass('min-h-12')
     await user.click(confirm)
     expect(door()).toHaveTextContent('Admitted')
     expect(screen.getByTestId('door-checked-count')).toHaveTextContent('189')

@@ -23,3 +23,12 @@ it('never moves an event’s date in an open page, and stops listing it once it 
   expect(SAMPLE_EVENTS.find(mic).starts_at).toBe('2027-01-05T19:00:00+10:00')
   expect(listedSampleEvents([]).some(mic)).toBe(false)
 })
+
+it('gives no entry code for a sample event that is cancelled or postponed', async () => {
+  const { SAMPLE_TICKETS } = await load('2027-01-05T12:00:00+10:00')
+  for (const slug of ['test-cancelled', 'test-postponed']) {
+    expect(SAMPLE_TICKETS[`demo-ticket-${slug}`]).toMatchObject({ admission_allowed: false, scan_credential: null })
+  }
+  expect(SAMPLE_TICKETS['demo-ticket-test-tall']).toMatchObject({ admission_allowed: true })
+  expect(SAMPLE_TICKETS['demo-ticket-test-tall'].scan_credential).toBeTruthy()
+})

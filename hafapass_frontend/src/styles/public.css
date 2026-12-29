@@ -179,7 +179,7 @@
 .ho-word { font-size: 2.5rem; font-weight: 700; line-height: 1; }
 .ho-name { font-size: 1.0625rem; line-height: 1.4; overflow-wrap: anywhere; }
 .ho-decide { display: grid; width: 100%; grid-template-columns: 1fr 1fr; gap: .6rem; margin-top: .35rem; }
-.ho-decide button { min-height: 3rem; border-radius: .75rem; background: theme('colors.ink.DEFAULT'); color: #fff; font-weight: 700; }
+.ho-decide button { border-radius: .75rem; background: theme('colors.ink.DEFAULT'); color: #fff; font-weight: 700; }
 .ho-decide button + button { background: none; color: inherit; box-shadow: inset 0 0 0 2px currentColor; }
 .ho-decide button:focus-visible { outline: 3px solid theme('colors.ink.DEFAULT'); outline-offset: 2px; }
 .ho-try { text-align: center; font-weight: 700; }

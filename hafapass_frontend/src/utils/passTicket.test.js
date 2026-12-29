@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import i18next from 'i18next'
 import { configureEnabledLanguages, setActiveLanguage } from './locale'
-import { childTicketHref, getChildNightStatus, selectSpotlightNight, sortedChildTickets } from './passTicket'
+import { childTicketHref, getChildNightStatus, selectSpotlightNight, sortedChildTickets, ticketToShow } from './passTicket'
 
 const originalSupported = [...(i18next.options.supportedLngs || ['en'])]
 
@@ -109,5 +109,34 @@ describe('passTicket helpers', () => {
     expect(childTicketHref({ display_credential: 'tok/1' }, '42')).toBe('/tickets/tok%2F1?order=42')
     expect(childTicketHref({ ticket_url: '/tickets/abc?foo=1' }, '42')).toBe('/tickets/abc?foo=1&order=42')
     expect(childTicketHref({})).toBeNull()
+  })
+})
+
+describe('the ticket "Show my ticket" opens', () => {
+  const admits = ticket => ticket.status === 'issued'
+  const night = (id, day, from = '09', to = '13') => ({ id, status: 'issued', pass_child: true, event: {
+    status: 'published', timezone: 'Pacific/Guam', starts_at: `2027-01-${day}T${from}:00:00Z`, ends_at: `2027-01-${day}T${to}:00:00Z` } })
+  const pass = { id: 1, is_pass: true, pass_parent: true, child_tickets: [night(2, '08'), night(3, '15'), night(4, '22')] }
+  const shown = (tickets, now) => ticketToShow(tickets, admits, Date.parse(now))?.id ?? null
+
+  it('opens tonight, or the next night, and never one that is over', () => {
+    expect(shown([pass], '2027-01-08T10:00:00Z')).toBe(2)
+    // The first night was missed; its ticket is still issued.
+    expect(shown([pass], '2027-01-09T01:00:00Z')).toBe(3)
+    expect(shown([pass], '2027-01-15T10:00:00Z')).toBe(3)
+    expect(shown([pass], '2027-01-23T00:00:00Z')).toBeNull()
+  })
+
+  it('opens the evening once the afternoon of the same day is over', () => {
+    const twoSittings = { ...pass, child_tickets: [night(2, '08', '01', '04'), night(3, '08')] }
+    expect(shown([twoSittings], '2027-01-08T05:00:00Z')).toBe(3)
+  })
+
+  it('leaves the choice to the holder when there is more than one to choose from', () => {
+    const now = '2027-01-08T10:00:00Z'
+    expect(shown([pass, { ...pass, id: 9 }], now)).toBeNull()
+    expect(shown([{ ...pass, admissions_per_night: 4 }], now)).toBeNull()
+    expect(shown([{ id: 7, status: 'issued' }, pass], now)).toBeNull()
+    expect(shown([{ id: 6, status: 'cancelled' }, { id: 7, status: 'issued' }, { id: 8, status: 'issued' }], now)).toBe(7)
   })
 })

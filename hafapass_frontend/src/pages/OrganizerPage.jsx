@@ -10,6 +10,7 @@ import PublicMessage from '../components/PublicMessage'
 import SEO from '../components/SEO'
 import NotFound from '../components/NotFound'
 import usePageTurn from '../hooks/usePageTurn'
+import useEndedRefresh from '../hooks/useEndedRefresh'
 import { approvedImageUrl } from '../utils/eventPageDesign'
 
 export default function OrganizerPage() {
@@ -25,6 +26,7 @@ export default function OrganizerPage() {
     setData(null)
     apiClient.get(`/organizers/${slug}`, { params: { page } }).then(response => setData(response.data)).catch(error => setData({ error: error.response?.status === 404 ? 'missing' : 'failed' }))
   }, [page, slug, attempt])
+  useEndedRefresh(data?.events || [], `${slug}:${page}`, () => apiClient.get(`/organizers/${slug}`, { params: { page } }), setData)
 
   if (!data) return <div className="public-listing-min-height pass-public bg-paper">
     <div data-header-band="dark" className="pp-band pp-band-wait" />

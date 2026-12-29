@@ -2,11 +2,20 @@ import { useTranslation } from 'react-i18next'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import apiClient from '../api/client'
+import useEndedRefresh from '../hooks/useEndedRefresh'
 import EventRack, { RackLoading } from '../components/EventRack'
 import EmptyInventory from '../components/EmptyInventory'
 import PublicMessage from '../components/PublicMessage'
 import SEO from '../components/SEO'
 import BuyerTitleBand from '../components/BuyerTitleBand'
+
+// The collections, and when there are none, whether there are any events at all.
+async function loadCollections() {
+  const { collections } = (await apiClient.get('/marketplace_collections')).data
+  if (collections.length) return { data: { collections, empty: false } }
+  const { data } = await apiClient.get('/events', { params: { page: 1, per_page: 1 } })
+  return { data: { collections, empty: (data.events || data).length === 0 && (data.meta?.total_count ?? 0) === 0 } }
+}
 
 export default function CollectionsPage() {
   const { t } = useTranslation()
@@ -14,23 +23,16 @@ export default function CollectionsPage() {
   const [error, setError] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [inventoryEmpty, setInventoryEmpty] = useState(false)
+  const show = data => { setInventoryEmpty(data.empty); setCollections(data.collections) }
   useEffect(() => {
     let active = true
     setError(false)
     setCollections(null)
-    apiClient.get('/marketplace_collections')
-      .then(async res => {
-        const next = res.data.collections
-        let empty = false
-        if (next.length === 0) {
-          const inventory = await apiClient.get('/events', { params: { page: 1, per_page: 1 } })
-          empty = (inventory.data.events || inventory.data).length === 0 && (inventory.data.meta?.total_count ?? 0) === 0
-        }
-        if (active) { setInventoryEmpty(empty); setCollections(next) }
-      })
+    loadCollections().then(({ data }) => { if (active) show(data) })
       .catch(() => { if (active) setError(true) })
     return () => { active = false }
   }, [attempt])
+  useEndedRefresh((collections || []).flatMap(collection => collection.events), attempt, loadCollections, show)
   const showEmptyInventory = !error && collections && inventoryEmpty
   return <div className="public-listing-min-height pass-public bg-paper">
     <SEO title={t('buyerDiscovery.collections.discoverGuam')} description={t('buyerDiscovery.collections.curatedEventsForTonightThisWeekendFamilies')} />

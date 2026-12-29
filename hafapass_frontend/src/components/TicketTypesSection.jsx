@@ -42,7 +42,9 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
   })
   const totalSelected = lineItems.reduce((sum, item) => sum + item.quantity, 0)
   const totalCents = totalSelected ? ticketTypes.reduce((sum, tt) => sum + (getClampedQty(tt) * ticketAllInCents(tt)), 0) : 0
-  const paidAdminOnly = usePaidCheckoutAdminOnly(totalCents > 0)
+  const paidAdminOnly = usePaidCheckoutAdminOnly(totalCents > 0) && totalCents > 0
+  // Told to the page, so its other buttons can't skip the rule below.
+  const [blocked, setBlocked] = useState(false)
 
   const handleCheckout = () => {
     if (!lineItems.length) return
@@ -51,8 +53,8 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
 
   const selectionKey = JSON.stringify(lineItems)
   useEffect(() => {
-    onSelectionChange?.({ lineItems: JSON.parse(selectionKey), count: totalSelected, totalCents })
-  }, [onSelectionChange, selectionKey, totalSelected, totalCents])
+    onSelectionChange?.({ lineItems: JSON.parse(selectionKey), count: totalSelected, totalCents, blocked })
+  }, [onSelectionChange, selectionKey, totalSelected, totalCents, blocked])
   const submitAction = selectionAction({ count: totalSelected, totalCents, formattedTotal: formatPrice(totalCents) })
 
   const daysUntil = (dateStr) => {
@@ -260,14 +262,14 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
         })}
       </div>
 
-      {totalSelected > 0 && <div className="border-t border-perforation pt-4 pb-1"><PaidCheckoutGate active={paidAdminOnly && totalCents > 0}>
+      {totalSelected > 0 && <div className="border-t border-perforation pt-4 pb-1"><PaidCheckoutGate active={paidAdminOnly} onBlocked={setBlocked}>
         <button onClick={handleCheckout} className="w-full event-buy btn-primary text-base !py-4 gap-2">
           <ShoppingCart className="w-5 h-5" />
           {t(submitAction.key, submitAction.values)}
         </button>
       </PaidCheckoutGate></div>}
       {/* Under the controls, so a growing hand never moves the buttons being pressed. */}
-      {event && ticketTypes.some(tt => getMaxQty(tt) > 0) && <TicketFan event={event} types={ticketTypes}
+      {event && ticketTypes.some(tt => getMaxQty(tt) > 0) && <TicketFan event={event} types={ticketTypes} showOriginal={showOriginal}
         quantities={Object.fromEntries(ticketTypes.map(tt => [tt.id, getClampedQty(tt)]))} />}
     </div>
   )

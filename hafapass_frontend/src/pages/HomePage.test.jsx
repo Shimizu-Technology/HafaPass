@@ -60,6 +60,42 @@ describe('the public ticket', () => {
     expect(screen.getByRole('heading', { name: 'You bring the crowd. We’ll do the tickets.' })).toBeVisible()
   })
 
+  it('shows a season pass that is still on sale after its first night', async () => {
+    const pass = { ...event, title: 'Season pass', starts_at: '2020-01-01T08:00:00Z', ends_at: '2020-01-01T12:00:00Z', purchasable: true,
+      ticket_types: [{ id: 1, name: 'All nights', price_cents: 6000, on_sale: true, quantity_remaining: 9, is_pass: true, included_events: [{ id: 2, status: 'published', starts_at: '2099-01-08T08:00:00Z' }] }] }
+    apiClient.get.mockResolvedValue({ data: { events: [pass], meta: { total_count: 1 } } })
+    mount()
+    expect((await screen.findAllByRole('link', { name: 'Get tickets' }))[0]).toHaveAttribute('href', '/events/community-night')
+    expect(screen.getByTestId('tear-ticket')).toHaveTextContent('Season pass')
+    expect(screen.queryByText(empty)).toBeNull()
+  })
+
+  it('names the time zone of an event that is not on Guam', async () => {
+    apiClient.get.mockResolvedValue({ data: { events: [{ ...event, timezone: 'Pacific/Honolulu' }] } })
+    mount()
+    await screen.findByRole('link', { name: 'See tickets' })
+    expect(screen.getByTestId('tear-ticket')).toHaveTextContent('10:00 PM HST')
+    expect(screen.getByText(/10:00 PM HST/, { selector: '.pp-lede span' })).toBeInTheDocument()
+  })
+
+  it('asks again once an event ends in an open page, and keeps the page up meanwhile', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.parse('2027-01-05T10:00:00Z') })
+    try {
+      const tonight = { ...event, title: 'Tonight', starts_at: '2027-01-05T08:00:00Z', ends_at: '2027-01-05T11:00:00Z' }
+      let events = [tonight]
+      apiClient.get.mockImplementation(() => Promise.resolve({ data: { events } }))
+      mount()
+      await act(async () => {})
+      const calls = () => apiClient.get.mock.calls.filter(([url]) => url === '/events').length
+      expect(screen.getByTestId('tear-ticket')).toHaveTextContent('Tonight')
+      expect(calls()).toBe(1)
+      events = [other]
+      await act(async () => { await vi.advanceTimersByTimeAsync(60 * 60_000 + 20_000) })
+      expect(calls()).toBe(2)
+      expect(screen.getByTestId('tear-ticket')).toHaveTextContent('Other event')
+    } finally { vi.useRealTimers() }
+  })
+
   it.each(['Sell tickets', 'Host an event'])('opens hosting from %s', async name => {
     mount()
     await screen.findByText(empty)

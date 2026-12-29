@@ -3054,7 +3054,7 @@
     "noEventsHelp": "New events show up here the moment an organizer puts them on sale. Yours could be the first.",
     "events": {
       "title": "What’s on",
-      "lede": "Tickets for events around Guam, in Guam time.",
+      "lede": "Tickets for events around Guam. Times are Guam time unless marked.",
       "count_one": "{{count}} event",
       "count_other": "{{count}} events",
       "showAll": "Show all events"
@@ -3097,7 +3097,12 @@
     "freeType": "Free: {{name}}",
     "event": {
       "cancelled": "Cancelled",
-      "postponed": "Postponed"
+      "postponed": "Postponed",
+      "dateMoved": "The date changed.",
+      "timeMoved": "The start time changed.",
+      "nowOn": "This event is now {{date}} at {{time}}.",
+      "cleared": "Any tickets you had picked were cleared.",
+      "endedHere": "It ended while this page was open, so tickets are no longer on sale."
     }
   }
 }

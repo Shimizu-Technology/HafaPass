@@ -9,6 +9,7 @@ import SEO from '../components/SEO'
 import BuyerTitleBand from '../components/BuyerTitleBand'
 import NotFound from '../components/NotFound'
 import usePageTurn from '../hooks/usePageTurn'
+import useEndedRefresh from '../hooks/useEndedRefresh'
 
 export default function CollectionPage() {
   const { t } = useTranslation()
@@ -27,6 +28,7 @@ export default function CollectionPage() {
       .catch(error => { if (active) setData({ error: error.response?.status === 404 ? 'missing' : 'failed' }) })
     return () => { active = false }
   }, [page, slug, attempt])
+  useEndedRefresh(data?.events || [], `${slug}:${page}`, () => apiClient.get(`/marketplace_collections/${slug}`, { params: { page } }), setData)
 
   if (!data) return <div className="public-listing-min-height pass-public bg-paper">
     <BuyerTitleBand title={t('pass.buyer.collection')} description={t('pass.buyer.collectionDescription')} />

@@ -10,7 +10,7 @@ const SHOWN = 8
 function deal(groups) {
   const each = Math.max(1, Math.floor(SHOWN / groups.length))
   const hands = groups.map(group => ({ ...group, drawn: Math.min(group.count, each) }))
-  const cards = hands.flatMap(({ type, count, drawn }) => Array.from({ length: drawn }, (_, index) => ({ type, count, top: index === drawn - 1, key: `${type.id}-${index}` })))
+  const cards = hands.flatMap(({ type, name, count, drawn }) => Array.from({ length: drawn }, (_, index) => ({ type, name, count, top: index === drawn - 1, key: `${type.id}-${index}` })))
   const inner = groups.length > 1 ? Math.min(12, 34 / Math.max(1, cards.length - groups.length)) : Math.min(40, 116 / Math.max(1, cards.length - 1))
   const outer = groups.length > 1 ? Math.min(80, (146 - inner * (cards.length - groups.length)) / (groups.length - 1)) : 0
   let x = 0
@@ -33,13 +33,14 @@ const twoLines = (name, letters) => {
   return lines <= 2
 }
 // Letters a line: about 7px each on a covered card, 9px of 125px on the last.
-const namesFit = cards => cards.every(({ type, top, room }) => !top || twoLines(type.name, Math.floor(room ? (room - 3) / 7 : 14)))
+const namesFit = cards => cards.every(({ name, top, room }) => !top || twoLines(name, Math.floor(room ? (room - 3) / 7 : 14)))
 
 /** The tickets being picked, held like a hand of cards. A drawing of the
- *  selection above it, never a ticket: no code, and it says so. */
-export default function TicketFan({ event, types, quantities }) {
+ *  selection above it, never a ticket: no code, and it says so. Its names
+ *  follow the picker's own "Show original" switch. */
+export default function TicketFan({ event, types, quantities, showOriginal = false }) {
   const { t } = useTranslation()
-  const groups = types.flatMap(type => (quantities[type.id] ? [{ type, count: quantities[type.id] }] : []))
+  const groups = types.flatMap(type => (quantities[type.id] ? [{ type, count: quantities[type.id], name: (showOriginal && type.original_name) || type.name }] : []))
   const total = groups.reduce((sum, group) => sum + group.count, 0)
   if (!total) return <p className="tf-note" data-empty="">{t('public.ticket.none')}</p>
   const cards = deal(groups)
@@ -47,17 +48,17 @@ export default function TicketFan({ event, types, quantities }) {
   return (
     <div data-testid="ticket-fan" className="tf" data-count={total}>
       <div aria-hidden="true" className="tf-hand">
-        {cards.map(({ key, type, count, top, x, turn, room }) => <div key={key} className="tf-card" data-tier={ticketTier(type, types)}
+        {cards.map(({ key, type, name, count, top, x, turn, room }) => <div key={key} className="tf-card" data-tier={ticketTier(type, types)}
           style={{ transform: `translate(${x}px, ${(x / 60) ** 2 * 5}px) rotate(${turn}deg)` }}>
           <div className="tf-in" style={ticketTier(type, types) !== 'base' ? undefined : stockStyle(event)}>
             <TicketPaper event={event} />
             <div className="tf-art"><EventCover bare event={event} /></div>
-            {top && (onCards || !room) && <p className="tf-name font-display" data-covered={room ? '' : undefined} style={room ? { maxWidth: room - 3 } : undefined}>{type.name}</p>}
+            {top && (onCards || !room) && <p className="tf-name font-display" data-covered={room ? '' : undefined} style={room ? { maxWidth: room - 3 } : undefined}>{name}</p>}
             <p className="tf-count font-display tabular-nums">{top && `×${count}`}</p>
           </div>
         </div>)}
       </div>
-      {!onCards && <ul className="tf-list">{groups.map(({ type, count }) => <li key={type.id}>{type.name} <span className="whitespace-nowrap">×{count}</span></li>)}</ul>}
+      {!onCards && <ul className="tf-list">{groups.map(({ type, name, count }) => <li key={type.id}>{name} <span className="whitespace-nowrap">×{count}</span></li>)}</ul>}
       <p className="tf-note">{t('public.ticket.picked', { count: total })}</p>
     </div>
   )

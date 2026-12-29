@@ -711,6 +711,49 @@ describe('pending ticket transfer on the order page', () => {
     expect(screen.queryByRole('button', { name: 'Refresh QR' })).not.toBeInTheDocument()
   })
 
+  describe('Show my ticket with a multi-night pass', () => {
+    const night = (id, day, title) => ({
+      id, parent_ticket_id: 501, pass_child: true, status: 'issued', admission_allowed: true, display_credential: `night-${id}`, ticket_url: `/tickets/night-${id}`,
+      event: { id: id + 100, title, slug: `night-${id}`, starts_at: `2027-01-${day}T09:00:00Z`, ends_at: `2027-01-${day}T13:00:00Z`, timezone: 'Pacific/Guam', status: 'published', venue_name: 'FD Jungle' },
+    })
+    const pass = { id: 501, status: 'issued', admission_allowed: false, is_pass: true, pass_parent: true, pass_child: false, display_credential: 'parent', ticket_type: { id: 9, name: 'Season Pass' },
+      child_tickets: [night(502, '08', 'Opening Night'), night(503, '15', 'Middle Night'), night(504, '22', 'Finals Night')] }
+    const open = async (tickets, now) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.parse(now) })
+      const order = { id: 950, reference: 'HP-950', status: 'completed', buyer_email: 'fan@example.invalid', total_cents: 5000, order_items: [], tickets, completed_at: '2027-01-02T00:00:00Z',
+        event: { id: 37, slug: 'season', title: 'Season', status: 'published', starts_at: '2027-01-08T09:00:00Z', timezone: 'Pacific/Guam', venue_name: 'FD Jungle' } }
+      apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { launch_capabilities: {} } : order }))
+      render(<MemoryRouter initialEntries={['/orders/950/confirmation']}><Routes>
+        <Route path="/orders/:id/confirmation" element={<OrderConfirmationPage />} />
+      </Routes></MemoryRouter>)
+      await act(async () => {})
+    }
+    const show = () => screen.getByRole('link', { name: /^Show my tickets?$/ })
+    afterEach(() => vi.useRealTimers())
+
+    it('opens the next night when the first one was missed', async () => {
+      await open([pass], '2027-01-09T01:00:00Z')
+      expect(show()).toHaveAttribute('href', '/tickets/night-503?order=950')
+    })
+
+    it('moves on by itself when a night ends with the page left open', async () => {
+      await open([pass], '2027-01-08T12:30:00Z')
+      expect(show()).toHaveAttribute('href', '/tickets/night-502?order=950')
+      await act(async () => { await vi.advanceTimersByTimeAsync(31 * 60_000) })
+      expect(show()).toHaveAttribute('href', '/tickets/night-503?order=950')
+    })
+
+    it.each([
+      ['two passes', [pass, { ...pass, id: 601 }], '2027-01-08T10:00:00Z'],
+      ['a pass for a family', [{ ...pass, admissions_per_night: 4 }], '2027-01-08T10:00:00Z'],
+      ['a pass whose nights are all over', [pass], '2027-01-23T00:00:00Z'],
+    ])('leads to the list of tickets for %s', async (_name, tickets, now) => {
+      await open(tickets, now)
+      expect(show().getAttribute('href')).toMatch(/#order-tickets$/)
+      expect(document.getElementById('order-tickets')).toBeInTheDocument()
+    })
+  })
+
   it('hides the raw published status label and never contradicts a completed simulated order', async () => {
     const order = {
       id: 951, reference: 'HP-951', status: 'completed', payment_environment: 'simulated', receipt_available: false,

@@ -158,8 +158,10 @@ const usedTicket = {
   checked_in_at: at(-7, '18:48'), ticket_type: { id: mic.ticket_types[0].id, name: mic.ticket_types[0].name },
   event: { ...mic, starts_at: at(-7, '19:00'), ends_at: at(-7, '23:30') }, seller: mic.seller,
 }
+// As on the live API, a ticket has no entry code once its event is off.
+const noEntry = event => (event.status === 'published' ? {} : { admission_allowed: false, scan_credential: null })
 export const SAMPLE_TICKETS = Object.fromEntries([...lanternTickets, usedTicket, ...EDGE_EVENTS.map((item, index) => ({
-  ...lanternTickets[0], id: 93100 + index, display_credential: `demo-ticket-${item.slug}`, ticket_type: { id: item.ticket_types[0].id, name: item.ticket_types[0].name }, event: item, seller: item.seller,
+  ...lanternTickets[0], id: 93100 + index, display_credential: `demo-ticket-${item.slug}`, ticket_type: { id: item.ticket_types[0].id, name: item.ticket_types[0].name }, event: item, seller: item.seller, ...noEntry(item),
 }))].map(ticket => [ticket.display_credential, ticket]))
 export const SAMPLE_ORDERS = {
   'demo-lantern-market': {

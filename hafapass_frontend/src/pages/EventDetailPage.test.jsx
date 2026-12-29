@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -6,7 +6,7 @@ import EventDetailPage from './EventDetailPage'
 import { readPicks } from '../utils/ticketPicks'
 import apiClient from '../api/client'
 
-vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }))
+vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() }, subscribeApiAuthContext: () => () => {}, getApiAuthContext: () => null }))
 vi.mock('@clerk/clerk-react', () => ({ useAuth: () => ({ isLoaded: true, userId: null }) }))
 const seo = vi.hoisted(() => ({ props: null }))
 vi.mock('../components/SEO', () => ({ default: props => { seo.props = props; return null } }))
@@ -455,4 +455,130 @@ it('shows Multi-Night Pass tier badge and included nights schedule on EventDetai
   await screen.findByRole('heading', { name: 'Reef Night' })
   expect(screen.getByText('Multi-Night Pass · 2 nights')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'View included nights (2)' })).toBeInTheDocument()
+})
+
+describe('EventDetailPage while it stays open', () => {
+  const general = { id: 2, name: 'General', price_cents: 1500, all_in_price_cents: 1675, on_sale: true, quantity_remaining: 20 }
+  const free = { id: 3, name: 'Under 5', price_cents: 0, all_in_price_cents: 0, on_sale: true, quantity_remaining: 20 }
+  const event = { ...baseEvent, starts_at: '2099-10-20T08:00:00Z', ends_at: '2099-10-20T12:00:00Z', server_now: '2099-10-01T00:00:00Z',
+    ticket_types: [{ ...general, pricing_schedule: { timezone: 'Pacific/Guam', sales_end_at: '2099-10-20T08:00:00Z' } }, free] }
+  let live
+  let config
+  const page = path => render(<MemoryRouter initialEntries={[path || '/events/reef-night']}><Routes>
+    <Route path="/events/:slug" element={<EventDetailPage />} />
+    <Route path="/checkout/:slug" element={<CheckoutHandoff />} />
+  </Routes></MemoryRouter>)
+  const add = name => userEvent.click(screen.getByRole('button', { name: `Increase quantity for ${name}` }))
+  const eventCalls = () => apiClient.get.mock.calls.filter(([url]) => url === '/events/reef-night').length
+  const stub = () => document.querySelector('a.tk-stub')
+  const closing = () => within(screen.getByTestId('event-closing-cta')).getByRole('link')
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    sessionStorage.clear()
+    live = event
+    config = { payment_mode: 'simulate' }
+    Element.prototype.scrollIntoView = vi.fn()
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : url.startsWith('/waitlist_offers/')
+      ? { event_slug: 'reef-night', ticket_type_id: 2, ticket_type_name: 'General', quantity: 1, all_in_price_cents: 1675, expires_at: '2099-10-02T00:00:00Z' } : live }))
+  })
+  afterEach(() => { delete Element.prototype.scrollIntoView; vi.useRealTimers(); sessionStorage.clear() })
+
+  it('clears picks and says so when a refresh brings a new date', async () => {
+    page()
+    await screen.findByRole('heading', { name: 'Reef Night' })
+    await add('General')
+    await add('General')
+    expect(closing()).toHaveTextContent('Checkout')
+    expect(screen.queryByText('The date changed.')).toBeNull()
+    live = { ...event, starts_at: '2099-10-27T08:00:00Z', ends_at: '2099-10-27T12:00:00Z' }
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    const notice = (await screen.findByText('The date changed.')).closest('[role="status"]')
+    expect(notice).toHaveTextContent('This event is now Tuesday, October 27, 2099 at 6:00 PM Guam time. Any tickets you had picked were cleared.')
+    expect(screen.getByRole('button', { name: 'Decrease quantity for General' })).toBeDisabled()
+    expect(stub()).toHaveTextContent('Get tickets')
+    expect(closing()).toHaveTextContent('Get tickets')
+    await userEvent.click(closing())
+    expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+    expect(sessionStorage.getItem('hafapass:picks:reef-night')).toBeNull()
+
+    await add('Under 5')
+    await userEvent.click(closing())
+    expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent)).toMatchObject({ lineItems: [{ ticket_type_id: 3, quantity: 1 }], event: { starts_at: '2099-10-27T08:00:00Z' } })
+  })
+
+  it('keeps picks through a refresh that leaves the date alone', async () => {
+    page()
+    await screen.findByRole('heading', { name: 'Reef Night' })
+    await add('General')
+    live = { ...event, starts_at: '2099-10-20T08:00:00.000Z', short_description: 'Bring a towel' }
+    const before = eventCalls()
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    await waitFor(() => expect(eventCalls()).toBe(before + 1))
+    expect(closing()).toHaveTextContent('Checkout')
+    expect(screen.queryByText('The date changed.')).toBeNull()
+  })
+
+  it('says why picks are gone when Back finds the event on another date', async () => {
+    sessionStorage.setItem('hafapass:picks:reef-night', JSON.stringify({ at: Date.now(), starts_at: '2099-10-20T07:00:00Z', picks: [[2, 2]] }))
+    page()
+    expect(await screen.findByText('The start time changed.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Decrease quantity for General' })).toBeDisabled()
+  })
+
+  it('stops at the door of checkout when the event ended with the page asleep', async () => {
+    page()
+    await screen.findByRole('heading', { name: 'Reef Night' })
+    await add('General')
+    const before = eventCalls()
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(event.ends_at) + 1000 })
+    fireEvent.click(closing())
+    expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+    const panel = document.getElementById('tickets')
+    expect(within(panel).getByRole('status')).toHaveTextContent('Event ended')
+    expect(within(panel).getByRole('link', { name: 'Already bought a ticket? Find your order' })).toHaveAttribute('href', '/orders/recover')
+    expect(panel).toHaveFocus()
+    expect(screen.queryByTestId('event-closing-cta')).toBeNull()
+    await waitFor(() => expect(eventCalls()).toBe(before + 1))
+  })
+
+  it('turns to "Event ended" by itself, and back when the server says the end has moved', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.parse('2099-10-20T11:59:00Z') })
+    page()
+    await act(async () => {})
+    expect(screen.getByRole('button', { name: 'Increase quantity for General' })).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000) })
+    expect(within(document.getElementById('tickets')).getByRole('status')).toHaveTextContent('Event ended')
+    live = { ...event, ends_at: '2099-10-20T14:00:00Z' }
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    expect(screen.getByRole('button', { name: 'Increase quantity for General' })).toBeInTheDocument()
+  })
+
+  it('leads a visitor who can’t buy paid tickets yet back to the picker from every shortcut, and lets free ones through', async () => {
+    config = { payment_mode: 'test', paid_checkout_admin_only: true }
+    page()
+    await screen.findByRole('heading', { name: 'Reef Night' })
+    await add('General')
+    expect(await screen.findByText('Paid ticket sales open soon')).toBeInTheDocument()
+    for (const shortcut of [stub, closing]) {
+      await waitFor(() => expect(shortcut()).toHaveTextContent('Get tickets'))
+      Element.prototype.scrollIntoView.mockClear()
+      await userEvent.click(shortcut())
+      expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+      expect(Element.prototype.scrollIntoView).toHaveBeenCalledOnce()
+      expect(document.getElementById('tickets')).toHaveFocus()
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Decrease quantity for General' }))
+    await add('Under 5')
+    await userEvent.click(closing())
+    expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent).lineItems).toEqual([{ ticket_type_id: 3, quantity: 1 }])
+  })
+
+  it('holds a paid waitlist offer to the same rule', async () => {
+    config = { payment_mode: 'test', paid_checkout_admin_only: true }
+    page('/events/reef-night?waitlist_offer=signed-offer')
+    expect(await screen.findByText('Your tickets are reserved')).toBeInTheDocument()
+    expect(await screen.findByText('Paid ticket sales open soon')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Claim waitlist offer' })).toBeNull()
+  })
 })

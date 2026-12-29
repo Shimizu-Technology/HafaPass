@@ -15,6 +15,9 @@ export const SENSITIVE_QUERY_PARAMS = new Set([
   'after_sign_in_url',
   'after_sign_up_url',
   'intent',
+  // What someone typed into a search box, in either form of the Events link.
+  'search',
+  'q',
 ])
 
 const URL_PROPERTY_KEYS = new Set([

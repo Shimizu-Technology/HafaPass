@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -26,6 +26,29 @@ describe('event guide filters and recovery', () => {
     expect(screen.getByRole('combobox', { name: 'Price' })).toHaveValue('free')
     expect(screen.getByRole('combobox', { name: 'Village' })).toHaveValue('Hagåtña')
     expect(apiClient.get).toHaveBeenLastCalledWith('/events', { params: { page: 3, per_page: 12, q: 'music', category: 'dining', window: 'tonight', price: 'free', village: 'Hagåtña' } })
+  })
+
+  it('asks again, without a loading state, once a listed event ends in an open page', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.parse('2027-01-05T10:00:00Z') })
+    try {
+      const tonight = { id: 1, title: 'Reef Night', starts_at: '2027-01-05T08:00:00Z', ends_at: '2027-01-05T10:30:00Z' }
+      const later = { id: 2, title: 'Later', starts_at: '2027-01-09T08:00:00Z', ends_at: '2027-01-09T10:30:00Z' }
+      const list = events => Promise.resolve({ data: { events, meta: { current_page: 1, total_pages: 1, total_count: events.length } } })
+      apiClient.get.mockImplementation(() => list([tonight, later]))
+      mount('/events?category=dining')
+      await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+      expect(screen.getByText('Reef Night')).toBeInTheDocument()
+      let answer
+      apiClient.get.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(31 * 60_000) })
+      expect(apiClient.get).toHaveBeenCalledTimes(2)
+      expect(apiClient.get).toHaveBeenLastCalledWith('/events', { params: { page: 1, per_page: 12, category: 'dining' } })
+      expect(screen.getByText('Later')).toBeInTheDocument()
+      expect(screen.queryByRole('status', { name: 'Loading events' })).toBeNull()
+      await act(async () => { answer((await list([later]))) })
+      expect(screen.queryByText('Reef Night')).toBeNull()
+      expect(screen.getByText('Later')).toBeInTheDocument()
+    } finally { vi.useRealTimers() }
   })
 
   it('resets search pagination while retaining the other native filters', async () => {

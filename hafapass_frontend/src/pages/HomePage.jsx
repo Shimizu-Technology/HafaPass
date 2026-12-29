@@ -13,8 +13,9 @@ import SEO from '../components/SEO'
 import TearTicket from '../components/TearTicket'
 import ChipRow from '../components/ui/ChipRow'
 import useContentLanguage from '../hooks/useContentLanguage'
+import useEndedRefresh from '../hooks/useEndedRefresh'
 import { listingState } from '../utils/eventListing'
-import { eventTimeZone, formatEventDate, formatEventTime } from '../utils/eventTime'
+import { DEFAULT_EVENT_TIME_ZONE, eventTimeZone, formatEventDate, formatEventTime } from '../utils/eventTime'
 import { describeFee, parseHostPricing } from '../utils/hostPricing'
 import { stockStyle } from '../utils/ticketStock'
 import { PUBLIC_WEB_URL } from '../utils/site'
@@ -22,7 +23,10 @@ import { formatTicketPrice, priceSummary } from '../utils/ticketPricing'
 
 const SCREENS = [['event', 'pick'], ['ticket', 'keep'], ['door', 'show']]
 
-const isAhead = event => new Date(event.ends_at || event.starts_at) > new Date()
+const listed = data => {
+  const events = data.events || data
+  return { status: 'ready', events: Array.isArray(events) ? events : [], total: data.meta?.total_count ?? events.length }
+}
 
 function useHomeEvents() {
   const contentLanguage = useContentLanguage()
@@ -32,13 +36,11 @@ function useHomeEvents() {
     let active = true
     setState({ status: 'loading', events: [], total: 0 })
     apiClient.get('/events')
-      .then(({ data }) => {
-        const events = data.events || data
-        if (active) setState({ status: 'ready', events: Array.isArray(events) ? events : [], total: data.meta?.total_count ?? events.length })
-      })
+      .then(({ data }) => { if (active) setState(listed(data)) })
       .catch(() => { if (active) setState({ status: 'failed', events: [], total: 0 }) })
     return () => { active = false }
   }, [attempt, contentLanguage])
+  useEndedRefresh(state.events, contentLanguage, () => apiClient.get('/events'), data => setState(listed(data)))
   return { ...state, retry: () => setAttempt(value => value + 1) }
 }
 
@@ -59,7 +61,7 @@ function eventFacts(event) {
   const zone = eventTimeZone(event.timezone)
   return {
     date: formatEventDate(event.starts_at, zone, { weekday: 'short', year: undefined }),
-    time: formatEventTime(event.starts_at, zone, { includeZone: false }),
+    time: formatEventTime(event.starts_at, zone, { includeZone: zone !== DEFAULT_EVENT_TIME_ZONE }),
   }
 }
 
@@ -100,7 +102,8 @@ function HeroWords({ status, events, total, retry, lead }) {
 export default function HomePage() {
   const { t } = useTranslation()
   const listing = useHomeEvents()
-  const upcoming = useMemo(() => listing.events.filter(isAhead).sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at)), [listing.events])
+  // The server says what is still on; a season pass outlives its own first date.
+  const upcoming = useMemo(() => [...listing.events].sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at)), [listing.events])
   // The ticket in the hero shows a featured event people can still buy,
   // otherwise the next one.
   const lead = useMemo(() => {

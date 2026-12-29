@@ -10,6 +10,7 @@ import PublicMessage from '../components/PublicMessage'
 import SEO from '../components/SEO'
 import NotFound from '../components/NotFound'
 import usePageTurn from '../hooks/usePageTurn'
+import useEndedRefresh from '../hooks/useEndedRefresh'
 import GetDirections from '../components/GetDirections'
 
 export default function VenuePage() {
@@ -45,6 +46,7 @@ export default function VenuePage() {
       .catch(error => { if (active) setData({ error: error.response?.status === 404 ? 'missing' : 'failed' }) })
     return () => { active = false }
   }, [page, slug, attempt, navigate])
+  useEndedRefresh(data?.events || [], `${slug}:${page}`, () => apiClient.get(`/venues/${slug}`, { params: { page } }), setData)
 
   if (!data) return <div className="public-listing-min-height pass-public bg-paper">
     <div data-header-band="dark" className="pp-band pp-band-wait" />
