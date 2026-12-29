@@ -15,16 +15,9 @@ import { PUBLIC_WEB_URL } from '../utils/site'
 import SupportLink from '../components/SupportLink'
 import { useSupportContact } from '../utils/supportContact'
 import {
-  calculateHostPayout, formatPercent, hostCtaTargets, MAX_QUANTITY, parseHostPricing, parsePriceInput, parseQuantityInput,
+  calculateHostPayout, describeFee, hostCtaTargets, MAX_QUANTITY, parseHostPricing, parsePriceInput, parseQuantityInput,
 } from '../utils/hostPricing'
 
-
-function describeFee({ basisPoints, flatCents }, t) {
-  const parts = []
-  if (basisPoints > 0) parts.push(formatPercent(basisPoints))
-  if (flatCents > 0) parts.push(formatMoneyCents(flatCents))
-  return parts.length ? t('buyerDiscovery.host.perPaidTicket', { fee: parts.join(' + ') }) : t('buyerDiscovery.host.noFeeOnTickets')
-}
 
 import { clerkPublishableKey } from '../utils/demoMode'
 

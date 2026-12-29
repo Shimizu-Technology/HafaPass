@@ -106,6 +106,8 @@ export function sampleSize() {
   } catch { return null }
 }
 
+sampleSize() // Remember the choice before a page rewrites its own query.
+
 export const SAMPLE_EVENTS = all
 export function listedSampleEvents(fallback) {
   const size = sampleSize()

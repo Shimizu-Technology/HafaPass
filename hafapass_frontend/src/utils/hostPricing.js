@@ -49,11 +49,11 @@ export function formatPercent(basisPoints) {
 }
 
 // "5% + $1.00 per paid ticket", "5% per paid ticket", "$1.00 per paid ticket".
-export function describeFee({ basisPoints, flatCents }) {
+export function describeFee({ basisPoints, flatCents }, t) {
   const parts = []
   if (basisPoints > 0) parts.push(formatPercent(basisPoints))
   if (flatCents > 0) parts.push(formatMoneyCents(flatCents))
-  return parts.length ? `${parts.join(' + ')} per paid ticket` : 'No fee on tickets'
+  return parts.length ? t('buyerDiscovery.host.perPaidTicket', { fee: parts.join(' + ') }) : t('buyerDiscovery.host.noFeeOnTickets')
 }
 
 // Accepts what people type into a price box: "25", "12.5", "$1,250.00".

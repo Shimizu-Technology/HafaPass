@@ -9,7 +9,7 @@ import apiClient, { getApiAuthContext, subscribeApiAuthContext } from '../api/cl
 import LanguageSwitcher from './LanguageSwitcher'
 import NoTranslate from './NoTranslate'
 import { isWorkspacePath, publishAccountRole } from '../utils/workspace'
-import { usesPublicTicketStock } from '../utils/routeTitle'
+import { usesPublicStyle } from '../utils/routeTitle'
 import { useCanManageOrganizationSettings, useCanManageOrganizationSponsors, useCanViewOrganizationSeries, useCanViewOrganizationFinances, useCanViewOrganizationActivity } from '../utils/organizerOrganizations'
 import { clerkPublishableKey } from '../utils/demoMode'
 
@@ -178,14 +178,14 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
   // Organizer/admin accounts keep the wider breakpoint for their full link set.
   const desktopDisplay = isSignedIn ? 'hidden xl:flex' : 'hidden lg:flex'
   const mobileDisplay = isSignedIn ? 'xl:hidden' : 'lg:hidden'
-  const ticketStock = usesPublicTicketStock(location.pathname)
+  const publicStyle = usesPublicStyle(location.pathname)
   const isActive = (path) => location.pathname === path || location.pathname.startsWith(path + '/')
 
 
   return (
     <header
       ref={header}
-      className={`app-nav sticky top-0 z-50 ${ticketStock ? 'pass-public pass-navbar ' : ''}${currentScrollTheme.fade ? 'app-nav-fade ' : ''}${
+      className={`app-nav sticky top-0 z-50 ${publicStyle ? 'pass-public pass-navbar ' : ''}${currentScrollTheme.fade ? 'app-nav-fade ' : ''}${
         isDarkMode
           ? 'bg-brand-950 border-b border-transparent'
           : scrolled
@@ -193,15 +193,15 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
             : 'bg-white border-b border-neutral-200'
       }`}
     >
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div className={publicStyle ? 'pp-wrap' : 'max-w-6xl mx-auto px-4 sm:px-6 lg:px-8'}>
         <div className="flex min-h-16 flex-wrap items-center justify-between gap-y-2 py-2">
           {/* Logo */}
           <Link to="/" className="flex min-h-11 items-center gap-2.5 group">
             <div className="w-9 h-9 rounded-xl bg-brand-700 flex items-center justify-center">
               <HafaPassMark className="h-5 w-5 text-white" />
             </div>
-            <span className={`${ticketStock ? 'font-display ' : ''}text-xl font-bold tracking-tight transition-colors duration-300 ${isDarkMode ? 'text-white' : 'text-neutral-900'}`}>
-              {ticketStock ? t('nav.brandName') : <>Håfa<span className={isDarkMode ? 'text-brand-400' : 'text-brand-500'}>Pass</span></>}
+            <span className={`${publicStyle ? 'font-display ' : ''}text-xl font-bold tracking-tight transition-colors duration-300 ${isDarkMode ? 'text-white' : 'text-neutral-900'}`}>
+              {publicStyle ? t('nav.brandName') : <>Håfa<span className={isDarkMode ? 'text-brand-400' : 'text-brand-500'}>Pass</span></>}
             </span>
           </Link>
 

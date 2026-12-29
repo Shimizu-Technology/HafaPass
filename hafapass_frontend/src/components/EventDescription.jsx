@@ -35,7 +35,7 @@ function inline(text) {
 
 export default function EventDescription({ text, format = 'plain' }) {
   if (!text) return null
-  if (format !== 'markdown') return <p className="text-neutral-600 leading-relaxed whitespace-pre-wrap">{text}</p>
+  if (format !== 'markdown') return <p className="text-ink-muted leading-relaxed whitespace-pre-wrap">{text}</p>
   const lines = text.split('\n')
   const blocks = []
   for (let i = 0; i < lines.length; ) {
@@ -67,7 +67,7 @@ export default function EventDescription({ text, format = 'plain' }) {
       }
       const List = bullet ? 'ul' : 'ol'
       blocks.push(
-        <List key={start} className={`${bullet ? 'list-disc' : 'list-decimal'} ml-6 mb-3 space-y-1 text-neutral-600`}>
+        <List key={start} className={`${bullet ? 'list-disc' : 'list-decimal'} ml-6 mb-3 space-y-1 text-ink-muted`}>
           {items}
         </List>
       )
@@ -92,7 +92,7 @@ export default function EventDescription({ text, format = 'plain' }) {
       i++
     }
     blocks.push(
-      <p key={start} className="mb-3 leading-relaxed text-neutral-600">
+      <p key={start} className="mb-3 leading-relaxed text-ink-muted">
         {paragraph}
       </p>
     )

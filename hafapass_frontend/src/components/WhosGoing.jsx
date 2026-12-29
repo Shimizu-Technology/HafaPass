@@ -51,7 +51,7 @@ export default function WhosGoing({ attendeeCount, attendeesPreview, showAttende
             </div>
           )}
         </div>
-        <p className="text-sm text-neutral-600 font-medium break-words">
+        <p className="text-base text-current font-medium break-words">
           {t('buyer.WhosGoing.peopleGoing', { count: attendeeCount })}</p>
       </div>
     </div>

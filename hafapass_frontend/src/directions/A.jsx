@@ -57,7 +57,7 @@ export default function DirectionA() {
 
     <section id="alerts" className={count > 1 ? 'hidden' : 'da-sec !pb-4 !pt-8'}><div className="da-wrap">
       {!count && <h2 className="da-h2 font-display max-w-3xl">Be the first to hear when tickets go on sale.</h2>}
-      <EventAlertsSignup source="home" ticketStock />
+      <EventAlertsSignup source="home" />
     </div></section>
 
     <section className="da-dark da-sec"><div className="da-wrap">
@@ -70,7 +70,7 @@ export default function DirectionA() {
       <p className="mt-8 text-sm text-[#c8fff5]">Real HåfaPass screens with a sample event.</p>
     </div></section>
 
-    <section className="da-host"><picture><source media="(min-width: 900px)" srcSet="/images/guam/tumon-sunset-2400.webp" /><img src="/images/guam/tumon-sunset-tall-900.webp" alt="" loading="lazy" /></picture>
+    <section className="da-host"><picture><source media="(min-width: 900px)" srcSet="/images/guam/tumon-sunset-wide-2400.webp" /><img src="/images/guam/tumon-sunset-tall-900.webp" alt="" loading="lazy" /></picture>
       <div className="da-wrap da-host-in">
         <h2 className="da-h1 font-display max-w-4xl">You bring the crowd. We’ll do the tickets.</h2>
         <div><p className="da-fee">{(config.service_fee_percent ?? 5)}% + $1.00 per paid ticket. Free events are free.</p>

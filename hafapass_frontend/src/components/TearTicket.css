@@ -9,12 +9,12 @@
 .tt-bar svg { width: calc(16 * var(--u)); height: calc(16 * var(--u)); color: #53f5df; }
 .tt-bar span { margin-left: auto; font-size: calc(10 * var(--u)); font-weight: 600; color: #91feeb; }
 .tt-app { position: absolute; left: calc(8 * var(--u)); top: calc(44 * var(--u)); width: calc(218 * var(--u)); background: transparent; border-radius: calc(16 * var(--u)); overflow: hidden; text-align: center; }
-.tt-art { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+.tt-art { width: 100%; aspect-ratio: 16 / 9; overflow: hidden; }
+.tt-next { display: flex; min-height: 44px; flex-wrap: wrap; align-items: center; justify-content: center; gap: .25rem 1.25rem; }
 .tt-valid { display: flex; align-items: center; justify-content: center; gap: calc(6 * var(--u)); height: calc(26 * var(--u)); background: #ecfdf5; color: #047857; font-size: calc(11.5 * var(--u)); font-weight: 700; }
 .tt-valid::before { content: ""; width: calc(7 * var(--u)); height: calc(7 * var(--u)); border-radius: 50%; background: #10b981; }
 .tt-qr { width: calc(148 * var(--u)); height: calc(148 * var(--u)); margin: calc(10 * var(--u)) auto calc(2 * var(--u)); }
 .tt-qr svg { display: block; width: 100%; height: 100%; }
-.tt-no { font-size: calc(10 * var(--u)); color: #4b5d5b; }
 .tt-type { margin-top: calc(5 * var(--u)); font-size: calc(17 * var(--u)); font-weight: 700; line-height: 1.1; }
 .tt-event { margin: calc(9 * var(--u)) calc(12 * var(--u)) 0; padding: calc(8 * var(--u)) 0 calc(12 * var(--u)); border-top: calc(1.5 * var(--u)) dashed #d6cdbb; font-size: calc(11 * var(--u)); line-height: 1.35; color: #4b5d5b; }
 .tt-event b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #032827; font-size: calc(12.5 * var(--u)); }
@@ -33,9 +33,8 @@
 .tt-stub { -webkit-mask-image: radial-gradient(circle calc(3 * var(--u)) at 50% 0, transparent 94%, #000); mask-image: radial-gradient(circle calc(3 * var(--u)) at 50% 0, transparent 94%, #000); }
 .tt-stub { display: flex; width: 100%; align-items: center; justify-content: space-between; min-height: calc(74 * var(--u)); padding: 0 calc(18 * var(--u)); border-radius: 0 0 calc(18 * var(--u)) calc(18 * var(--u)); background: #c9362e; color: #fff; font-size: calc(25 * var(--u)); font-weight: 700; line-height: 1; cursor: grab; touch-action: pan-y; transform-origin: 3% 0; transform: rotate(var(--pull, 0deg)); }
 .tt-stub:active { cursor: grabbing; }
-.tt-stub small { font-size: calc(11.5 * var(--u)); font-weight: 700; line-height: 1.3; text-align: right; opacity: .95; }
+.tt-stub small { font-size: max(12px, calc(11.5 * var(--u))); font-weight: 700; line-height: 1.3; text-align: right; white-space: pre-line; }
 .tt .tt-stub:focus-visible { outline: none; box-shadow: inset 0 0 0 calc(3 * var(--u)) #fff; }
-.tt-sample { position: absolute; z-index: 3; left: calc(10 * var(--u)); top: calc(10 * var(--u)); padding: calc(4 * var(--u)) calc(8 * var(--u)); border-radius: calc(5 * var(--u)); background: #fff; color: #032827; font-size: max(11px, calc(10.5 * var(--u))); font-weight: 700; }
 
 .tt-app > *:not(.tt-art) { opacity: 0; }
 .tt-app .tt-art { opacity: 0; }

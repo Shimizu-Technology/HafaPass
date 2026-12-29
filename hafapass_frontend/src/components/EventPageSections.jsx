@@ -183,13 +183,13 @@ export default function EventPageSections({ design, imageAssetHost }) {
       const title = t(`buyer.EventDetail.design.${section.type}`)
       return (
         <section key={section.type} className="mt-9 sm:mt-12" aria-label={title}>
-          <h2 className="mb-4 font-display text-2xl font-bold text-neutral-950 sm:text-3xl">{title}</h2>
+          <h2 className="pp-h3 mb-3 font-display text-ink">{title}</h2>
           {section.type === 'gallery' && <Gallery photos={page.gallery.filter(photo => approvedImageUrl(photo.url, imageAssetHost))} />}
           {section.type === 'video' && <Video url={section.url} />}
           {section.type === 'lineup' && (
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-x-8 sm:grid-cols-2">
               {visibleItems.map((item, index) => (
-                <div key={index} className="flex min-w-0 items-center gap-3 rounded-xl border border-neutral-200 p-3">
+                <div key={index} className="flex min-w-0 items-center gap-3 border-t border-perforation py-3">
                   {approvedImageUrl(item.photo_url, imageAssetHost) && (
                     <img
                       src={item.photo_url}
@@ -215,20 +215,20 @@ export default function EventPageSections({ design, imageAssetHost }) {
                         item.name
                       )}
                     </p>
-                    {item.role && <p className="text-sm text-neutral-600">{item.role}</p>}
+                    {item.role && <p className="text-sm text-ink-muted">{item.role}</p>}
                   </div>
                 </div>
               ))}
             </div>
           )}
           {section.type === 'schedule' && (
-            <ol className="space-y-2">
+            <ol>
               {visibleItems.map((item, index) => (
-                <li key={index} className="flex items-baseline gap-4 rounded-xl border border-neutral-200 p-3.5">
-                  <time className="w-[4.75rem] shrink-0 whitespace-nowrap tabular-nums text-sm font-semibold event-link">{item.time}</time>
+                <li key={index} className="flex items-baseline gap-4 border-t border-perforation py-3.5">
+                  <time className="w-[5rem] shrink-0 whitespace-nowrap tabular-nums text-base font-semibold event-link">{item.time}</time>
                   <div className="min-w-0">
-                    <p className="font-semibold text-neutral-950">{item.title}</p>
-                    {item.note && <p className="mt-0.5 text-sm text-neutral-600">{item.note}</p>}
+                    <p className="font-semibold text-ink">{item.title}</p>
+                    {item.note && <p className="mt-0.5 text-sm text-ink-muted">{item.note}</p>}
                   </div>
                 </li>
               ))}
@@ -236,14 +236,14 @@ export default function EventPageSections({ design, imageAssetHost }) {
           )}
           {collapsible && <button type="button" className="mt-2 inline-flex min-h-11 items-center text-sm font-semibold text-brand-800" aria-expanded={Boolean(expanded[section.type])} onClick={() => setExpanded(value => ({ ...value, [section.type]: !value[section.type] }))}>{t(expanded[section.type] ? 'eventActions.showLess' : section.type === 'lineup' ? 'eventActions.showAll' : 'eventActions.fullSchedule', { count: items.length })}</button>}
           {section.type === 'faq'  && (
-            <div className="space-y-2">
+            <div className="border-b border-perforation">
               {items.map((item, index) => (
-                <details key={index} className="group rounded-xl border border-neutral-200 bg-white">
-                  <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-4 p-4 text-left font-semibold text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus [&::-webkit-details-marker]:hidden">
+                <details key={index} className="group border-t border-perforation">
+                  <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-4 py-4 text-left font-semibold text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus [&::-webkit-details-marker]:hidden">
                     <span>{item.question}</span>
                     <ChevronDown aria-hidden="true" className="h-5 w-5 shrink-0 text-content-muted transition-transform duration-200 ease-out-strong group-open:rotate-180" />
                   </summary>
-                  <p className="px-4 pb-4 whitespace-pre-wrap text-neutral-600">{item.answer}</p>
+                  <p className="pb-5 pr-9 whitespace-pre-wrap text-ink-muted">{item.answer}</p>
                 </details>
               ))}
             </div>

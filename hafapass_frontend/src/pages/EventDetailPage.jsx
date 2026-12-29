@@ -4,7 +4,7 @@ import { allInPriceNoteKey } from '../utils/priceDisclosure'
 import { useTranslation } from 'react-i18next'
 import { useState, useEffect, useLayoutEffect, useRef, version as reactVersion } from 'react'
 import { useParams, useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom'
-import { Calendar, Clock, MapPin, Users, ArrowLeft, Share2, CalendarPlus, Check, Heart, Bell, UserPlus, ChevronRight, AlertTriangle, BadgeCheck } from 'lucide-react'
+import { Users, ArrowLeft, Share2, CalendarPlus, Check, Heart, Bell, UserPlus, ChevronRight, AlertTriangle, BadgeCheck } from 'lucide-react'
 import GetDirections from '../components/GetDirections'
 import VenueMapPreview from '../components/VenueMapPreview'
 import { hasDirections } from '../utils/directions'
@@ -26,6 +26,8 @@ import MachineTranslationNotice from '../components/MachineTranslationNotice'
 import useTranslatedContent from '../hooks/useTranslatedContent'
 import useContentLanguage from '../hooks/useContentLanguage'
 import NotFound from '../components/NotFound'
+import { CoverPattern } from '../components/EventCover'
+import PublicMessage from '../components/PublicMessage'
 import { FadeUp } from '../components/ui/ScrollReveal'
 import ChipRow from '../components/ui/ChipRow'
 import { formatEventDate, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
@@ -575,11 +577,10 @@ function EventDetailContent() {
   if (loading) return <RouteLoading />
   if (error && !error.retryable) return <div className="route-loading"><NotFound kind="event" backTo={browseFrom} /></div>
   if (error) return (
-    <div className="max-w-2xl mx-auto px-4 py-16 text-center">
-      <p role="alert" className="text-neutral-700 text-lg mb-4">{error.message}</p>
-      {error.retryable && <button type="button" className="btn-primary mb-4" onClick={() => setLoadAttempt(attempt => attempt + 1)}>{t('buyer.EventDetail.retryEvent')}</button>}
-      <Link to={browseFrom} className="btn-primary">{t('buyer.EventDetail.browseEvents')}</Link>
-    </div>
+    <div className="public-listing-min-height pp-wrap"><PublicMessage role="alert" as="h1" title={error.message} actions={<>
+      <button type="button" className="btn-primary" onClick={() => setLoadAttempt(attempt => attempt + 1)}>{t('buyer.EventDetail.retryEvent')}</button>
+      <Link to={browseFrom} className="pp-link">{t('buyer.EventDetail.browseEvents')}</Link>
+    </>} /></div>
   )
   if (!event) return null
 
@@ -661,7 +662,7 @@ function EventDetailContent() {
   }
 
   return (
-    <div className={`public-listing-min-height${event.private_preview ? '' : ' pass-event bg-paper'}${eventAccentStyle ? ' event-customized' : ''}`} style={eventAccentStyle}>
+    <div className={`public-listing-min-height evp${event.private_preview ? ' evp-preview' : ''}${eventAccentStyle ? ' event-customized' : ''}`} style={eventAccentStyle}>
       <SEO
         title={event.title}
         description={advertisedDescription}
@@ -679,54 +680,49 @@ function EventDetailContent() {
         {t(closedStatus === 'cancelled' ? 'buyer.EventDetail.cancelledBanner' : 'buyer.EventDetail.postponedBanner')}
       </div>}
       {/* One grid keeps purchasing beside the title on desktop and after the artwork on phones. */}
-      <div className={event.private_preview ? "bg-white" : undefined}>
-        <div className={`max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-2 ${onSale ? 'pb-4 lg:pb-8' : 'pb-8'}`}>
-                        {/* Back link */}
-              <Link to={browseFrom} className="mb-3 flex min-h-11 w-fit items-center gap-1.5 text-sm font-medium text-brand-800 transition-colors hover:text-brand-900">
-                <ArrowLeft aria-hidden="true" className="w-4 h-4" />{t('buyer.EventDetail.allEvents')}</Link>
-
-
-          <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-3">
-            <section className={`min-w-0 lg:col-span-2${event.private_preview ? '' : ' pass-public'}`}>
-              {coverImage && (
-                <div className="event-art relative mb-5">
-                  <div className="relative aspect-video overflow-hidden rounded-2xl bg-neutral-100 ring-1 ring-black/5">
-                    <img src={coverImage} alt={event.title} width="1600" height="900" fetchpriority="high"
-                      className="h-full w-full object-cover" style={{ objectPosition: focalPosition(design) }} />
-                  </div>
-                </div>
-              )}
+      <div>
+        <div className={`pp-wrap ${onSale ? 'pb-4 lg:pb-16' : 'pb-12 lg:pb-16'}`}>
+          <div className="evp-grid">
+            <section data-header-band="dark" className="evp-head surface-dark">
+              {coverImage && <div aria-hidden="true" className="evp-glow"><img src={coverImage} alt="" /></div>}
+              <Link to={browseFrom} className="mb-1 flex min-h-11 w-fit items-center gap-1.5 text-base font-semibold text-brand-100 hover:text-white">
+                <ArrowLeft aria-hidden="true" className="h-4 w-4" />{t('buyer.EventDetail.allEvents')}</Link>
+              <div className="event-art evp-art">
+                {coverImage ? <img src={coverImage} alt={event.title} width="1600" height="900" fetchpriority="high"
+                  className="h-full w-full object-cover" style={{ objectPosition: focalPosition(design) }} />
+                  : <CoverPattern seed={event.slug || event.id} />}
+              </div>
 
               {event.category && event.category !== 'other' && (
-                <span className="block text-sm font-semibold text-brand-800 mb-1">
+                <span className="mb-1.5 mt-5 block text-base font-semibold text-brand-100">
                   {t(`buyer.categories.${event.category}`, { defaultValue: event.category_label || event.category })}
                 </span>
               )}
-              <h1 className="font-display text-4xl sm:text-5xl lg:text-[3.5rem] font-bold leading-tight tracking-tight text-neutral-950 mb-3 break-words">{content.title}</h1>
+              <h1 className="pp-h1 font-display mt-5 [span+&]:mt-0">{content.title}</h1>
               {content.notice && <MachineTranslationNotice {...content.notice} className="mb-3" />}
 
               {/* Bento strip: one card with 1px dividers for the key facts guests check. */}
-              <dl className="event-bento mt-5 grid grid-cols-1 gap-px overflow-hidden rounded-2xl border border-neutral-200 bg-neutral-200 sm:grid-cols-2">
-                {event.starts_at && <div className="bg-white px-4 py-3">
-                  <dt className="flex items-center gap-2 text-sm font-semibold text-neutral-600"><Calendar aria-hidden="true" className="h-4 w-4 text-brand-800" />{t('buyer.EventDetail.dateAndTime')}</dt>
-                  <dd className="mt-1 text-base font-semibold text-neutral-950">{formatEventDate(event.starts_at, event.timezone, { weekday: 'long', month: 'long' })}</dd>
-                  <dd className="text-base text-neutral-700 [overflow-wrap:anywhere]">{formatEventTimeRange(event.starts_at, event.ends_at, event.timezone)}</dd>
+              <dl className="event-bento evp-facts">
+                {event.starts_at && <div>
+                  <dt>{t('buyer.EventDetail.dateAndTime')}</dt>
+                  <dd className="evp-fact">{formatEventDate(event.starts_at, event.timezone, { weekday: 'long', month: 'long' })}</dd>
+                  <dd className="text-brand-100 [overflow-wrap:anywhere]">{formatEventTimeRange(event.starts_at, event.ends_at, event.timezone)}</dd>
                 </div>}
-                {event.doors_open_at && <div className="bg-white px-4 py-3">
-                  <dt className="flex items-center gap-2 text-sm font-semibold text-neutral-600"><Clock aria-hidden="true" className="h-4 w-4 text-brand-800" />{t('buyer.EventDetail.doorsOpen')}</dt>
-                  <dd className="mt-1 text-base font-semibold text-neutral-950">{formatEventTime(event.doors_open_at, event.timezone)}</dd>
+                {event.doors_open_at && <div>
+                  <dt>{t('buyer.EventDetail.doorsOpen')}</dt>
+                  <dd className="evp-fact">{formatEventTime(event.doors_open_at, event.timezone)}</dd>
                 </div>}
-                {(event.venue_name || event.venue_address) && <div className="bg-white px-4 py-3 sm:col-span-2">
-                  <dt className="flex items-center gap-2 text-sm font-semibold text-neutral-600"><MapPin aria-hidden="true" className="h-4 w-4 text-brand-800" />{t('buyer.EventDetail.venue')}</dt>
-                  <dd className="text-base font-semibold text-neutral-950 [overflow-wrap:anywhere]">{event.venue?.slug
-                    ? <Link to={`/venues/${event.venue.slug}`} className="inline-flex min-h-11 items-center text-brand-800 hover:underline">{event.venue_name}</Link>
+                {(event.venue_name || event.venue_address) && <div className="sm:col-span-2">
+                  <dt>{t('buyer.EventDetail.venue')}</dt>
+                  <dd className="evp-fact">{event.venue?.slug
+                    ? <Link to={`/venues/${event.venue.slug}`} className="inline-flex min-h-11 items-center underline decoration-2 underline-offset-4">{event.venue_name}</Link>
                     : event.venue_name}</dd>
                   {(event.venue_address || event.venue_city) && (
-                    <dd className="text-base text-neutral-700 [overflow-wrap:anywhere]">{event.venue_address || event.venue_city}</dd>
+                    <dd className="text-brand-100 [overflow-wrap:anywhere]">{event.venue_address || event.venue_city}</dd>
                   )}
                   {hasDirections(event) && event.getting_there_notes && (
-                    <dd className="mt-2 rounded-xl bg-neutral-50 px-3 py-2 text-sm text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
-                      <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
+                    <dd className="mt-2 border-l-2 border-[#ffb12e] pl-3 text-base text-brand-100 whitespace-pre-line [overflow-wrap:anywhere]">
+                      <span className="font-semibold text-white">{t('directions.gettingThereLabel')}</span>{' '}
                       {event.getting_there_notes}
                     </dd>
                   )}
@@ -744,6 +740,7 @@ function EventDetailContent() {
                       />
                       <GetDirections
                         event={event}
+                        tone="dark"
                         open={directionsOpen}
                         onOpenChange={(nextOpen) => {
                           if (nextOpen) {
@@ -761,8 +758,8 @@ function EventDetailContent() {
                 </div>}
               </dl>
               {primaryAction.actionable && <a ref={heroTicketsLink} href={`#${primaryAction.target || 'tickets'}`} onClick={openPrimaryAction} className="btn-primary event-buy mt-5 min-h-12 w-full sm:w-auto lg:hidden">{t(primaryAction.labelKey)}</a>}
-              {primaryAction.kind === 'notify' && <p className="mt-2 text-sm text-neutral-600">{t('eventActions.onSale', { date: formatEventDate(primaryAction.opensAt, event.timezone, { weekday: 'short', month: 'short', year: undefined }), time: formatEventTime(primaryAction.opensAt, event.timezone) })}</p>}
-              {primaryAction.kind === 'past' && <div className="mt-5"><button disabled className="min-h-12 w-full rounded-xl bg-neutral-200 px-6 font-semibold text-neutral-600 sm:w-auto">{t(primaryAction.labelKey)}</button><Link to="/orders/recover" className="mt-2 flex min-h-11 items-center font-semibold text-brand-800 underline">{t('buyer.EventDetail.findMyTickets')}</Link></div>}
+              {primaryAction.kind === 'notify' && <p className="mt-3 text-base text-brand-100">{t('eventActions.onSale', { date: formatEventDate(primaryAction.opensAt, event.timezone, { weekday: 'short', month: 'short', year: undefined }), time: formatEventTime(primaryAction.opensAt, event.timezone) })}</p>}
+              {primaryAction.kind === 'past' && <div className="mt-5"><button disabled className="min-h-12 w-full rounded-xl bg-neutral-200 px-6 font-semibold text-neutral-600 sm:w-auto">{t(primaryAction.labelKey)}</button><Link to="/orders/recover" className="pp-link mt-2">{t('buyer.EventDetail.findMyTickets')}</Link></div>}
               <WhosGoing compact attendeeCount={event.attendee_count} attendeesPreview={event.attendees_preview} showAttendees={event.show_attendees} />
             </section>
 
@@ -771,7 +768,7 @@ function EventDetailContent() {
               ref={ticketPanel}
               id="tickets"
               tabIndex={-1}
-              className="min-w-0 scroll-mt-24 rounded-2xl focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus lg:col-start-3 lg:row-start-1 lg:row-span-2 lg:self-stretch"
+              className="min-w-0 scroll-mt-24 rounded-2xl focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:self-stretch"
             >
               <div className="lg:sticky lg:top-24 lg:max-h-[calc(100dvh-var(--ticket-panel-space,7rem))] lg:overflow-y-auto overscroll-contain">
                 {showWaitlistOffer && !offerSaleUnavailable && (
@@ -837,7 +834,7 @@ function EventDetailContent() {
             </div>}
 
             {/* Main content */}
-            <div className={`min-w-0 lg:col-span-2 lg:col-start-1 lg:row-start-2${event.private_preview ? '' : ' pass-public'}`}>
+            <div className="evp-body">
               {/* Action buttons */}
               {!event.private_preview && (
                 <ChipRow role="group" ariaLabel={t('eventDetail.eventActions')} bleed="mobile" className="">
@@ -884,7 +881,7 @@ function EventDetailContent() {
               {/* Description */}
               {content.description && (
                 <FadeUp><div className="mt-9 sm:mt-12">
-                  <h2 className="font-display text-2xl font-bold text-neutral-950 sm:text-3xl mb-4 mt-0">{t('buyer.EventDetail.about')}</h2>
+                  <h2 className="pp-h3 font-display mb-3 text-ink">{t('buyer.EventDetail.about')}</h2>
                   <div id="event-description" className={!descriptionExpanded && content.description.length > 600 ? 'line-clamp-6' : ''}><EventDescription text={content.description} format={design.description_format} /></div>
                   {content.description.length > 600 && <button type="button" aria-controls="event-description" aria-expanded={descriptionExpanded} onClick={() => setDescriptionExpanded(value => !value)} className="inline-flex min-h-11 items-center text-sm font-semibold text-brand-800">{t(descriptionExpanded ? 'eventActions.readLess' : 'eventActions.readMore')}</button>}
                 </div></FadeUp>
@@ -894,14 +891,14 @@ function EventDetailContent() {
 
               {event.organizer && (
                 <FadeUp>
-                  <div className="mt-9 sm:mt-12 rounded-2xl border border-neutral-200 p-5">
-                    <p className="text-xs font-semibold uppercase tracking-[0.08em] text-neutral-600">{t('buyer.EventDetail.organizer')}</p>
+                  <div className="mt-9 border-t border-perforation pt-6 sm:mt-12">
+                    <p className="text-base font-semibold text-ink-muted">{t('buyer.EventDetail.organizer')}</p>
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-4">
                       <div className="flex min-w-0 flex-1 items-center gap-3">
                         {approvedImageUrl(event.organizer.logo_url, event.image_asset_host) && (
                           <img src={event.organizer.logo_url} alt="" loading="lazy" width="48" height="48" className="h-12 w-12 shrink-0 rounded-xl object-contain" />
                         )}
-                        <p className="min-w-0 text-lg font-bold leading-snug text-neutral-950">
+                        <p className="pp-h3 font-display min-w-0 text-ink">
                           {event.private_preview ? (
                             <span>
                               {organizerName.split(' ').slice(0, -1).join(' ')}{' '}<span className="whitespace-nowrap">{organizerName.split(' ').at(-1)}
@@ -945,7 +942,7 @@ function EventDetailContent() {
       </div>
       {primaryAction.actionable && <>
         {/* Room for the buy bar so the last content never sits underneath it. */}
-        <div aria-hidden="true" className="h-[calc(4.5rem+env(safe-area-inset-bottom,0px))] bg-white lg:hidden" />
+        <div aria-hidden="true" className="h-16 lg:hidden" />
         <div ref={pageEnd} aria-hidden="true" className="h-px" />
         <MobileBuyBar priceLabel={selection.count ? t('eventActions.selection', { count: selection.count, total: formatTicketPrice(selection.totalCents) }) : buyBarPrice} targets={buyBarTargets} endMarker={pageEnd} actionTarget={primaryAction.target}
           label={onSale && selection.count ? t(selection.totalCents === 0 ? selectedAction.key : 'eventActions.checkout', selectedAction.values) : t(primaryAction.labelKey)} onAction={barAction} />

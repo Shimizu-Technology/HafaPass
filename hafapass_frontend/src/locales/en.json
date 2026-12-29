@@ -487,7 +487,7 @@
     "labelValue": "{{label}}: {{value}}"
   },
   "footer": {
-    "tagline": "Find events on Guam, buy tickets, and keep them ready on your phone.",
+    "tagline": "Tickets for Guam events, on your phone.",
     "platform": "Platform",
     "browseEvents": "Browse events",
     "forOrganizers": "For organizers",
@@ -3072,5 +3072,67 @@
     "namedComp": "Named comp",
     "claim": "Claim",
     "sponsorSummary": "Sponsor summary"
+  },
+  "public": {
+    "feeIncluded": "fee included",
+    "noEventsNow": "No public events are on sale right now.",
+    "home": {
+      "title": "Get your ticket. Walk right in.",
+      "loading": "Tickets for Guam events, on your phone.",
+      "manyLede_one": "{{count}} event coming up on Guam. Pay on your phone, then show your phone at the door.",
+      "manyLede_other": "{{count}} events coming up on Guam. Pay on your phone, then show your phone at the door.",
+      "emptyLede": "Tickets for Guam events, on your phone. No public events are on sale right now, so go ahead and tear this sample.",
+      "errorLede": "Tickets for Guam events, on your phone. We couldn’t load the event list just now.",
+      "oneEvent": "On HåfaPass now",
+      "seeEvents": "See what’s on",
+      "getTickets": "Get tickets",
+      "tellMe": "Tell me what’s next",
+      "nextOnGuam": "Next on Guam",
+      "allEvents": "All {{count}} events",
+      "screensTitle": "Three screens between you and the door.",
+      "pickTitle": "Pick",
+      "pickBody": "The price you see is the price you pay, fee included.",
+      "pickAlt": "A HåfaPass event page on a phone, with the poster, date, venue and a Get tickets button.",
+      "keepTitle": "Keep",
+      "keepBody": "Your ticket arrives by email. You don’t need an account.",
+      "keepAlt": "A HåfaPass ticket on a phone, with a large QR code and the guest’s name.",
+      "showTitle": "Show",
+      "showBody": "Door staff scan it from your phone and you’re in.",
+      "showAlt": "The HåfaPass door scanner on a phone, with an Entry button and the camera ready.",
+      "screensNote": "Real HåfaPass screens, with a sample event.",
+      "hostTitle": "You bring the crowd. We’ll do the tickets.",
+      "hostFee": "{{fee}}. Free events are free."
+    },
+    "tear": {
+      "sample": "Sample",
+      "wait": "Your ticket lands here",
+      "ready": "Ready to scan",
+      "tear": "Tear here",
+      "note": "Go on,\nit’s a sample",
+      "label": "Tear the sample ticket",
+      "done": "The sample ticket is on the phone, with its QR code.",
+      "again": "Tear it again",
+      "title": "Your night out",
+      "date": "Tonight",
+      "time": "7:00 PM",
+      "place": "Guam",
+      "type": "General admission"
+    },
+    "alerts": {
+      "title": "Hear about it first.",
+      "body": "Get an email when there are new events on Guam. Unsubscribe anytime.",
+      "submit": "Email me"
+    },
+    "footer": {
+      "photos": "Photos show Guam, not HåfaPass events."
+    },
+    "noEventsHelp": "New events show up here the moment an organizer puts them on sale. Yours could be the first.",
+    "events": {
+      "title": "What’s on",
+      "lede": "Tickets for events around Guam, in Guam time.",
+      "count_one": "{{count}} event",
+      "count_other": "{{count}} events",
+      "showAll": "Show all events"
+    }
   }
 }
