@@ -47,8 +47,7 @@ test('buyer selects an exact seat, holds it, and completes seat-specific checkou
   await page.route('**/api/v1/orders/101', route => json(route, completedOrder))
 
   await page.goto('/events/guam-theater')
-  const animatedContent = page.getByRole('link', { name: 'Add to calendar' }).locator('xpath=ancestor::div[contains(@class,"lg:col-span-2")]')
-  await expect.poll(() => animatedContent.evaluate(element => getComputedStyle(element).opacity)).toBe('1')
+  await expect(page.getByRole('link', { name: 'Add to calendar' })).toBeVisible()
   const accessibilityResults = await new AxeBuilder({ page }).analyze()
   expect(accessibilityResults.violations.filter(violation => ['serious', 'critical'].includes(violation.impact))).toEqual([])
   const seatButton = page.getByRole('button', { name: /Main floor, row A, seat 1/ })

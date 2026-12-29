@@ -155,7 +155,7 @@ for (const [width, height] of [[390, 844], [1280, 900]]) {
 
     // 3. Single ticket view (online -> cached -> offline fallback)
     await page.goto('/tickets/demo-ticket-cred-901')
-    await expect(page.getByText('Starfruit Bay Pavilion')).toBeVisible()
+    await expect(page.getByText('Starfruit Bay Pavilion', { exact: true })).toBeVisible()
     await expect(page.getByText(/Free parking in the north lot/)).toBeVisible()
     const ticketTrigger = page.getByRole('button', { name: 'Get directions' })
     await expect(ticketTrigger).toBeVisible()
