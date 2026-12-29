@@ -1634,80 +1634,12 @@
       "codeSendRetryable": "We couldn't send your code right now. Try again in a minute."
     }
   },
-  "publicPhotos": {
-    "market": {
-      "alt": "A food vendor grills at the Chamorro Village night market in Hagåtña, with people walking between stalls.",
-      "caption": "Chamorro Village night market, Hagåtña."
-    },
-    "bay": {
-      "alt": "Clear turquoise water and swimmers in Tumon Bay, seen from Matapang Beach Park on Guam.",
-      "caption": "Tumon Bay from Matapang Beach Park, Guam."
-    }
-  },
   "pass": {
     "home": {
-      "hosting": "Hosting an event?",
       "sellTickets": "Sell tickets",
-      "title": "Your night out on\nGuam starts here.",
-      "lede": "Find what’s on, get your tickets, and walk right in.",
-      "firstEvents": "The first events are on their way.",
-      "checkBack": "When organizers publish, you’ll find them here. Buy in a minute and keep your tickets on your phone.",
-      "when": "When",
-      "where": "Where",
-      "guamTime": "All dates in Guam time.",
-      "noEvents": "No events are listed yet. Check back soon.",
-      "comingUp": "Coming up",
       "findTicket": "Find my tickets",
-      "howItWorks": "How your pass works",
-      "stepFindTitle": "Find an event",
-      "stepFindBody": "Everything on Guam, in Guam time.",
-      "stepBuyTitle": "Buy in a minute",
-      "stepBuyBody": "Pay by card. Your tickets arrive by email, no account needed.",
-      "stepDoorTitle": "Walk right in",
-      "stepDoorBody": "Show the QR on your phone at the door.",
-      "comingUpOnGuam": "Coming up on Guam",
       "quickFilters": "Quick filters",
-      "featuredOnGuam": "Featured on Guam",
-      "nextUpOnGuam": "Next up on Guam",
-      "seeTickets": "See tickets",
-      "storyTitle": "From your phone to the door",
-      "storyPickTitle": "Pick your night",
-      "storyPickBody": "Find something on Guam and choose your tickets.",
-      "storyPassTitle": "Instant QR pass",
-      "storyPassBody": "Your tickets arrive by email right away. No account needed.",
-      "storyDoorTitle": "Fast scan at the door",
-      "storyDoorBody": "Show the QR on your phone. Staff scan it and you walk right in.",
-      "storyExampleEvent": "Your night out",
-      "storyAdmitted": "Admitted",
-      "dateAndVillage": "Choose a date or village",
-      "brandCardKicker": "HåfaPass Guam",
-      "brandCardHeadline": "Tickets for everything happening on Guam",
-      "brandArtTitle": "Your pass to",
-      "brandArtAccent": "what’s on",
-      "brandArtCategories": "Concerts · Sports · Food · Community",
-      "instantTickets": "Instant mobile QR tickets",
-      "emailDelivery": "Arrives by email in seconds",
-      "islandWide": "Island-wide",
-      "admitOne": "GU · ADMIT ONE",
-      "deckLabel": "HåfaPass featured events deck",
-      "choosePass": "Choose featured pass",
-      "previousPass": "Previous featured pass",
-      "nextPass": "Next featured pass",
-      "brandPassLabel": "HåfaPass Guam pass",
-      "featuredEventLabel": "Featured event",
-      "showPass": "Show {{label}} ({{index}} of {{count}})",
-      "passPosition": "{{index}} of {{count}}: {{label}}",
-      "brandArtBadge": "HåfaPass · Guam",
-      "pauseRotation": "Pause event rotation",
-      "resumeRotation": "Resume event rotation",
-      "storyKicker": "How HåfaPass works",
-      "storyDigitalPass": "HåfaPass · Digital Pass",
-      "examplePass": "Example pass · HP-0001",
-      "carousel": "carousel"
-    },
-    "host": {
-      "madeForGuam": "Made for events on Guam.",
-      "yourEvent": "Your event. Your people. We’ll help you get them in."
+      "seeTickets": "See tickets"
     },
     "buyer": {
       "home": "Home",
@@ -3141,7 +3073,7 @@
       "checkId": "Check ID",
       "classOf": "class of {{year}}",
       "tryDoor": "Two guests are at your door. Tap a ticket.",
-      "pricingTitle": "You set the price. You keep it.",
+      "pricingTitle": "You only pay when you sell.",
       "createAlt": "The HåfaPass event form on a phone, with a title and description filled in.",
       "salesAlt": "An event dashboard on a phone, showing tickets sold, revenue and guests checked in.",
       "doorAlt": "The HåfaPass door scanner on a phone, confirming a guest’s entry."

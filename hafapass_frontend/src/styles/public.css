@@ -22,6 +22,7 @@
 
 /* The public shell uses the largest viewport, which never changes size. */
 .app-shell-public { min-height: 100lvh; padding-bottom: 0; background: theme('colors.paper.DEFAULT'); }
+.pp-full { min-height: 100lvh; }
 .app-shell-public .public-listing-min-height, .app-shell-public .route-loading { min-height: 42rem; }
 
 /* Title band: every inner page opens the same way. */
@@ -127,16 +128,11 @@
 .evp-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.75rem; }
 .evp-head { position: relative; min-width: 0; padding-block: .25rem 1.75rem; color: #fff; }
 .evp-head::before, .evp-glow { content: ""; position: absolute; z-index: -2; inset: 0 -100vw; background: theme('colors.ink.DEFAULT'); }
-.evp-glow { z-index: -1; overflow: hidden; opacity: .38; }
+.evp-glow { z-index: -1; overflow: hidden; opacity: .24; }
 .evp-glow img { position: absolute; left: 50%; top: -10%; width: 220vw; height: 120%; max-width: none; transform: translateX(-50%); object-fit: cover; filter: blur(48px) saturate(1.3); }
-.evp-art { aspect-ratio: 16 / 9; overflow: hidden; border-radius: 1rem; background: theme('colors.brand.900'); box-shadow: 0 18px 40px rgb(0 0 0 / .35); }
-.evp-facts { display: grid; gap: 1rem 2rem; margin-top: 1.35rem; font-size: 1.0625rem; line-height: 1.45; }
-.evp-facts dt { font-size: .9375rem; color: theme('colors.brand.100'); }
-.evp-fact { font-size: 1.25rem; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
 .evp-body { min-width: 0; color: theme('colors.ink.DEFAULT'); }
 .evp-actions.chip-row { flex-wrap: wrap; overflow: visible; margin: 0; padding: 0; }
 .evp-head .pp-h1[data-long] { font-size: clamp(2.1rem, 1.6rem + 2.2vw, 3.25rem); }
-@media (min-width: 640px) { .evp-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (min-width: 1024px) {
   .evp-grid { grid-template-columns: minmax(0, 1fr) 24rem; column-gap: 3.5rem; row-gap: 2.5rem; align-items: start; }
   .evp-head { padding-block: 1rem 3rem; }
@@ -171,9 +167,10 @@
 .ho-decide button:focus-visible { outline: 3px solid theme('colors.ink.DEFAULT'); outline-offset: 2px; }
 .ho-try { margin-top: 1.25rem; text-align: center; font-weight: 700; }
 .ho-line { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; margin-top: .75rem; }
-.ho-ticket { min-height: 5.25rem; padding: .85rem .9rem; border-radius: .9rem; background: #fff; color: theme('colors.ink.DEFAULT'); text-align: left; -webkit-mask: radial-gradient(circle .5rem at 0 50%, transparent 95%, #000) left / 51% 100% no-repeat, radial-gradient(circle .5rem at 100% 50%, transparent 95%, #000) right / 51% 100% no-repeat; mask: radial-gradient(circle .5rem at 0 50%, transparent 95%, #000) left / 51% 100% no-repeat, radial-gradient(circle .5rem at 100% 50%, transparent 95%, #000) right / 51% 100% no-repeat; }
-.ho-ticket span { display: block; padding-inline: .15rem; font-size: 1.1875rem; font-weight: 700; line-height: 1.05; }
-.ho-ticket small { display: block; margin-top: .3rem; padding-inline: .15rem; font-size: .875rem; font-weight: 600; color: theme('colors.ink.muted'); }
+.ho-ticket { position: relative; isolation: isolate; display: flex; flex-direction: column; overflow: hidden; padding: .5rem .5rem .8rem; border-radius: .9rem; color: theme('colors.ink.DEFAULT'); text-align: left; -webkit-mask: radial-gradient(circle .45rem at 0 60%, transparent 95%, #000) left / 51% 100% no-repeat, radial-gradient(circle .45rem at 100% 60%, transparent 95%, #000) right / 51% 100% no-repeat; mask: radial-gradient(circle .45rem at 0 60%, transparent 95%, #000) left / 51% 100% no-repeat, radial-gradient(circle .45rem at 100% 60%, transparent 95%, #000) right / 51% 100% no-repeat; }
+.ho-poster { width: 100%; height: 4.25rem; object-fit: cover; border-radius: .5rem; }
+.ho-guest { display: block; margin-top: .75rem; padding-inline: .5rem; font-size: 1.1875rem; font-weight: 700; line-height: 1.05; }
+.ho-ticket small { display: block; margin-top: .3rem; padding-inline: .5rem; font-size: .875rem; font-weight: 600; }
 .ho-ticket:focus-visible { outline: none; box-shadow: inset 0 0 0 3px theme('colors.focus'); }
 .ho-note { margin-top: .75rem; text-align: center; font-size: .875rem; }
 @media (prefers-reduced-motion: no-preference) {
@@ -186,7 +183,7 @@
   @keyframes ho-pop { from { transform: scale(.6); opacity: 0; } }
 }
 .ho-pricing { display: grid; gap: 2.25rem; }
-.ho-fee { min-height: 13rem; margin-top: 1.25rem; }
+.ho-fee { min-height: 9.5rem; margin-top: 1.25rem; }
 .ho-fee [data-testid="host-fee-summary"] { font-size: 2rem; color: theme('colors.action.DEFAULT'); }
 .ho-calc { padding: 1.35rem 1.25rem 1.5rem; border-radius: 1.25rem; background: #fff; }
 .ho-totals { display: grid; gap: 1.5rem; margin-top: 1.5rem; }
@@ -210,7 +207,7 @@
   .ho-phone { width: 19rem; }
   .ho-screen { min-height: 25rem; }
   .ho-pricing { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 5rem; }
-  .ho-fee { min-height: 14rem; }
+  .ho-fee { min-height: 10.5rem; }
   .ho-fee [data-testid="host-fee-summary"] { font-size: 2.5rem; }
   .ho-calc { padding: 2rem 2.25rem 2.25rem; }
   .ho-totals { grid-template-columns: 1fr 1fr; gap: 2.5rem; }

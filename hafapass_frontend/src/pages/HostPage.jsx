@@ -130,7 +130,9 @@ function DoorDemo({ onState }) {
       <p id={`${id}-try`} className="ho-try">{t('public.host.tryDoor')}</p>
       <div role="group" aria-labelledby={`${id}-try`} className="ho-line">
         {['adult', 'alumni'].map(kind => <button key={kind} type="button" onClick={() => scan(kind)} className="ho-ticket tactile-press">
-          <span className="font-display">{DEMO_GUESTS[kind][line[kind]].name}</span>
+          <span aria-hidden="true" className="tk-paper"><img src="/images/app/lantern-market.webp" alt="" /></span>
+          <img src="/images/app/lantern-market.webp" alt="" width="800" height="450" className="ho-poster" />
+          <span className="ho-guest font-display">{DEMO_GUESTS[kind][line[kind]].name}</span>
           <small>{label(kind)}</small>
         </button>)}
       </div>

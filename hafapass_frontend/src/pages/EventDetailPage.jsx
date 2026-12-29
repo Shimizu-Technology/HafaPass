@@ -658,20 +658,20 @@ function EventDetailContent() {
                     <dd className="tk-big">{formatEventDate(event.starts_at, event.timezone, { weekday: 'long', month: 'long' })}</dd>
                     <dd>{formatEventTimeRange(event.starts_at, event.ends_at, event.timezone)}</dd>
                   </div>}
-                  {(event.venue_name || event.venue_address) && <div className={event.doors_open_at ? 'tk-half' : undefined}>
+                  {(event.venue_name || event.venue_address) && <div className={event.doors_open_at && !(event.venue_name?.length > 36) ? 'tk-half' : undefined}>
                     <dt>{t('buyer.EventDetail.venue')}</dt>
                     <dd>{event.venue?.slug
                       ? <Link to={`/venues/${event.venue.slug}`} className="tk-big">{event.venue_name}</Link>
                       : <span className="tk-big">{event.venue_name}</span>}</dd>
                   </div>}
-                  {event.doors_open_at && <div className="tk-half">
+                  {event.doors_open_at && <div className={event.venue_name?.length > 36 ? undefined : 'tk-half'}>
                     <dt>{t('buyer.EventDetail.doorsOpen')}</dt>
                     <dd className="tk-big">{formatEventTime(event.doors_open_at, event.timezone)}</dd>
                   </div>}
                 </dl>
               </EventTicket>
               {content.notice && <MachineTranslationNotice {...content.notice} className="mt-4" />}
-              {primaryAction.actionable && <p className="evp-yours">{t('public.ticket.yoursAfter')}</p>}
+              {['paid', 'free'].includes(primaryAction.kind) && <p className="evp-yours">{t('public.ticket.yoursAfter')}</p>}
               {primaryAction.kind === 'notify' && <p className="mt-3 text-base text-brand-100">{t('eventActions.onSale', { date: formatEventDate(primaryAction.opensAt, event.timezone, { weekday: 'short', month: 'short', year: undefined }), time: formatEventTime(primaryAction.opensAt, event.timezone) })}</p>}
               {primaryAction.kind === 'past' && <Link to="/orders/recover" className="pp-link mt-3">{t('buyer.EventDetail.findMyTickets')}</Link>}
               {(hasDirections(event) || event.venue_address || event.venue_city) && <div className="evp-where">

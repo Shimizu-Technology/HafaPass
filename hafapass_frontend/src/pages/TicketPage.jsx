@@ -128,7 +128,7 @@ function AuthenticatedTicket({ orderId }) {
   const accountReady = context?.ready && context.userId === userId && context.sessionId === sessionId
   if (!isLoaded || checkoutBuyerIdentity() !== (userId || null)
     || (userId ? !accountReady : context?.userId)) {
-    return <div className="grid min-h-[60vh] place-items-center" role="status">{t('buyerAccount.ticketPage.preparingYourAccount')}</div>
+    return <div className="grid min-h-[30rem] place-items-center" role="status">{t('buyerAccount.ticketPage.preparingYourAccount')}</div>
   }
   // Guests keep their explicit order capability; signed-in requests bind to the
   // authoritative session. A changed session remounts private state immediately.
@@ -177,7 +177,7 @@ function OrderTickets({ orderId, authContext }) {
   const position = list.findIndex(item => item.display_credential === credential)
   const sibling = item => item && { to: `/tickets/${encodeURIComponent(item.display_credential)}?order=${encodeURIComponent(orderId)}`, state: { ticketSwitch: true } }
   return (
-    <div className="min-h-dvh bg-brand-950 flex items-start justify-center px-3 sm:px-4 py-6 sm:py-8">
+    <div className="pp-full bg-brand-950 flex items-start justify-center px-3 sm:px-4 py-6 sm:py-8">
       <div className="flex w-full flex-col items-center">
         {position >= 0 && list.length > 1 && <div className="mb-4 w-full max-w-[380px] sm:max-w-sm">
           <TicketSwitcher tone="dark" position={position + 1} total={list.length} name={list[position].attendee_name}
@@ -403,13 +403,13 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
         <Loader2 aria-hidden="true" className="w-10 h-10 text-brand-300 animate-spin" />
         <span className="sr-only">{t('buyerAccount.ticketPage.loadingTicket')}</span>
       </div>
-      : <div className="flex justify-center items-center min-h-dvh bg-brand-950">
+      : <div className="flex justify-center items-center pp-full bg-brand-950">
         <Loader2 className="w-10 h-10 text-brand-500 animate-spin" />
       </div>
   }
 
   if (error) {
-    return page('min-h-dvh bg-brand-950 px-4 py-12 text-center', (
+    return page('pp-full bg-brand-950 px-4 py-12 text-center', (
         <div className={`card p-8 max-w-md mx-auto ${framed ? 'w-full text-center' : ''}`}>
           <AlertTriangle className="w-12 h-12 text-red-400 mx-auto mb-3" />
           <h1 className="text-xl font-bold text-neutral-950 mb-3">{t('buyerAccount.ticketPage.ticketUnavailable')}</h1>
@@ -449,7 +449,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
   const isPassParent = Boolean(ticket.pass_parent || (ticket.is_pass && !ticket.pass_child))
 
   if (isPassParent) {
-    return page('min-h-dvh bg-brand-950 flex items-start sm:items-center justify-center px-3 sm:px-4 py-6 sm:py-8', <>
+    return page('pp-full bg-brand-950 flex items-start sm:items-center justify-center px-3 sm:px-4 py-6 sm:py-8', <>
         <SEO title={t('pageTitles.ticket')} noIndex />
         <div className="w-full max-w-md">
           <LatestEventUpdate update={ticket.latest_event_update} />
@@ -477,7 +477,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
   const position = orderTickets.findIndex(item => item.display_credential === credential)
   const attendeeName = ticket.attendee_name || (position >= 0 ? orderTickets[position].attendee_name : null)
 
-  return page('min-h-dvh bg-brand-950 flex items-start sm:items-center justify-center px-3 sm:px-4 py-6 sm:py-8', <>
+  return page('pp-full bg-brand-950 flex items-start sm:items-center justify-center px-3 sm:px-4 py-6 sm:py-8', <>
       <SEO title={t('pageTitles.ticket')} noIndex />
       <div className="w-full max-w-[25rem]">
         <LatestEventUpdate update={ticket.latest_event_update} />

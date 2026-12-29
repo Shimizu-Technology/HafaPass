@@ -99,10 +99,39 @@ const all = [
   make(CLASS, { slug: 'sunrise-stretch', title: 'Sunrise Stretch', short: 'An easy hour by the water.', days: next(0, 5), from: '06:15', to: '07:15', venue: pavilion, types: [type('One mat', 800)] }),
 ].sort((a, b) => a.starts_at.localeCompare(b.starts_at))
 
-export const SAMPLE_EVENTS = all
+// Hard cases, reachable by link only and never listed: odd posters, long
+// words, many ticket types, several days. /events/test-<name>
+const poster = (width, height, ground, ink, bottom = 'DOORS AT SIX · BRING A CHAIR') => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="${ground}"/><g fill="${ink}" font-family="Arial,sans-serif" font-weight="700" text-anchor="middle"><text x="50%" y="${height * .3}" font-size="${width * .13}">TEST</text><circle cx="${width / 2}" cy="${height * .55}" r="${width * .12}"/><text x="50%" y="${height - 14}" font-size="${width * .045}">${bottom}</text></g></svg>`)}`
+const edge = (slug, title, art, more = {}) => ({ ...make(FEST, { slug: `test-${slug}`, title, short: 'A test event for awkward content.', days: 9, from: '18:00', to: '21:00', venue: plaza, art, types: [type('General admission', 1200), type('Front row', 4000)] }), ...more })
+const EDGE_EVENTS = [
+  edge('tall', 'Tall Poster', poster(800, 1000, '#7a1f3d', '#ffe1b0')),
+  edge('square', 'Square Poster', poster(900, 900, '#1d4f91', '#ffffff')),
+  edge('bottom', 'Words at the Bottom', poster(1600, 900, '#0f5132', '#fff3c4', 'EVERY WORD DOWN HERE HAS TO SHOW')),
+  edge('black', 'Near Black', poster(1600, 900, '#050505', '#3a3a3a')),
+  edge('white', 'Near White', poster(1600, 900, '#fdfdfd', '#e2e2e2')),
+  edge('neon', 'Neon', poster(1600, 900, '#39ff14', '#ff00e6')),
+  edge('grey', 'Grey', poster(1600, 900, '#7b7b7b', '#5c5c5c')),
+  edge('past', 'Over and Done', null, { starts_at: at(-3, '18:00'), ends_at: at(-3, '21:00'), purchasable: false }),
+  edge('cancelled', 'Called Off', poster(1600, 900, '#3b2a6b', '#ffd2f0'), { status: 'cancelled', purchasable: false }),
+  edge('postponed', 'Moved to Later', null, { status: 'postponed', purchasable: false }),
+  edge('long', 'The Forty-Third Annual Island-Wide Celebration of Weaving, Song, Food and Outrigger Paddling', null, {
+    venue_name: 'Governor Joseph Flores Memorial Beach Park Upper Pavilion and Overflow Lawn', venue: null,
+    ends_at: at(11, '22:00'), doors_open_at: at(9, '17:15'),
+    ticket_types: [type('Three-day pass', 6000), type('Friday only', 2500), type('Saturday only, with the long table lunch included', 4800), type('Sunday only', 2500), type('Early entry', 3000, { left: 0, sold: 200 }), type('Under 5', 0)],
+  }),
+]
+
+export const SAMPLE_EVENTS = [...all, ...EDGE_EVENTS]
+const pick = (...slugs) => slugs.map(slug => all.find(item => item.slug === slug))
+export const SAMPLE_COLLECTIONS = [
+  { id: 811, slug: 'after-dark-demo', title: 'After dark', description: 'Lights, comics and late sets.', events: pick('low-tide', 'lantern-market', 'big-laughs', 'yard-films') },
+  { id: 812, slug: 'out-in-the-sun-demo', title: 'Out in the sun', description: 'Mornings on the water and on the grass.', events: pick('reef-run-5k', 'paddle-day', 'plant-swap') },
+  { id: 813, slug: 'learn-something-demo', title: 'Learn something', description: 'Small classes with everything included.', events: pick('weave-a-basket', 'first-photos') },
+]
 export function listedSampleEvents(classic) {
   const size = demoSampleSize()
   if (size === '0') return []
+  if (size === '3') return all.slice(0, 3)
   if (size === '1') return all.filter(item => item.slug === 'lantern-market')
   return size === 'classic' ? classic : all
 }
@@ -124,7 +153,9 @@ const usedTicket = {
   checked_in_at: at(-7, '18:48'), ticket_type: { id: mic.ticket_types[0].id, name: mic.ticket_types[0].name },
   event: { ...mic, starts_at: at(-7, '19:00'), ends_at: at(-7, '23:30') }, seller: mic.seller,
 }
-export const SAMPLE_TICKETS = Object.fromEntries([...lanternTickets, usedTicket].map(ticket => [ticket.display_credential, ticket]))
+export const SAMPLE_TICKETS = Object.fromEntries([...lanternTickets, usedTicket, ...EDGE_EVENTS.map((item, index) => ({
+  ...lanternTickets[0], id: 93100 + index, display_credential: `demo-ticket-${item.slug}`, ticket_type: { id: item.ticket_types[0].id, name: item.ticket_types[0].name }, event: item, seller: item.seller,
+}))].map(ticket => [ticket.display_credential, ticket]))
 export const SAMPLE_ORDERS = {
   'demo-lantern-market': {
     id: 'demo-lantern-market', reference: 'HP-DEMO-LANTERN', status: 'completed', buyer_name: 'Avery Lindqvist', buyer_email: 'guest1@example.invalid',

@@ -129,7 +129,7 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
 
   return (
     <header
-      className={`app-nav z-50 border-b ${publicStyle ? 'relative pass-public pass-navbar' : 'sticky top-0'} ${isDarkMode ? 'border-transparent bg-brand-950' : 'border-neutral-200 bg-white'}`}
+      className={`app-nav z-50 border-b ${publicStyle ? 'relative pass-public pass-navbar' : 'sticky top-0'} ${isDarkMode ? 'border-transparent bg-brand-950' : publicStyle ? 'border-perforation bg-paper' : 'border-neutral-200 bg-white'}`}
     >
       <div className={publicStyle ? 'pp-wrap' : 'max-w-6xl mx-auto px-4 sm:px-6 lg:px-8'}>
         <div className="flex min-h-16 flex-wrap items-center justify-between gap-y-2 py-2">

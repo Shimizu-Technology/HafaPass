@@ -35,6 +35,7 @@
 .tk-stub > span { font-size: 1rem; font-weight: 700; line-height: 1.3; text-align: right; }
 .tk-edge { display: none; }
 .tk-stub[data-quiet] { background: #e4dccb; color: #032827; }
+p.tk-stub[data-quiet] { font-size: 1.125rem; font-weight: 700; }
 a.tk-stub:focus-visible, button.tk-stub:focus-visible { outline: none; box-shadow: inset 0 0 0 3px #fff; }
 @media (hover: hover) and (pointer: fine) { a.tk-stub:hover, button.tk-stub:hover { background: #b32c25; } }
 
@@ -49,11 +50,20 @@ a.tk-stub:focus-visible, button.tk-stub:focus-visible { outline: none; box-shado
 /* The ticket at the door: the poster gives way to the QR, which sits on plain
    white and never moves. The poster is smaller, but all of it is there. */
 .tk.tp .tk-art { float: left; width: 9rem; margin: 0 .95rem .85rem 0; border-radius: 5px; }
+.tk.tp .tk-art:has([data-whole]) { width: 5.25rem; aspect-ratio: 4 / 5; border-radius: 0; }
+.tp .ev-cover[data-whole] { object-position: 0 0; }
 .tp .tk-print { padding: .1rem 0 0; }
 .tp .tk-title { font-size: 1.625rem; }
 .tp .tk-title[data-long] { font-size: 1.3125rem; line-height: 1.05; }
-.tp-when { margin-top: .35rem; font-size: 1rem; font-weight: 600; line-height: 1.4; }
+.tp-when { margin: .35rem 0 .85rem; font-size: 1rem; font-weight: 600; line-height: 1.4; }
 .tp-pass { clear: both; overflow: hidden; border-radius: 8px; background: #fff; color: theme('colors.ink.DEFAULT'); }
+/* My tickets: the same ticket, small, with the way into it on the stub. */
+.mt .tk-main { padding-bottom: 1.2rem; }
+.mt-who { clear: both; padding-top: .7rem; border-top: 1.5px solid var(--tk-line); font-size: 1rem; line-height: 1.45; overflow-wrap: anywhere; }
+.mt .tk-stub { min-height: 4.25rem; }
+.mt-more { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1.25rem; padding: .6rem .25rem 0; }
+/* The top of a pass for several nights, on the same stock. */
+.tk-head { position: relative; isolation: isolate; color: var(--tk-ink, #032827); }
 .tk .tp-stub { display: block; padding: 1.35rem 1.15rem 1.25rem; background: #fffdf8; color: theme('colors.ink.DEFAULT'); }
 
 /* Wide: the stub sits at the right end, like a long concert ticket. */
@@ -106,7 +116,7 @@ a.tk-stub:focus-visible, button.tk-stub:focus-visible { outline: none; box-shado
   .ev-list > li + li .et[data-stock] .et-art { grid-row: 2; align-self: start; margin: .15rem 0 0; border-radius: 4px; }
   .ev-list > li + li .et-meta { grid-row: 2; margin: 0; font-size: .9375rem; line-height: 1.35; }
   .ev-list > li + li .et-tag { position: static; display: inline-block; max-width: none; margin-bottom: .2rem; padding: .2rem .45rem; font-size: .9375rem; }
-  .ev-list > li + li .et-tag:not([data-tone]) { background: theme('colors.paper.deep'); }
+  .ev-list > li + li .et-tag:not([data-tone="now"], [data-tone="closed"]) { background: theme('colors.paper.deep'); }
   .ev-list > li + li .ev-date { font-size: .9375rem; }
   .ev-list > li + li .ev-date b { font-size: 2rem; }
   .ev-list > li + li .et-price { text-align: center; font-size: 1rem; line-height: 1.15; }

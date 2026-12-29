@@ -12,7 +12,8 @@ import {
   DEMO_VENUES,
   buildDemoPublicConfig,
 } from './demoFixtures'
-import { SAMPLE_EVENTS, SAMPLE_ORDERS, SAMPLE_TICKETS, listedSampleEvents } from './sampleEvents'
+import { demoSampleSize } from '../utils/demoMode'
+import { SAMPLE_COLLECTIONS, SAMPLE_EVENTS, SAMPLE_ORDERS, SAMPLE_TICKETS, listedSampleEvents } from './sampleEvents'
 import { lowestPurchasablePrice } from '../utils/ticketPricing'
 import { runDemoHandlers } from './handlers/registry'
 import { createDemoStaffState } from './staff/fixtures'
@@ -237,13 +238,13 @@ export function createDemoAdapter() {
     }
 
     if (method === 'get' && path === '/marketplace_collections') {
-      return ok(config, { collections: DEMO_COLLECTIONS, server_now: serverNow })
+      return ok(config, { collections: demoSampleSize() === '0' ? [] : demoSampleSize() === 'classic' ? DEMO_COLLECTIONS : SAMPLE_COLLECTIONS, server_now: serverNow })
     }
 
     const collectionMatch = path.match(/^\/marketplace_collections\/([^/]+)$/)
     if (method === 'get' && collectionMatch) {
       const slug = decodeURIComponent(collectionMatch[1])
-      const collection = DEMO_COLLECTIONS.find(item => item.slug === slug)
+      const collection = [...DEMO_COLLECTIONS, ...SAMPLE_COLLECTIONS].find(item => item.slug === slug)
       if (!collection) return fail(config, 404, { error: 'Collection not found' })
       const { items, meta } = paginate(collection.events, params)
       return ok(config, { ...collection, events: items, meta, server_now: serverNow })

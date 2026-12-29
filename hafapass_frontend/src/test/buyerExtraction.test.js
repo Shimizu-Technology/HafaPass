@@ -13,13 +13,13 @@ const pages = [
   'DistributionRedirectPage', 'DoorPaymentReturnPage', 'EmailPreferencesPage', 'UnsubscribePage',
 ]
 const components = [
-  'Navbar', 'Footer', 'Layout', 'HomeHero', 'HeroFannedDeck', 'BrandTicketCover', 'EventCard', 'EventCatalogSection',
-  'EventCodeEntry', 'EventDateTile', 'EventDescription', 'EventPageSections', 'EventAlertsSignup', 'LatestEventUpdate',
+  'Navbar', 'Footer', 'Layout', 'EventCard', 'EventCover', 'EventRack', 'EventTicket', 'TicketFan', 'OrderTicket', 'TicketStamp', 'TearTicket', 'PublicMessage', 'EventCatalogSection',
+  'EventCodeEntry', 'EventDescription', 'EventPageSections', 'EventAlertsSignup', 'LatestEventUpdate',
   'EventUpdatesPanel', 'BuyerTitleBand', 'BuyerEventText', 'BuyerTicketTypeText', 'GetDirections', 'VenueMapPreview',
   'WhosGoing', 'MarketplacePagination', 'TicketTypesSection', 'AgeDisclosureBadge', 'PriceDisclosure', 'SeatSelector',
   'WaitlistForm', 'PaidCheckoutGate', 'PaymentForm', 'PaymentModeBanner', 'StripeProvider', 'TestPaymentBadge',
   'checkout/AgeDisclosureSection', 'checkout/RegistrationQuestionField', 'PassTicketCard', 'BuyerTicketPass', 'Ticket',
-  'TicketSwitcher', 'TranslatedTicketContent', 'PerforatedStubStory', 'QRCode', 'TransferTicketDialog', 'PendingTransfer',
+  'TicketSwitcher', 'TranslatedTicketContent', 'QRCode', 'TransferTicketDialog', 'PendingTransfer',
   'PolicyLanguageNotice', 'MachineTranslationNotice', 'LanguageSwitcher', 'InstallAppHelp', 'SupportLink',
   'EmailPreferencesLink', 'OrganizerEmailOptIn', 'GuamPhoto', 'ProtectedRoute', 'SEO',
   'FormErrorSummary', 'EmptyInventory', 'ErrorFallback', 'PageLoading', 'RouteLoading',
@@ -32,7 +32,7 @@ const components = [
 const files = [...pages.map(name => `pages/${name}.jsx`), ...components.map(name => `components/${name}.jsx`)]
 // The product name (also split across styled spans) and Stripe's test card number stay as written.
 const literalNames = new Set(['HåfaPass', 'Håfa', 'Pass', '4242 4242 4242 4242'])
-// `ariaLabel` is the prop ChipRow and EventTrack forward to aria-label.
+// `ariaLabel` is the prop ChipRow forwards to aria-label.
 const visibleAttributes = new Set(['aria-label', 'ariaLabel', 'aria-description', 'aria-valuetext', 'aria-roledescription', 'placeholder', 'alt', 'title'])
 
 // String literals an expression can render: `{'Sold out'}`, `{open ? 'Close' : 'Open'}`,

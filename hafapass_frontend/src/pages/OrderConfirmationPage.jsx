@@ -40,7 +40,7 @@ export default function OrderConfirmationPage() {
 function AuthenticatedOrderConfirmation() {
   const { t } = useTranslation()
   const { isLoaded, userId } = useAuth()
-  if (!isLoaded || checkoutBuyerIdentity() !== (userId || null)) return <div className="grid min-h-screen place-items-center" role="status">{t('buyerAccount.orderConfirmationPage.preparingYourAccount')}</div>
+  if (!isLoaded || checkoutBuyerIdentity() !== (userId || null)) return <div className="public-listing-min-height grid place-items-center" role="status">{t('buyerAccount.orderConfirmationPage.preparingYourAccount')}</div>
   return <OrderConfirmationContent key={userId || 'guest'} />
 }
 
