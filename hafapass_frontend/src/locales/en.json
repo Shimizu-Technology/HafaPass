@@ -3133,6 +3133,18 @@
       "count_one": "{{count}} event",
       "count_other": "{{count}} events",
       "showAll": "Show all events"
+    },
+    "host": {
+      "title": "Sell it out. Scan them in.",
+      "ready": "Ready for the next guest",
+      "reading": "Reading the ticket…",
+      "checkId": "Check ID",
+      "classOf": "class of {{year}}",
+      "tryDoor": "Two guests are at your door. Tap a ticket.",
+      "pricingTitle": "You set the price. You keep it.",
+      "createAlt": "The HåfaPass event form on a phone, with a title and description filled in.",
+      "salesAlt": "An event dashboard on a phone, showing tickets sold, revenue and guests checked in.",
+      "doorAlt": "The HåfaPass door scanner on a phone, confirming a guest’s entry."
     }
   }
 }

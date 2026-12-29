@@ -12,7 +12,7 @@ import {
   DEMO_VENUES,
   buildDemoPublicConfig,
 } from './demoFixtures'
-import { SAMPLE_EVENTS, listedSampleEvents } from './sampleEvents'
+import { SAMPLE_EVENTS, SAMPLE_ORDERS, SAMPLE_TICKETS, listedSampleEvents } from './sampleEvents'
 import { lowestPurchasablePrice } from '../utils/ticketPricing'
 import { runDemoHandlers } from './handlers/registry'
 import { createDemoStaffState } from './staff/fixtures'
@@ -252,7 +252,7 @@ export function createDemoAdapter() {
     const orderMatch = path.match(/^\/orders\/([^/]+)$/)
     if (method === 'get' && orderMatch) {
       const id = decodeURIComponent(orderMatch[1])
-      const order = DEMO_ORDERS[id]
+      const order = DEMO_ORDERS[id] || SAMPLE_ORDERS[id]
       if (!order) return fail(config, 404, { error: 'Order not found' })
       return ok(config, { ...order, server_now: serverNow })
     }
@@ -260,7 +260,7 @@ export function createDemoAdapter() {
     const ticketMatch = path.match(/^\/tickets\/([^/]+)$/)
     if (method === 'get' && ticketMatch) {
       const credential = decodeURIComponent(ticketMatch[1])
-      const ticket = DEMO_TICKETS[credential]
+      const ticket = DEMO_TICKETS[credential] || SAMPLE_TICKETS[credential]
       if (!ticket) return fail(config, 404, { error: 'Ticket not found' })
       return ok(config, { ...ticket, server_now: serverNow })
     }

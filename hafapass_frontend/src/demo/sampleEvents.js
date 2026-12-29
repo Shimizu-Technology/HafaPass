@@ -106,3 +106,26 @@ export function listedSampleEvents(classic) {
   if (size === '1') return all.filter(item => item.slug === 'lantern-market')
   return size === 'classic' ? classic : all
 }
+
+// The one sample that runs through the product pictures: pick Lantern Market,
+// get its ticket, get scanned at its door.
+const lantern = all.find(item => item.slug === 'lantern-market')
+const lanternTicket = (number, name) => ({
+  id: 93000 + number, display_credential: `demo-ticket-lantern-market-${number}`, scan_credential: `HP-DEMO-QR-V1-LANTERN-000${number}-FICTIONAL`,
+  status: 'issued', admission_allowed: true, admission_block_reason: null, attendee_name: name, attendee_email: `guest${number}@example.invalid`,
+  refundable_cents: 0, ticket_type: { id: lantern.ticket_types[0].id, name: lantern.ticket_types[0].name }, event: lantern, seller: lantern.seller,
+  wallet_availability: { apple: false, google: false },
+})
+const lanternTickets = [lanternTicket(1, 'Avery Lindqvist'), lanternTicket(2, 'Bram Okafor')]
+export const SAMPLE_TICKETS = Object.fromEntries(lanternTickets.map(ticket => [ticket.display_credential, ticket]))
+export const SAMPLE_ORDERS = {
+  'demo-lantern-market': {
+    id: 'demo-lantern-market', reference: 'HP-DEMO-LANTERN', status: 'completed', buyer_name: 'Avery Lindqvist', buyer_email: 'guest1@example.invalid',
+    buyer_phone: null, payment_environment: 'simulated', receipt_available: false, created_at: at(0, '09:00'), completed_at: at(0, '09:00'),
+    subtotal_cents: 2400, service_fee_cents: 320, processing_fee_bearer: 'platform', discount_cents: 0, total_cents: 2720, refunded_cents: 0, refundable_cents: 0,
+    payment_method: { type: 'card', card_brand: 'Visa', last4: '4242' },
+    confirmation_delivery: { status: 'delivered', simulated: true, reconciliation_required: false }, event: lantern, seller: lantern.seller,
+    order_items: [{ id: 71001, ticket_type_id: lantern.ticket_types[0].id, name: lantern.ticket_types[0].name, quantity: 2, unit_price_cents: 1200, fee_cents: 320, subtotal_cents: 2400 }],
+    tickets: lanternTickets, refund_history: [],
+  },
+}

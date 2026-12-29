@@ -2,6 +2,7 @@
 // email and amount here is invented; nothing is saved anywhere. See ../README.md.
 import roleMatrix from '../../generated/roleMatrix.json'
 import { DEMO_EVENTS } from '../demoFixtures'
+import { SAMPLE_EVENTS } from '../sampleEvents'
 
 export const DEMO_STAFF_SENTINEL = 'HAFAPASS_DEMO_STAFF_SENTINEL_ISLA_2027'
 export const DEMO_STAFF_CLERK_ID = 'demo_staff_user'
@@ -120,6 +121,7 @@ export function buildDemoOrganizerEvents() {
     organizerEvent(pick('reef-cup-2027'), { title: 'Reef Cup Volleyball 2027 (demo)' }),
     organizerEvent(pick('island-alumni-basketball-night-1')),
     organizerEvent(pick('tumon-bay-acoustic-sessions'), { status: 'draft', ever_published: false, publicly_visible: false, published_at: null }),
+    organizerEvent(SAMPLE_EVENTS.find(event => event.slug === 'lantern-market'), { sales_status: { on_sale: true, reason: null, message: null } }),
   ]
 }
 
