@@ -2,7 +2,7 @@
 export function isDarkHeaderPath(pathname, scrolled = false) {
   return pathname.startsWith('/tickets/') || /^\/sign-(?:in|up)(?:\/|$)/.test(pathname) || (!scrolled && (
     ['/', '/host', '/events', '/discover', '/my-tickets', '/saved'].includes(pathname)
-    || pathname.startsWith('/collections/')
+    || /^\/(?:events\/[^/]+(?:\/preview)?|(?:collections|organizers|venues|policies)\/[^/]+|orders\/(?:recover|[^/]+\/confirmation))\/?$/.test(pathname)
   ))
 }
 

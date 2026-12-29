@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { Link, useLocation } from 'react-router-dom'
 import useTranslatedContent from '../hooks/useTranslatedContent'
 import { listingState } from '../utils/eventListing'
-import { eventTimeZone, formatEventDate, formatEventTimeRange } from '../utils/eventTime'
+import { DEFAULT_EVENT_TIME_ZONE, eventTimeZone, formatEventDate, formatEventTime } from '../utils/eventTime'
 import { formatTicketPrice, priceSummary, ticketServiceFeeCents } from '../utils/ticketPricing'
 import EventCover from './EventCover'
 import MachineTranslationNotice from './MachineTranslationNotice'
@@ -27,6 +27,7 @@ export default function EventCard({ event, size, eager = false }) {
   const location = useLocation()
   const content = useTranslatedContent(event)
   const summary = priceSummary(event.ticket_types)
+  const zone = eventTimeZone(event.timezone)
   const state = listingState(event, t)
   const feeCents = summary?.ticket ? ticketServiceFeeCents(summary.ticket) : 0
 
@@ -42,7 +43,7 @@ export default function EventCard({ event, size, eager = false }) {
           <h3 className="ev-title font-display">{content.title}</h3>
           {content.notice && <MachineTranslationNotice {...content.notice} labelOnly className="mt-1" />}
           <p className="ev-meta">
-            {event.starts_at && <>{formatEventTimeRange(event.starts_at, event.ends_at, eventTimeZone(event.timezone))}<br /></>}
+            {event.starts_at && <>{formatEventTime(event.starts_at, zone, { includeZone: zone !== DEFAULT_EVENT_TIME_ZONE })}<br /></>}
             {event.venue_name}
           </p>
           {summary && <p className="ev-price tabular-nums">

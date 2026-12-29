@@ -2,7 +2,7 @@ import { clearWaitingRoomAdmission, getWaitingRoomAdmission, waitingRoomPath } f
 import OrganizerEmailOptIn from '../components/OrganizerEmailOptIn'
 import { allInPriceNoteKey } from '../utils/priceDisclosure'
 import { useTranslation } from 'react-i18next'
-import { useState, useEffect, useLayoutEffect, useRef, version as reactVersion } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { useParams, useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom'
 import { Users, ArrowLeft, Share2, CalendarPlus, Check, Heart, Bell, UserPlus, ChevronRight, AlertTriangle, BadgeCheck } from 'lucide-react'
 import GetDirections from '../components/GetDirections'
@@ -26,7 +26,7 @@ import MachineTranslationNotice from '../components/MachineTranslationNotice'
 import useTranslatedContent from '../hooks/useTranslatedContent'
 import useContentLanguage from '../hooks/useContentLanguage'
 import NotFound from '../components/NotFound'
-import { CoverPattern } from '../components/EventCover'
+import { DrawnCover } from '../components/EventCover'
 import PublicMessage from '../components/PublicMessage'
 import { FadeUp } from '../components/ui/ScrollReveal'
 import ChipRow from '../components/ui/ChipRow'
@@ -47,49 +47,6 @@ import {
 } from '../utils/marketplaceAttribution'
 import usePartnerRefValidation from '../hooks/usePartnerRefValidation'
 import EventCodeEntry from '../components/EventCodeEntry'
-
-// React 18 does not know `inert` and only renders it from a string (''), while React 19
-// treats it as a boolean and drops ''. Emit the value each version needs.
-const INERT_VALUE = Number(reactVersion.split('.')[0]) >= 19 ? true : ''
-
-// Phones see the ticket panel once near the top; this bar keeps the purchase one tap
-// away while the hero button and the panel are out of view. It also stays hidden once
-// the visitor reaches (or scrolls past) the end of the event content, so it never
-// covers the footer.
-function MobileBuyBar({ priceLabel, targets, endMarker, label, onAction, actionTarget }) {
-  const [visible, setVisible] = useState(false)
-
-  useEffect(() => {
-    const end = endMarker.current
-    const elements = [...targets.map(target => target.current), end].filter(Boolean)
-    if (!elements.length || typeof IntersectionObserver === 'undefined') return undefined
-    const blocking = new Map()
-    const observer = new IntersectionObserver(entries => {
-      entries.forEach(entry => blocking.set(entry.target,
-        entry.isIntersecting || (entry.target === end && entry.boundingClientRect.top < 0)))
-      setVisible(elements.every(element => blocking.get(element) === false))
-    })
-    elements.forEach(element => observer.observe(element))
-    return () => observer.disconnect()
-  }, [targets, endMarker])
-
-
-  return (
-    <div
-      data-testid="mobile-buy-bar"
-      data-visible={visible}
-      aria-hidden={!visible}
-      inert={visible ? undefined : INERT_VALUE}
-      className={`fixed inset-x-0 bottom-0 z-40 border-t border-neutral-200 bg-white/95 px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] shadow-float backdrop-blur transition-[transform,opacity] duration-200 ease-out-strong lg:hidden ${visible ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-full opacity-0'}`}
-    >
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
-        <p className="min-w-0 truncate text-base font-semibold text-neutral-900">{priceLabel}</p>
-        <a href={`#${actionTarget || 'tickets'}`} onClick={onAction} className="btn-primary event-buy shrink-0 !px-5 !py-2.5">{label}<ChevronRight aria-hidden="true" className="ml-1 h-4 w-4" />
-        </a>
-      </div>
-    </div>
-  )
-}
 
 const publicEventUrl = (slug, code) => `/events/${slug}${code ? `?code=${encodeURIComponent(code)}` : ''}`
 
@@ -163,8 +120,6 @@ function EventDetailContent() {
   }, [legacyPreviewToken, location.search, navigate, slug])
   const heroTicketsLink = useRef(null)
   const ticketPanel = useRef(null)
-  const pageEnd = useRef(null)
-  const [buyBarTargets] = useState(() => [heroTicketsLink, ticketPanel])
   const waitlistOfferToken = searchParams.get('waitlist_offer')
   const waitlistOffer = waitlistOfferResult?.token === waitlistOfferToken ? waitlistOfferResult.offer : null
   const offerSaleUnavailable = waitlistOfferToken && waitlistOffer?.event_slug === slug
@@ -611,11 +566,11 @@ function EventDetailContent() {
     if (primaryAction.kind === 'waitlist') panel?.querySelector('input')?.focus({ preventScroll: true })
     else panel?.focus({ preventScroll: true })
   }
-  const barAction = click => {
+  const closingAction = click => {
     if (onSale && selection.count && !event.assigned_seating) { click.preventDefault(); handleCheckout(selection.lineItems) }
     else openPrimaryAction(click)
   }
-  const buyBarPrice = primaryAction.kind === 'waitlist' ? t('events.soldOut') : primaryAction.kind === 'notify' ? t('eventActions.salesOpen', { date: formatEventDate(primaryAction.opensAt, event.timezone, { month: 'short', year: undefined }) }) : summary?.kind === 'free' ? t('buyer.EventDetail.free') : summary ? t('buyer.EventDetail.from', { value1: formatTicketPrice(summary.cents) }) : t('buyer.EventDetail.ticketsAvailable')
+  const closingPrice = primaryAction.kind === 'waitlist' ? t('events.soldOut') : primaryAction.kind === 'notify' ? t('eventActions.salesOpen', { date: formatEventDate(primaryAction.opensAt, event.timezone, { month: 'short', year: undefined }) }) : summary?.kind === 'free' ? t('buyer.EventDetail.free') : summary ? t('buyer.EventDetail.from', { value1: formatTicketPrice(summary.cents) }) : t('buyer.EventDetail.ticketsAvailable')
 
   // Build JSON-LD structured data for the event
   const ticketTypes = event.ticket_types || []
@@ -690,7 +645,7 @@ function EventDetailContent() {
               <div className="event-art evp-art">
                 {coverImage ? <img src={coverImage} alt={event.title} width="1600" height="900" fetchpriority="high"
                   className="h-full w-full object-cover" style={{ objectPosition: focalPosition(design) }} />
-                  : <CoverPattern seed={event.slug || event.id} />}
+                  : <DrawnCover event={event} />}
               </div>
 
               {event.category && event.category !== 'other' && (
@@ -698,7 +653,7 @@ function EventDetailContent() {
                   {t(`buyer.categories.${event.category}`, { defaultValue: event.category_label || event.category })}
                 </span>
               )}
-              <h1 className="pp-h1 font-display mt-5 [span+&]:mt-0">{content.title}</h1>
+              <h1 data-long={content.title?.length > 48 || undefined} className="pp-h1 font-display mt-5 [span+&]:mt-0">{content.title}</h1>
               {content.notice && <MachineTranslationNotice {...content.notice} className="mb-3" />}
 
               {/* Bento strip: one card with 1px dividers for the key facts guests check. */}
@@ -770,7 +725,7 @@ function EventDetailContent() {
               tabIndex={-1}
               className="min-w-0 scroll-mt-24 rounded-2xl focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:self-stretch"
             >
-              <div className="lg:sticky lg:top-24 lg:max-h-[calc(100dvh-var(--ticket-panel-space,7rem))] lg:overflow-y-auto overscroll-contain">
+              <div>
                 {showWaitlistOffer && !offerSaleUnavailable && (
                   <div className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-5">
                     <p className="text-sm font-semibold text-emerald-900">{t('buyer.EventDetail.yourTicketsAreReserved')}</p>
@@ -837,7 +792,7 @@ function EventDetailContent() {
             <div className="evp-body">
               {/* Action buttons */}
               {!event.private_preview && (
-                <ChipRow role="group" ariaLabel={t('eventDetail.eventActions')} bleed="mobile" className="">
+                <ChipRow role="group" ariaLabel={t('eventDetail.eventActions')} bleed="none" className="evp-actions">
                   {event.starts_at && !closedStatus && (
                     <a
                       href={buildGoogleCalendarUrl(event)}
@@ -871,7 +826,7 @@ function EventDetailContent() {
               {/* Badges */}
               {(event.age_disclosure?.event_rule?.badge || (event.age_restriction && event.age_restriction !== 'all_ages')) && (
                 <ChipRow bleed="mobile" className="mb-6">
-                  <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-neutral-100 px-3 text-xs font-medium text-neutral-700 whitespace-nowrap">
+                  <span className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-3 text-sm font-semibold text-ink whitespace-nowrap">
                     <Users aria-hidden="true" className="h-3.5 w-3.5" />
                     {event.age_disclosure?.event_rule?.badge || ageLabels[event.age_restriction] || event.age_restriction}
                   </span>
@@ -942,10 +897,14 @@ function EventDetailContent() {
       </div>
       {primaryAction.actionable && <>
         {/* Room for the buy bar so the last content never sits underneath it. */}
-        <div aria-hidden="true" className="h-16 lg:hidden" />
-        <div ref={pageEnd} aria-hidden="true" className="h-px" />
-        <MobileBuyBar priceLabel={selection.count ? t('eventActions.selection', { count: selection.count, total: formatTicketPrice(selection.totalCents) }) : buyBarPrice} targets={buyBarTargets} endMarker={pageEnd} actionTarget={primaryAction.target}
-          label={onSale && selection.count ? t(selection.totalCents === 0 ? selectedAction.key : 'eventActions.checkout', selectedAction.values) : t(primaryAction.labelKey)} onAction={barAction} />
+        {/* Phones reach the ticket panel first, so the page ends with a way back to it. */}
+        <div data-testid="event-closing-cta" className="border-t border-perforation bg-paper-deep lg:hidden">
+          <div className="pp-wrap flex flex-wrap items-center justify-between gap-x-4 gap-y-3 py-5">
+            <p className="min-w-0 text-lg font-bold text-ink">{selection.count ? t('eventActions.selection', { count: selection.count, total: formatTicketPrice(selection.totalCents) }) : closingPrice}</p>
+            <a href={`#${primaryAction.target || 'tickets'}`} onClick={closingAction} className="btn-primary event-buy min-h-12 shrink-0">
+              {onSale && selection.count ? t(selection.totalCents === 0 ? selectedAction.key : 'eventActions.checkout', selectedAction.values) : t(primaryAction.labelKey)}</a>
+          </div>
+        </div>
       </>}
     </div>
   )

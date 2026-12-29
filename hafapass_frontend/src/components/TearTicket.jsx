@@ -49,7 +49,7 @@ export default function TearTicket({ cover, title, date, time, place, ticketType
       <div ref={root} className="tt" data-state={state} data-testid="tear-ticket">
         <div className="tt-phone" aria-hidden="true">
           <div className="tt-screen">
-            <div className="tt-bar"><HafaPassMark /> HåfaPass <span>{label('sample')}</span></div>
+            <div className="tt-bar"><HafaPassMark /> HåfaPass</div>
             <p className="tt-wait">{label('wait')}</p>
             <div className="tt-app">
               <div className="tt-art">{cover}</div>
@@ -60,6 +60,7 @@ export default function TearTicket({ cover, title, date, time, place, ticketType
             </div>
           </div>
         </div>
+        <p className="tt-sample">{label('sample')}</p>
         <div className="tt-paper" inert={state === 'torn' ? '' : undefined}>
           <div className="tt-face">
             <div className="tt-art">{cover}</div>

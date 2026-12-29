@@ -117,7 +117,7 @@ export default function HomePage() {
             <div className="hm-say"><HeroWords {...listing} events={upcoming} lead={lead} /></div>
           </div>
           <TearTicket
-            cover={lead ? <EventCover key={lead.id} event={lead} eager /> : <img className="ev-cover" src="/images/guam/night-market-wide-1000.webp" alt="" width="1000" height="563" />}
+            cover={lead ? <EventCover key={lead.id} event={lead} eager /> : <img className="ev-cover" src="/images/app/lantern-market.webp" alt="" width="800" height="450" />}
             title={lead ? lead.title : t('public.tear.title')}
             date={facts?.date || t('public.tear.date')}
             time={facts?.time || t('public.tear.time')}
@@ -140,8 +140,8 @@ export default function HomePage() {
               ['category=concert', t('buyer.Home.MusicConcerts')], ['category=dining', t('buyer.Home.FoodDrink')], ['category=sports', t('buyer.Home.Sports')], ['category=festival', t('buyer.Home.FestivalsCulture')]]
               .map(([query, label]) => <Link key={query} to={`/events?${query}`} className="chip">{label}</Link>)}
           </ChipRow>
-          <ul role="list" aria-labelledby="upcoming-heading" className="ev-rail">
-            {upcoming.slice(0, 9).map(event => <li key={event.id}><EventCard event={event} /></li>)}
+          <ul role="list" aria-labelledby="upcoming-heading" className="ev-grid ev-list">
+            {upcoming.slice(0, 6).map(event => <li key={event.id}><EventCard event={event} /></li>)}
           </ul>
         </div>
       </section>}

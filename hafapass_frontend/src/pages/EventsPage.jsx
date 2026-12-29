@@ -187,7 +187,7 @@ export default function EventsPage() {
           ) : events.length === 1 ? (
             <EventCard event={events[0]} size="feature" eager />
           ) : (
-            <ul role="list" className="ev-grid">
+            <ul role="list" className="ev-grid ev-list">
               {events.map((event, index) => <li key={event.id} className="min-w-0"><EventCard event={event} eager={index < 2} /></li>)}
             </ul>
           )}

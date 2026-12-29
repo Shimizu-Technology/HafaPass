@@ -3104,18 +3104,18 @@
       "hostFee": "{{fee}}. Free events are free."
     },
     "tear": {
-      "sample": "Sample",
+      "sample": "Sample ticket",
       "wait": "Your ticket lands here",
       "ready": "Ready to scan",
       "tear": "Tear here",
-      "note": "Go on,\nit’s a sample",
+      "note": "Go on,\nit’s only a sample",
       "label": "Tear the sample ticket",
       "done": "The sample ticket is on the phone, with its QR code.",
       "again": "Tear it again",
-      "title": "Your night out",
-      "date": "Tonight",
-      "time": "7:00 PM",
-      "place": "Guam",
+      "title": "Lantern Market",
+      "date": "Saturday",
+      "time": "5:00 PM",
+      "place": "Pelican Row Plaza",
       "type": "General admission"
     },
     "alerts": {

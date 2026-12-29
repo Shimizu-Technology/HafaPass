@@ -63,7 +63,7 @@ export default function VenueMapPreview({
           <span>{t('directions.mapPreviewBadge')}</span>
         </span>
       </button>
-      <p className="mt-1 text-right text-xs text-neutral-500">
+      <p className="mt-1 text-right text-sm opacity-80">
         {t('directions.mapPreviewAttribution')}
       </p>
     </div>

@@ -1,6 +1,8 @@
 // Twenty fictional events for judging the public pages with a full calendar,
 // one big event, or none (`?sample=20|1|0`, or the links in the demo banner).
+// `?sample=classic` lists the five longer demo events from demoFixtures.js.
 // Dates move with today so "Tonight" and "This weekend" always have something.
+import { demoSampleSize } from '../utils/demoMode'
 import { DEMO_ORGANIZERS, DEMO_VENUES } from './demoFixtures'
 import lanternMarket from './art/lantern-market.webp'
 import villageHoops from './art/village-hoops.webp'
@@ -60,7 +62,7 @@ function event({ slug, title, short, category, label, days, from, to, venue, org
     organizer, seller: { seller_name: organizer.business_name, ticketing_service: 'HåfaPass', operator_name: null },
     image_asset_host: 'demo-local', cover_image_url: art || null, show_attendees: attendees > 0, attendee_count: attendees,
     attendees_preview: attendees ? ['Avery Lindqvist', 'Bram Okafor', 'Calla Yorke', 'Dashiell Pruitt'] : [],
-    favorited: false, reminder: null, page_customization: { accent: '#087e82', sections }, ticket_types: types,
+    favorited: false, reminder: null, page_customization: { sections }, ticket_types: types,
   }
 }
 
@@ -97,22 +99,10 @@ const all = [
   make(CLASS, { slug: 'sunrise-stretch', title: 'Sunrise Stretch', short: 'An easy hour by the water.', days: next(0, 5), from: '06:15', to: '07:15', venue: pavilion, types: [type('One mat', 800)] }),
 ].sort((a, b) => a.starts_at.localeCompare(b.starts_at))
 
-const KEY = 'hafapass_demo_sample'
-export function sampleSize() {
-  try {
-    const asked = new URLSearchParams(window.location.search).get('sample')
-    if (['0', '1', '20'].includes(asked)) window.sessionStorage.setItem(KEY, asked)
-    return window.sessionStorage.getItem(KEY)
-  } catch { return null }
-}
-
-sampleSize() // Remember the choice before a page rewrites its own query.
-
 export const SAMPLE_EVENTS = all
-export function listedSampleEvents(fallback) {
-  const size = sampleSize()
+export function listedSampleEvents(classic) {
+  const size = demoSampleSize()
   if (size === '0') return []
   if (size === '1') return all.filter(item => item.slug === 'lantern-market')
-  if (size === '20') return all
-  return fallback
+  return size === 'classic' ? classic : all
 }
