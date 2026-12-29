@@ -207,11 +207,11 @@ export default function WaitlistForm({ event, ticketTypes = [], showOriginal = f
                     <span className="text-neutral-700">
                       {t('waitlist.position')} <span className="font-bold text-brand-600">#{entry.position}</span>
                       {entry.status !== 'waiting' && (
-                        <span className="ml-2 text-xs font-medium text-neutral-500 uppercase">{t(entry.status === 'notified' && entry.availability_email_sent !== true ? 'buyer.WaitlistForm.notificationRequested' : `buyer.WaitlistForm.status.${entry.status}`, { defaultValue: entry.status })}</span>
+                        <span className="ml-2 text-sm font-medium text-neutral-500 uppercase">{t(entry.status === 'notified' && entry.availability_email_sent !== true ? 'buyer.WaitlistForm.notificationRequested' : `buyer.WaitlistForm.status.${entry.status}`, { defaultValue: entry.status })}</span>
                       )}
                     </span>
                     {(entry.status === 'waiting' || entry.status === 'notified') && (
-                      <button onClick={() => handleLeave(entry)} className="text-xs text-red-500 hover:text-red-700 font-medium">{t('waitlist.leave')}</button>
+                      <button onClick={() => handleLeave(entry)} className="text-sm inline-flex min-h-11 items-center font-semibold text-red-700 underline underline-offset-4">{t('waitlist.leave')}</button>
                     )}
                   </div>
                 ))}

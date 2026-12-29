@@ -58,6 +58,7 @@ a.tk-stub:focus-visible, button.tk-stub:focus-visible { outline: none; box-shado
 .tp-when { margin: .35rem 0 .85rem; font-size: 1rem; font-weight: 600; line-height: 1.4; }
 .tp-pass { clear: both; overflow: hidden; border-radius: 8px; background: #fff; color: theme('colors.ink.DEFAULT'); }
 /* My tickets: the same ticket, small, with the way into it on the stub. */
+.mt .tk-title a { display: inline-block; margin-block: -.5rem; padding-block: .5rem; }
 .mt .tk-main { padding-bottom: 1.2rem; }
 .mt-who { clear: both; padding-top: .7rem; border-top: 1.5px solid var(--tk-line); font-size: 1rem; line-height: 1.45; overflow-wrap: anywhere; }
 .mt .tk-stub { min-height: 4.25rem; }
@@ -74,11 +75,15 @@ a.tk-stub:focus-visible, button.tk-stub:focus-visible { outline: none; box-shado
   .tk[data-stub] .tk-stub { flex-direction: column; align-items: flex-start; justify-content: space-between; padding: 1.4rem 1.25rem; border-radius: 0 14px 14px 0; -webkit-mask-image: radial-gradient(circle var(--hole) at 0 50%, transparent 94%, #000); mask-image: radial-gradient(circle var(--hole) at 0 50%, transparent 94%, #000); }
   .tk .tk-stub b { font-size: 2.35rem; }
   .tk .tk-stub > span { text-align: left; font-size: 1.0625rem; }
-  .tk .tk-edge { position: absolute; right: .8rem; top: 1.4rem; bottom: 1.4rem; display: block; overflow: hidden; writing-mode: vertical-rl; padding-right: .7rem; border-right: 1.5px solid rgb(255 255 255 / .5); font-style: normal; font-size: 1.5rem; line-height: 1; font-weight: 700; white-space: nowrap; text-overflow: ellipsis; }
-  .tk .tk-stub:has(.tk-edge) { padding-right: 3.6rem; }
   .tk .tk-title { font-size: 3.6rem; }
   .tk .tk-title[data-long] { font-size: 2.6rem; }
   .tk .tk-print { padding: 1.1rem .5rem 0; }
+}
+
+/* The name again on the stub, where the stub is wide enough for both. */
+@container ticket (min-width: 46rem) {
+  .tk .tk-edge { position: absolute; right: .8rem; top: 1.4rem; bottom: 1.4rem; display: block; overflow: hidden; writing-mode: vertical-rl; padding-right: .7rem; border-right: 1.5px solid rgb(255 255 255 / .5); font-style: normal; font-size: 1.5rem; line-height: 1; font-weight: 700; white-space: nowrap; text-overflow: ellipsis; }
+  .tk .tk-stub:has(.tk-edge) { padding-right: 3.6rem; }
 }
 
 /* A rack of tickets: every event in a list. The stub holds what people scan

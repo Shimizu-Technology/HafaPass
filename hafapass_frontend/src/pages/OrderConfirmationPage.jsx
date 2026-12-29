@@ -616,7 +616,7 @@ function OrderConfirmationContent() {
                     <p className="break-words font-semibold text-neutral-950">{ticket.ticket_type.name}</p>
                     {ticket.age_disclosure && <AgeBadge disclosure={ticket.age_disclosure} className="mt-1" />}
                     {ticket.seat && <p className="text-sm font-semibold text-brand-700">{ticket.seat.display_label}</p>}
-                    <p className="text-xs text-neutral-600">{ticket.attendee_name || t('buyerAccount.orderConfirmationPage.newHolder')} · {t(`buyerAccount.orderConfirmationPage.ticketStatus.${ticket.status}`, { defaultValue: ticket.status.replace('_', ' ') })}</p>
+                    <p className="text-sm text-neutral-600">{ticket.attendee_name || t('buyerAccount.orderConfirmationPage.newHolder')} · {t(`buyerAccount.orderConfirmationPage.ticketStatus.${ticket.status}`, { defaultValue: ticket.status.replace('_', ' ') })}</p>
                     {ticket.admission_block_reason && <p className="mt-1 text-sm text-amber-800">{ticket.admission_block_reason}</p>}
                     {ticket.status === 'issued' && ticket.pending_transfer && <PendingTransfer transfer={ticket.pending_transfer} timeZone={event.timezone}
                       onCancel={() => apiClient.delete(`/orders/${id}/tickets/${ticket.id}/transfer`, { headers: orderHeaders() })}
@@ -711,7 +711,7 @@ function OrderConfirmationContent() {
         <section className="rounded-2xl border border-neutral-200 bg-white mb-6 overflow-hidden">
           <div className="border-b border-neutral-100 p-5 sm:p-6">
             {['postponed', 'cancelled', 'rescheduled'].includes(event?.status) && (
-              <p className="mb-1 text-xs font-semibold uppercase tracking-[0.08em] text-amber-800">{t(`buyerAccount.orderConfirmationPage.eventStatus.${event.status}`, { defaultValue: event.status })}</p>
+              <p className="mb-1 text-sm font-semibold uppercase tracking-[0.08em] text-amber-800">{t(`buyerAccount.orderConfirmationPage.eventStatus.${event.status}`, { defaultValue: event.status })}</p>
             )}
             <h2 className="font-display text-xl font-bold text-neutral-950">{eventContent.title}</h2>
             <MachineTranslationNotice {...eventContent.notice} />
@@ -732,28 +732,28 @@ function OrderConfirmationContent() {
                 <div className="min-w-0 flex-1 break-words">
                   <span className="font-medium text-neutral-900">{item.name || item.item_name} × {item.quantity}</span>
                   {item.item_kind && item.item_kind !== 'ticket' && (
-                    <span className="ml-2 inline-block rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-700">
+                    <span className="ml-2 inline-block rounded-full bg-neutral-100 px-2 py-0.5 text-sm font-medium text-neutral-700">
                       {t(`buyerAccount.orderConfirmationPage.itemKind.${item.item_kind}`, { defaultValue: item.item_kind.replace('_', ' ') })}
                     </span>
                   )}
                   {item.fulfillment_status && (
-                    <span className="ml-2 inline-block rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">
+                    <span className="ml-2 inline-block rounded-full bg-amber-50 px-2 py-0.5 text-sm font-medium text-amber-900">
                       {t(`buyerAccount.orderConfirmationPage.fulfillmentStatus.${item.fulfillment_status}`, { defaultValue: item.fulfillment_status })}
                     </span>
                   )}
-                  {item.description && <p className="mt-1 text-xs text-neutral-600 break-words">{item.description}</p>}
+                  {item.description && <p className="mt-1 text-sm text-neutral-600 break-words">{item.description}</p>}
                 </div>
                 <span className="shrink-0 font-medium text-neutral-900">{formatPrice(item.subtotal_cents)}</span>
               </div>
             ))}
             <div className="flex justify-between gap-4 border-t border-neutral-200 pt-3 text-neutral-700"><span>{t('checkout.subtotal')}</span><span>{formatPrice(order.subtotal_cents)}</span></div>
-            <div className="flex justify-between gap-4 text-neutral-700"><span>{t('buyerAccount.orderConfirmationPage.serviceFee')}{order.processing_fee_bearer === 'platform' && order.service_fee_cents > 0 && <span className="block text-xs text-neutral-500">{t('buyerAccount.orderConfirmationPage.includesCardProcessing')}</span>}</span><span>{formatMoneyCents(order.service_fee_cents || 0)}</span></div>
+            <div className="flex justify-between gap-4 text-neutral-700"><span>{t('buyerAccount.orderConfirmationPage.serviceFee')}{order.processing_fee_bearer === 'platform' && order.service_fee_cents > 0 && <span className="block text-sm text-neutral-500">{t('buyerAccount.orderConfirmationPage.includesCardProcessing')}</span>}</span><span>{formatMoneyCents(order.service_fee_cents || 0)}</span></div>
             {order.discount_cents > 0 && <div className="flex justify-between text-emerald-700"><span>{t('buyerAccount.orderConfirmationPage.discount')}</span><span>−{formatPrice(order.discount_cents)}</span></div>}
             <div className="flex justify-between gap-4 border-t border-neutral-200 pt-4 text-lg font-bold text-neutral-950"><span>{t('buyerAccount.orderConfirmationPage.total')}</span><span>{formatPrice(order.total_cents)}</span></div>
             {order.refunded_cents > 0 && <div className="flex justify-between text-sm font-medium text-red-700"><span>{t('buyerAccount.orderConfirmationPage.refunded')}</span><span>−{formatPrice(order.refunded_cents)}</span></div>}
             {order.payment_method && <p className="border-t border-neutral-100 pt-3 text-sm text-neutral-600">{t('common.labelValue', { label: t('buyerAccount.orderConfirmationPage.paymentMethod'), value: order.payment_method.card_brand && order.payment_method.last4 ? t('buyerAccount.orderConfirmationPage.cardEnding', { brand: order.payment_method.card_brand, last4: order.payment_method.last4 }) : t(`buyerAccount.orderConfirmationPage.paymentTypes.${order.payment_method.type}`, { defaultValue: t('buyerAccount.orderConfirmationPage.paymentTypes.other') }) })}</p>}
             {order.seller?.seller_name && (
-              <p className="border-t border-neutral-100 pt-3 text-xs leading-5 text-neutral-500" data-testid="receipt-seller">{t(order.seller.operator_name ? 'buyerAccount.orderConfirmationPage.sellerWithOperator' : 'buyerAccount.orderConfirmationPage.seller', { seller: order.seller.seller_name, service: order.seller.ticketing_service, operator: order.seller.operator_name })}</p>
+              <p className="border-t border-neutral-100 pt-3 text-sm leading-5 text-neutral-500" data-testid="receipt-seller">{t(order.seller.operator_name ? 'buyerAccount.orderConfirmationPage.sellerWithOperator' : 'buyerAccount.orderConfirmationPage.seller', { seller: order.seller.seller_name, service: order.seller.ticketing_service, operator: order.seller.operator_name })}</p>
             )}
           </div>
         </section>

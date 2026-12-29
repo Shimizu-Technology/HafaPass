@@ -321,7 +321,7 @@ function HostContent({ targets }) {
       <section aria-labelledby="publish-heading" className="pp-dark surface-dark pp-sec">
         <div className="pp-wrap">
           <h2 id="publish-heading" className="pp-h2 font-display max-w-3xl">{h('publishYourself')}</h2>
-          <ol role="list" className="hm-screens">
+          <ol role="list" tabIndex={0} aria-labelledby="publish-heading" className="hm-screens">
             {SCREENS.map(([file, title, body]) => <li key={file}>
               <div className="pp-phone"><img src={`/images/app/${file}.webp`} alt={t(`public.host.${file}Alt`)} width="780" height="1500" loading="lazy" decoding="async" /></div>
               <h3 className="pp-h3 font-display">{h(title)}</h3>

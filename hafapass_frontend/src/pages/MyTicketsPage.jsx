@@ -400,8 +400,8 @@ function MyTicketsContent({ refreshSession, signOut }) {
                   {purchase.receipt_available === false && <p className="mt-2 font-semibold text-amber-900">{t('buyerAccount.myTicketsPage.checkoutNotCompleted')}</p>}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <span className="rounded-full bg-neutral-100 px-3 py-1 text-xs font-semibold text-neutral-800">{t(`buyerAccount.myTicketsPage.orderStatus.${purchase.buyer_status || purchase.status}`)}</span>
-                  {purchase.refund_pending && <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-900">{t('buyerAccount.myTicketsPage.refundPending')}</span>}
+                  <span className="rounded-full bg-neutral-100 px-3 py-1 text-sm font-semibold text-neutral-800">{t(`buyerAccount.myTicketsPage.orderStatus.${purchase.buyer_status || purchase.status}`)}</span>
+                  {purchase.refund_pending && <span className="rounded-full bg-amber-100 px-3 py-1 text-sm font-semibold text-amber-900">{t('buyerAccount.myTicketsPage.refundPending')}</span>}
                 </div>
               </div>
               <ul className="mt-4 space-y-1 text-sm text-neutral-700">{purchase.order_items.map(item => <li key={item.id}>{item.name} × {item.quantity}</li>)}</ul>
@@ -431,9 +431,9 @@ function MyTicketsContent({ refreshSession, signOut }) {
                   {offlineDirections.map(loc => (
                     <div key={loc.event_id} className="rounded-xl border border-neutral-200 bg-neutral-50 p-4">
                       {loc.venue_name && <p className="text-sm font-semibold text-neutral-900 [overflow-wrap:anywhere]">{loc.venue_name}</p>}
-                      {loc.venue_address && <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">{loc.venue_address}</p>}
+                      {loc.venue_address && <p className="text-sm text-neutral-600 [overflow-wrap:anywhere]">{loc.venue_address}</p>}
                       {loc.getting_there_notes && (
-                        <p className="mt-1.5 text-xs text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
+                        <p className="mt-1.5 text-sm text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
                           <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
                           {loc.getting_there_notes}
                         </p>

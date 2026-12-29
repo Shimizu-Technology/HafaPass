@@ -156,7 +156,7 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
                       : 'text-brand-600 bg-brand-50/80'
                     : isDarkMode
                       ? 'text-neutral-300 hover:text-white hover:bg-white/10'
-                      : 'text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100/80'
+                      : 'text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100/80'
                 }`}
               >
                 {link.label}
@@ -201,7 +201,7 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
                 className={`w-11 h-11 flex items-center justify-center rounded-lg transition-colors ${
                   isDarkMode
                     ? 'text-neutral-300 hover:text-white hover:bg-white/10'
-                    : 'text-neutral-400 hover:text-neutral-600 hover:bg-neutral-100/80'
+                    : 'text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100/80'
                 }`}
                 aria-label={t('nav.searchEvents')}
               >
@@ -222,7 +222,7 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
             ) : (
               <>
                 <Link to="/sign-in" className={`inline-flex min-h-11 items-center text-sm font-medium transition-colors px-3 py-2 ${
-                  isDarkMode ? 'text-neutral-300 hover:text-white' : 'text-neutral-500 hover:text-neutral-900'
+                  isDarkMode ? 'text-neutral-300 hover:text-white' : 'text-neutral-600 hover:text-neutral-900'
                 }`}>
                   {t('nav.signIn')}
                 </Link>
@@ -242,7 +242,7 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
             className={`${mobileDisplay} w-11 h-11 flex items-center justify-center rounded-xl transition-colors ${
               isDarkMode
                 ? 'text-neutral-300 hover:text-white hover:bg-white/10'
-                : 'text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100/80'
+                : 'text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100/80'
             }`}
             aria-label={t('nav.toggleMenu')}
             aria-expanded={mobileMenuOpen}
@@ -282,7 +282,7 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
                         : 'bg-brand-50/80 text-brand-600'
                       : isDarkMode
                         ? 'text-neutral-400 hover:bg-white/5 hover:text-white'
-                        : 'text-neutral-500 hover:bg-neutral-50 hover:text-neutral-900'
+                        : 'text-neutral-600 hover:bg-neutral-50 hover:text-neutral-900'
                   }`}
                 >
                   <Icon className="w-4 h-4" />
@@ -293,7 +293,7 @@ function NavContent({ isSignedIn, isLoaded, userId, sessionId, clerkEnabled }) {
             {!isSignedIn && (
               <div className={`pt-3 border-t space-y-2 ${isDarkMode ? 'border-white/10' : 'border-neutral-200/50'}`}>
                 <Link to="/sign-in" className={`block px-4 py-3 rounded-xl text-sm font-medium ${
-                  isDarkMode ? 'text-neutral-400 hover:bg-white/5' : 'text-neutral-500 hover:bg-neutral-50'
+                  isDarkMode ? 'text-neutral-400 hover:bg-white/5' : 'text-neutral-600 hover:bg-neutral-50'
                 }`}>
                   {t('nav.signIn')}
                 </Link>

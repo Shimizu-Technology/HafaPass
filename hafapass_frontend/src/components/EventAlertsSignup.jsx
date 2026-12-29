@@ -15,7 +15,7 @@ export default function EventAlertsSignup({ source = 'home' }) {
     catch { setState('error') }
   }
   const footer = source === 'footer'
-  return <section data-testid={`email-signup-${source}`} className="al pass-public text-ink">
+  return <section data-testid={`email-signup-${source}`} aria-label={t('public.alerts.title')} className="al pass-public text-ink">
     <div>
       <h2 className={footer ? 'pp-h3 font-display' : 'pp-h2 font-display'}>{t('public.alerts.title')}</h2>
       <p className="mt-2 max-w-md text-ink-muted">{t('public.alerts.body')}</p>

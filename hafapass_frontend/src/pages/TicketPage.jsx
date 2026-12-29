@@ -421,14 +421,14 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
           {offlineDirections.length > 0 && (
             <section aria-label={t('directions.savedVenueDirections')} className="mt-6 border-t border-neutral-200 pt-5 text-left">
               <h2 className="text-sm font-semibold text-neutral-900">{t('directions.savedVenueDirections')}</h2>
-              <p className="mt-1 text-xs text-neutral-600">{t('directions.savedDirectionsOfflineHint')}</p>
+              <p className="mt-1 text-sm text-neutral-600">{t('directions.savedDirectionsOfflineHint')}</p>
               <div className="mt-3 space-y-3">
                 {offlineDirections.map(loc => (
                   <div key={loc.event_id} className="rounded-xl border border-neutral-200 bg-neutral-50 p-3">
                     {loc.venue_name && <p className="text-sm font-semibold text-neutral-900 [overflow-wrap:anywhere]">{loc.venue_name}</p>}
-                    {loc.venue_address && <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">{loc.venue_address}</p>}
+                    {loc.venue_address && <p className="text-sm text-neutral-600 [overflow-wrap:anywhere]">{loc.venue_address}</p>}
                     {loc.getting_there_notes && (
-                      <p className="mt-1.5 text-xs text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
+                      <p className="mt-1.5 text-sm text-neutral-700 whitespace-pre-line [overflow-wrap:anywhere]">
                         <span className="font-semibold text-neutral-900">{t('directions.gettingThereLabel')}</span>{' '}
                         {loc.getting_there_notes}
                       </p>

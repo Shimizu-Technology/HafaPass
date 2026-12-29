@@ -157,7 +157,7 @@ export default function HomePage() {
       <section aria-labelledby="screens-heading" className="pp-dark surface-dark pp-sec">
         <div className="pp-wrap">
           <h2 id="screens-heading" className="pp-h2 font-display max-w-3xl">{t('public.home.screensTitle')}</h2>
-          <ol role="list" className="hm-screens">
+          <ol role="list" tabIndex={0} aria-labelledby="screens-heading" className="hm-screens">
             {SCREENS.map(([file, key]) => <li key={file}>
               <div className="pp-phone"><img src={`/images/app/${file}.webp`} alt={t(`public.home.${key}Alt`)} width="780" height="1500" loading="lazy" decoding="async" /></div>
               <h3 className="pp-h3 font-display">{t(`public.home.${key}Title`)}</h3>
