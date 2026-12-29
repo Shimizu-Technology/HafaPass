@@ -1061,7 +1061,7 @@ function EventDetailContent() {
                       {t('checkoutWaitingRoom.join')}
                     </button>
                   ) : event.assigned_seating ? (
-                    <SeatSelector key={`seats-${round}`} event={event} beforeReserve={checkSeats} onSettled={() => seatsSettled(round)} onReserved={(held, checked) => handleSeatCheckout(held, checked.on, round)} code={event.applied_code?.valid ? event.applied_code.code : null}
+                    <SeatSelector key={`seats-${round}`} event={event} beforeReserve={checkSeats} onSettled={() => seatsSettled(round)} onReserved={held => handleSeatCheckout(held, held.checked.on, round)} code={event.applied_code?.valid ? event.applied_code.code : null}
                       onWaitingRoomRequired={() => {
                         clearWaitingRoomAdmission(slug)
                         joinCheckoutWaitingRoom({ event, browseFrom })

@@ -130,7 +130,8 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
         seatHoldToken: response.data.token,
         seatHoldExpiresAt: response.data.expires_at,
         seats: selected,
-      }, checked)
+        ...(checked && { checked }),
+      })
     } catch (err) {
       if (onWaitingRoomRequired && waitingRoomRequired(err)) {
         onWaitingRoomRequired()

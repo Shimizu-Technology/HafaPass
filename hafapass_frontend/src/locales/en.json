@@ -3111,7 +3111,7 @@
       "checking": "Checking the event…",
       "tryAgain": "Try again",
       "noAnswer": "We couldn't check this event just now, so nothing has been reserved. What you picked is still here.",
-      "noAnswerShort": "No answer yet. Your picks are still here.",
+      "noAnswerShort": "No answer yet. Picks kept.",
       "freeWithoutExtras": "Remove the donation or extras to get your free tickets now.",
       "cleared": "Anything you had picked was cleared.",
       "endedHere": "It ended while this page was open, so tickets are no longer on sale."
