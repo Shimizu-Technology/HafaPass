@@ -14,7 +14,7 @@ describe('demo monitoring data', () => {
     const api = await demoClient()
     const data = (await api.get('/admin/monitoring')).data
     expect(data.stripe_webhooks).toMatchObject({ silent: false, failing: false })
-    expect(data.summary.on_sale[0].title).toBe('Isla Demo Open (demo)')
+    expect(data.summary.on_sale[0].title).toBe('Reef Cup Volleyball (demo)')
     expect(data.test_alert_kinds).toContain('stripe_webhooks_silent')
   })
 

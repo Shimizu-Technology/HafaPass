@@ -89,7 +89,7 @@ function initReEntryState(state) {
       { id: 9500, qr: 'demo-reentry-outside', attendee_name: 'Avery Lindqvist', ticket_type: 'Adult Spectator', state: 'valid', occupancy_state: 'outside', occupancy_day: null, last_entry_at: null, last_entry_gate: null, last_exit_at: null, re_entry_count: 0, re_entry_conflict_flagged: false },
       { id: 9501, qr: 'demo-reentry-inside', attendee_name: 'Bram Okafor', ticket_type: 'Youth Spectator (Ages 5–17)', state: 'admitted', occupancy_state: 'inside', occupancy_day: today, last_entry_at: isoAgo(18), last_entry_gate: 'Gate 1', last_exit_at: null, re_entry_count: 0, re_entry_conflict_flagged: false },
       { id: 9502, qr: 'demo-reentry-cap', attendee_name: 'Calla Yorke', ticket_type: 'Adult Spectator', state: 'admitted', occupancy_state: 'outside', occupancy_day: today, last_entry_at: isoAgo(42), last_entry_gate: 'Gate 2', last_exit_at: isoAgo(8), re_entry_count: 2, re_entry_conflict_flagged: false },
-      { id: 9503, qr: 'demo-reentry-return', attendee_name: 'Dashiell Pruitt', ticket_type: 'Matside Bleacher Pass', state: 'admitted', occupancy_state: 'outside', occupancy_day: today, last_entry_at: isoAgo(50), last_entry_gate: 'Gate 1', last_exit_at: isoAgo(10), re_entry_count: 0, re_entry_conflict_flagged: false },
+      { id: 9503, qr: 'demo-reentry-return', attendee_name: 'Dashiell Pruitt', ticket_type: 'Courtside Bleacher', state: 'admitted', occupancy_state: 'outside', occupancy_day: today, last_entry_at: isoAgo(50), last_entry_gate: 'Gate 1', last_exit_at: isoAgo(10), re_entry_count: 0, re_entry_conflict_flagged: false },
       { id: 9504, qr: 'demo-reentry-conflict', attendee_name: 'Elowen Marsh', ticket_type: 'Adult Spectator', state: 'admitted', occupancy_state: 'inside', occupancy_day: today, last_entry_at: isoAgo(24), last_entry_gate: 'Gate 1', last_exit_at: null, re_entry_count: 0, re_entry_conflict_flagged: true },
       { id: 9505, qr: 'demo-reentry-long', attendee_name: 'Aleksandra Wiśniewska-Kowalczyk', ticket_type: 'VIP All-Access 2-Day Pass', state: 'valid', occupancy_state: 'outside', occupancy_day: null, last_entry_at: null, last_entry_gate: null, last_exit_at: null, re_entry_count: 0, re_entry_conflict_flagged: false },
     ],
@@ -175,8 +175,8 @@ function eventCounts(reEntry, event) {
     ? []
     : event.id === 101
       ? [
-          { day: '2026-11-23', label: 'Day 1 (Ended)', event_id: 101, event_title: 'Day 1 — Gi Divisions', entries: 240, exits: 52, re_entries: 41, headcount: 188, peak_headcount: 214, peak_headcount_at: '2026-11-23T14:15:00+10:00' },
-          { day: serviceDayString(Date.now(), event), label: 'Day 2 (Today)', event_id: 101, event_title: 'Day 2 — No-Gi & Finals', entries: 178 + delta.entries, exits: 44 + delta.exits, re_entries: 33 + delta.re_entries, headcount: liveHeadcount, peak_headcount: Math.max(394, liveHeadcount), peak_headcount_at: '2026-11-24T15:05:00+10:00' },
+          { day: '2026-11-23', label: 'Day 1 (Ended)', event_id: 101, event_title: 'Day 1 — Pool play', entries: 240, exits: 52, re_entries: 41, headcount: 188, peak_headcount: 214, peak_headcount_at: '2026-11-23T14:15:00+10:00' },
+          { day: serviceDayString(Date.now(), event), label: 'Day 2 (Today)', event_id: 101, event_title: 'Day 2 — Finals', entries: 178 + delta.entries, exits: 44 + delta.exits, re_entries: 33 + delta.re_entries, headcount: liveHeadcount, peak_headcount: Math.max(394, liveHeadcount), peak_headcount_at: '2026-11-24T15:05:00+10:00' },
         ]
       : [
           { day: serviceDayString(Date.now(), event), label: 'Event Day', event_id: event.id, entries: base.entries + delta.entries, exits: base.exits + delta.exits, re_entries: base.re_entries + delta.re_entries, headcount: liveHeadcount, peak_headcount: Math.max(base.peak_headcount, liveHeadcount) },
@@ -212,8 +212,8 @@ function buildReEntryReport(reEntry, event) {
 
   const byDay = event.id === 101
     ? [
-        { day: '2026-11-23', label: 'Day 1', event_id: 101, event_title: 'Day 1 — Gi Divisions', entries: 240, exits: 52, re_entries: 41, overrides: 1, conflicts_count: 2, current_headcount: 188, peak_headcount: 214, peak_headcount_at: '2026-11-23T14:15:00+10:00', peak_headcount_label: '2:15 PM' },
-        { day: serviceDayString(Date.now(), event), label: 'Day 2', event_id: 101, event_title: 'Day 2 — No-Gi & Finals', entries: 178 + delta.entries, exits: 44 + delta.exits, re_entries: 33 + delta.re_entries, overrides: 1 + delta.overrides, conflicts_count: counts.conflicts, current_headcount: counts.live_headcount ?? 0, peak_headcount: peakHeadcount, peak_headcount_at: '2026-11-24T15:05:00+10:00', peak_headcount_label: '3:05 PM' },
+        { day: '2026-11-23', label: 'Day 1', event_id: 101, event_title: 'Day 1 — Pool play', entries: 240, exits: 52, re_entries: 41, overrides: 1, conflicts_count: 2, current_headcount: 188, peak_headcount: 214, peak_headcount_at: '2026-11-23T14:15:00+10:00', peak_headcount_label: '2:15 PM' },
+        { day: serviceDayString(Date.now(), event), label: 'Day 2', event_id: 101, event_title: 'Day 2 — Finals', entries: 178 + delta.entries, exits: 44 + delta.exits, re_entries: 33 + delta.re_entries, overrides: 1 + delta.overrides, conflicts_count: counts.conflicts, current_headcount: counts.live_headcount ?? 0, peak_headcount: peakHeadcount, peak_headcount_at: '2026-11-24T15:05:00+10:00', peak_headcount_label: '3:05 PM' },
       ]
     : [
         { day: serviceDayString(Date.now(), event), label: 'Today', event_id: event.id, entries: totalEntries, exits: totalExits, re_entries: totalReEntries, overrides: totalOverrides, conflicts_count: counts.conflicts, current_headcount: counts.live_headcount ?? 0, peak_headcount: peakHeadcount, peak_headcount_at: isoAgo(30), peak_headcount_label: base.peak_headcount_label || '6:30 PM' },

@@ -186,7 +186,7 @@ test.describe('Home redesign — deck, filters and buyer flow', () => {
       const story = page.getByTestId('perforated-stub-story')
       await expect(story).toBeVisible()
       await expect(story).toContainText('Your night out')
-      await expect(story).not.toContainText('Copa de Marianas')
+      await expect(story).not.toContainText('Reef Cup Volleyball')
       if (vp.height < 680) {
         await expect(story).toHaveAttribute('data-mode', 'still')
       } else {
@@ -426,7 +426,7 @@ test.describe('Home redesign — deck, filters and buyer flow', () => {
     await expect(deck).toHaveAttribute('data-paused', 'true')
 
     // S9: Ticket wallet cover renders at full 16:9 ratio so badges aren't cropped.
-    await page.goto('/tickets/demo-ticket-copa-adult-1?order=demo-copa-2027')
+    await page.goto('/tickets/demo-ticket-reef-cup-adult-1?order=demo-reef-cup-2027')
     const coverImg = page.locator('.wallet-ticket img').first()
     await expect(coverImg).toBeVisible()
     const coverBox = await coverImg.boundingBox()

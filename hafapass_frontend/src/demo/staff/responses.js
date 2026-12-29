@@ -134,7 +134,7 @@ export function adminDashboard(staff) {
 // ---------- Scanner / door ----------
 const DEMO_ATTENDEES = [
   ['Avery Lindqvist', 'Adult Spectator'], ['Bram Okafor', 'Youth Spectator (Ages 5–17)'], ['Calla Yorke', 'Adult Spectator'],
-  ['Dashiell Pruitt', 'Child Under 5'], ['Elowen Marsh', 'Matside Bleacher Pass'], ['Fenwick Abara', 'Adult Spectator'],
+  ['Dashiell Pruitt', 'Child Under 5'], ['Elowen Marsh', 'Courtside Bleacher'], ['Fenwick Abara', 'Adult Spectator'],
 ]
 
 let signingKeys

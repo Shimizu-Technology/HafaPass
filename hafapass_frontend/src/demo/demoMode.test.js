@@ -40,18 +40,18 @@ describe('preview-only demo-data mode', () => {
 
     const eventsRes = await apiClient.get('/events')
     expect(eventsRes.data.events.length).toBeGreaterThanOrEqual(3)
-    expect(eventsRes.data.events[0].title).toBe('Copa de Marianas 2027 (demo)')
+    expect(eventsRes.data.events[0].title).toBe('Reef Cup Volleyball 2027 (demo)')
 
-    const copaRes = await apiClient.get('/events/copa-de-marianas-2027')
-    expect(copaRes.data.venue_name).toBe('UOG Calvo Field House')
-    expect(copaRes.data.ticket_types.some(tt => tt.price_cents === 1500 && tt.all_in_price_cents === 1675)).toBe(true)
-    expect(copaRes.data.ticket_types.some(tt => tt.price_cents === 0)).toBe(true)
-    expect(copaRes.data.ticket_types.some(tt => tt.quantity_remaining === 0)).toBe(true)
+    const reefCupRes = await apiClient.get('/events/reef-cup-2027')
+    expect(reefCupRes.data.venue_name).toBe('Harbor Point Arena')
+    expect(reefCupRes.data.ticket_types.some(tt => tt.price_cents === 1500 && tt.all_in_price_cents === 1675)).toBe(true)
+    expect(reefCupRes.data.ticket_types.some(tt => tt.price_cents === 0)).toBe(true)
+    expect(reefCupRes.data.ticket_types.some(tt => tt.quantity_remaining === 0)).toBe(true)
 
-    const fdRes = await apiClient.get('/events/fd-alumni-basketball-night-1')
+    const fdRes = await apiClient.get('/events/island-alumni-basketball-night-1')
     expect(fdRes.data.ticket_types.some(tt => tt.is_pass && tt.included_events.length === 2)).toBe(true)
 
-    const orgRes = await apiClient.get('/organizers/marianas-grappling-federation-demo')
+    const orgRes = await apiClient.get('/organizers/lagoon-volleyball-club-demo')
     expect(orgRes.data.name).toContain('(demo)')
     expect(orgRes.data.events.length).toBeGreaterThan(0)
 

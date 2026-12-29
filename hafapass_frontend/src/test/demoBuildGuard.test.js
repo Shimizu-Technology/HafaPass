@@ -22,8 +22,8 @@ const DEMO_STRINGS = [
   'DEMO-DOOR-CARD-',
   'HAFAPASS_DEMO_FIXTURE_SENTINEL', 'HAFAPASS_DEMO_STAFF_SENTINEL', 'HAFAPASS_DEMO_PAYOUT_SENTINEL',
   'HAFAPASS_DEMO_CPA_EXPORT_SENTINEL', 'HAFAPASS_DEMO_RE_ENTRY_SENTINEL', 'Isla Demo Sports League', 'demo_staff_user',
-  'demo-staff-token', '[demo-api]', 'Demo preview · fictional data', 'x-hafapass-demo', 'Copa de Marianas 2027 (demo)',
-  'Isla Demo Open (demo)', 'Island Cup spectator day (demo)', 'Volunteer Seller (demo)',
+  'demo-staff-token', '[demo-api]', 'Demo preview · fictional data', 'x-hafapass-demo', 'Reef Cup Volleyball 2027 (demo)',
+  'Reef Cup Volleyball (demo)', 'Island Cup spectator day (demo)', 'Volunteer Seller (demo)',
 ]
 
 function listFiles(directory) {

@@ -179,6 +179,7 @@ const RAW_APP_ROUTES = [
   { path: '/support', element: guarded(SupportRoute, pages.support) },
   { path: '/sign-in/*', element: el(pages.signIn) },
   { path: '/sign-up/*', element: el(pages.signUp) },
+  ...(import.meta.env.VITE_HAFAPASS_DEMO_DATA === '1' ? [{ path: '/_directions/:id', element: el(lazy(() => import('./directions'))) }] : []),
   { path: '*', element: el(pages.notFound) },
 ]
 

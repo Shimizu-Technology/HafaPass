@@ -2,11 +2,11 @@ import { DEMO_EVENT_ART } from './demoArt'
 
 // Unique sentinel used by build-verification checks to prove demo fixtures
 // are completely tree-shaken out when VITE_HAFAPASS_DEMO_DATA is not "1".
-export const DEMO_FIXTURE_SENTINEL = 'HAFAPASS_DEMO_FIXTURE_SENTINEL_COPA_2027'
+export const DEMO_FIXTURE_SENTINEL = 'HAFAPASS_DEMO_FIXTURE_SENTINEL_REEF_CUP_2027'
 
-export const DEMO_SAMPLE_ORDER_ID = 'demo-copa-2027'
+export const DEMO_SAMPLE_ORDER_ID = 'demo-reef-cup-2027'
 export const DEMO_SAMPLE_PASS_ORDER_ID = 'demo-pass-2027'
-export const DEMO_SAMPLE_TICKET_CREDENTIAL = 'demo-ticket-copa-adult-1'
+export const DEMO_SAMPLE_TICKET_CREDENTIAL = 'demo-ticket-reef-cup-adult-1'
 
 const TIMEZONE = 'Pacific/Guam'
 const IMAGE_ASSET_HOST = 'demo-local'
@@ -25,11 +25,11 @@ export const DEMO_CATEGORIES = [
 ]
 
 export const DEMO_ORGANIZERS = {
-  'marianas-grappling-federation-demo': {
+  'lagoon-volleyball-club-demo': {
     id: 501,
-    slug: 'marianas-grappling-federation-demo',
-    name: 'Marianas Grappling Federation (demo)',
-    business_name: 'Marianas Grappling Federation (demo)',
+    slug: 'lagoon-volleyball-club-demo',
+    name: 'Lagoon Volleyball Club (demo)',
+    business_name: 'Lagoon Volleyball Club (demo)',
     verified: true,
     followed: false,
     completed_events: 14,
@@ -37,13 +37,13 @@ export const DEMO_ORGANIZERS = {
     followers: 920,
     ambros_partner: false,
     image_asset_host: IMAGE_ASSET_HOST,
-    description: 'Fictional preview organizer hosting island-wide Brazilian Jiu-Jitsu and submission grappling tournaments at UOG Calvo Field House.',
+    description: 'Fictional preview organizer running weekend volleyball tournaments for school and adult teams.',
   },
-  'fd-alumni-sports-committee-demo': {
+  'island-alumni-sports-demo': {
     id: 502,
-    slug: 'fd-alumni-sports-committee-demo',
-    name: 'FD Alumni Sports Committee (demo)',
-    business_name: 'FD Alumni Sports Committee (demo)',
+    slug: 'island-alumni-sports-demo',
+    name: 'Island Alumni Sports (demo)',
+    business_name: 'Island Alumni Sports (demo)',
     verified: true,
     followed: false,
     completed_events: 9,
@@ -51,7 +51,7 @@ export const DEMO_ORGANIZERS = {
     followers: 615,
     ambros_partner: false,
     image_asset_host: IMAGE_ASSET_HOST,
-    description: 'Fictional preview organizer running the two-night FD Alumni Basketball Tournament series in Mangilao with single-night and multi-night passes.',
+    description: 'Fictional preview organizer running the two-night Island Alumni Basketball Tournament series in Mangilao with single-night and multi-night passes.',
   },
   'coral-lantern-studio-demo': {
     id: 503,
@@ -70,24 +70,24 @@ export const DEMO_ORGANIZERS = {
 }
 
 export const DEMO_VENUES = {
-  'uog-calvo-field-house': {
+  'harbor-point-arena-demo': {
     id: 601,
-    slug: 'uog-calvo-field-house',
-    name: 'UOG Calvo Field House',
-    address: '303 University Drive, Mangilao, GU 96923',
+    slug: 'harbor-point-arena-demo',
+    name: 'Harbor Point Arena',
+    address: '12 Harbor Point Road, Piti, GU 96915',
     village: 'Mangilao',
     verified: true,
-    description: 'Guam’s premier indoor arena for island-wide athletics, tournaments, and community championships.',
+    description: 'Fictional indoor arena for tournaments and community championships.',
     accessibility_notes: 'Ground-level accessible entrance on the north plaza with dedicated seating rows and elevator access.',
   },
-  'phoenix-center-gym-demo': {
+  'breadfruit-road-gym-demo': {
     id: 602,
-    slug: 'phoenix-center-gym-demo',
-    name: 'Phoenix Center Gym',
+    slug: 'breadfruit-road-gym-demo',
+    name: 'Breadfruit Road Gym',
     address: '140 Coral Lantern Road, Mangilao, GU 96913',
     village: 'Mangilao',
     verified: true,
-    description: 'Indoor gymnasium hosting the fictional two-night FD Alumni Basketball Tournament preview series.',
+    description: 'Indoor gymnasium hosting the fictional two-night Island Alumni Basketball Tournament preview series.',
     accessibility_notes: 'Step-free main entry from the west parking lot with reserved courtside accessible seating.',
   },
   'starfruit-lane-pavilion-demo': {
@@ -112,25 +112,25 @@ export const DEMO_VENUES = {
   },
 }
 
-// Multi-day pass included-night summaries shared by both FD Alumni tournament nights.
+// Multi-day pass included-night summaries shared by both Island Alumni tournament nights.
 const FD_INCLUDED_EVENTS = [
   {
     id: 102,
-    slug: 'fd-alumni-basketball-night-1',
-    title: 'FD Alumni Basketball Tournament — Night 1 (demo)',
+    slug: 'island-alumni-basketball-night-1',
+    title: 'Island Alumni Basketball Tournament — Night 1 (demo)',
     starts_at: '2027-02-12T17:30:00+10:00',
     ends_at: '2027-02-12T22:00:00+10:00',
     timezone: TIMEZONE,
-    venue_name: 'Phoenix Center Gym',
+    venue_name: 'Breadfruit Road Gym',
   },
   {
     id: 103,
-    slug: 'fd-alumni-basketball-night-2',
-    title: 'FD Alumni Basketball Tournament — Night 2 Finals (demo)',
+    slug: 'island-alumni-basketball-night-2',
+    title: 'Island Alumni Basketball Tournament — Night 2 Finals (demo)',
     starts_at: '2027-02-13T17:30:00+10:00',
     ends_at: '2027-02-13T22:30:00+10:00',
     timezone: TIMEZONE,
-    venue_name: 'Phoenix Center Gym',
+    venue_name: 'Breadfruit Road Gym',
   },
 ]
 
@@ -154,11 +154,11 @@ const sellerFor = organizer => ({
 export const DEMO_EVENTS = [
   {
     id: 101,
-    slug: 'copa-de-marianas-2027',
-    title: 'Copa de Marianas 2027 (demo)',
-    short_description: 'Guam’s flagship international Brazilian Jiu-Jitsu and submission grappling tournament at UOG Calvo Field House.',
+    slug: 'reef-cup-2027',
+    title: 'Reef Cup Volleyball 2027 (demo)',
+    short_description: 'Forty teams, six courts and one long day of volleyball at Harbor Point Arena.',
     description: [
-      'Watch youth, adult, and black-belt divisions compete across six mats at the UOG Calvo Field House in Mangilao.',
+      'Watch school, open and masters teams play across six courts at Harbor Point Arena in Piti.',
       'Spectator passes include full-day re-entry with wristband, instant QR phone tickets, and shaded concessions on the concourse. All names and schedules in this preview are fictional.',
     ].join('\n\n'),
     category: 'sports',
@@ -172,17 +172,17 @@ export const DEMO_EVENTS = [
     buyer_fee_percent: 100,
     age_restriction: 'all_ages',
     timezone: TIMEZONE,
-    starts_at: '2027-01-30T08:00:00+10:00',
-    ends_at: '2027-01-30T18:30:00+10:00',
-    doors_open_at: '2027-01-30T07:15:00+10:00',
-    venue_name: DEMO_VENUES['uog-calvo-field-house'].name,
-    venue_address: DEMO_VENUES['uog-calvo-field-house'].address,
-    venue_city: DEMO_VENUES['uog-calvo-field-house'].village,
-    venue: { slug: DEMO_VENUES['uog-calvo-field-house'].slug, name: DEMO_VENUES['uog-calvo-field-house'].name },
-    organizer: DEMO_ORGANIZERS['marianas-grappling-federation-demo'],
-    seller: sellerFor(DEMO_ORGANIZERS['marianas-grappling-federation-demo']),
+    starts_at: '2027-02-20T08:00:00+10:00',
+    ends_at: '2027-02-20T18:30:00+10:00',
+    doors_open_at: '2027-02-20T07:15:00+10:00',
+    venue_name: DEMO_VENUES['harbor-point-arena-demo'].name,
+    venue_address: DEMO_VENUES['harbor-point-arena-demo'].address,
+    venue_city: DEMO_VENUES['harbor-point-arena-demo'].village,
+    venue: { slug: DEMO_VENUES['harbor-point-arena-demo'].slug, name: DEMO_VENUES['harbor-point-arena-demo'].name },
+    organizer: DEMO_ORGANIZERS['lagoon-volleyball-club-demo'],
+    seller: sellerFor(DEMO_ORGANIZERS['lagoon-volleyball-club-demo']),
     image_asset_host: IMAGE_ASSET_HOST,
-    cover_image_url: DEMO_EVENT_ART.copa,
+    cover_image_url: DEMO_EVENT_ART.reefCup,
     show_attendees: true,
     attendee_count: 148,
     attendees_preview: [
@@ -197,7 +197,7 @@ export const DEMO_EVENTS = [
     reminder: null,
     series: {
       id: 701,
-      name: 'Copa de Marianas Annual Series (demo)',
+      name: 'Reef Cup Annual Series (demo)',
       events_count: 1,
     },
     page_customization: {
@@ -208,16 +208,16 @@ export const DEMO_EVENTS = [
           enabled: true,
           items: [
             { time: '7:15 AM', title: 'Spectator doors open', note: 'Main north entrance QR scan — screenshot or PDF works offline.' },
-            { time: '8:00 AM', title: 'Kids & Youth Gi Divisions', note: 'Mats 1–6 opening rounds and medal podium.' },
-            { time: '12:30 PM', title: 'Adult & Masters Gi Divisions', note: 'All belt brackets through finals.' },
-            { time: '4:30 PM', title: 'Absolute & Superfight Showcase', note: 'Center mat finals and team trophy presentation.' },
+            { time: '8:00 AM', title: 'School pool play', note: 'Courts 1 to 6, opening rounds.' },
+            { time: '12:30 PM', title: 'Open and masters pool play', note: 'Best of three, straight through to the semifinals.' },
+            { time: '4:30 PM', title: 'Semifinals and finals', note: 'Center court, then the trophy presentation.' },
           ],
         },
         {
           type: 'faq',
           enabled: true,
           items: [
-            { question: 'Does my phone ticket work if signal drops inside the Field House?', answer: 'Yes. Save your QR ticket PDF or take a screenshot before arriving — door scanners verify passes offline.' },
+            { question: 'Does my phone ticket work if signal drops inside the arena?', answer: 'Yes. Save your QR ticket PDF or take a screenshot before arriving — door scanners verify passes offline.' },
             { question: 'Do children under 5 need a ticket?', answer: 'Kids under 5 enter free with a ticketed adult. Reserve a free Child Under 5 pass so we can count arena capacity accurately.' },
           ],
         },
@@ -271,8 +271,8 @@ export const DEMO_EVENTS = [
       },
       {
         id: 1014,
-        name: 'Matside Bleacher Pass',
-        description: 'Lower-bowl seating closest to Mats 1 & 2. Selling fast.',
+        name: 'Courtside Bleacher',
+        description: 'Lower-bowl seating closest to Courts 1 and 2. Selling fast.',
         price_cents: 2500,
         current_price_cents: 2500,
         service_fee_cents: 225,
@@ -293,8 +293,8 @@ export const DEMO_EVENTS = [
       },
       {
         id: 1015,
-        name: 'Ringside Table Seat',
-        description: 'Reserved floor-level seating next to the center superfight mat.',
+        name: 'Courtside Table Seat',
+        description: 'Reserved floor-level seating next to the center court.',
         price_cents: 4500,
         current_price_cents: 4500,
         service_fee_cents: 325,
@@ -310,11 +310,11 @@ export const DEMO_EVENTS = [
   },
   {
     id: 102,
-    slug: 'fd-alumni-basketball-night-1',
-    title: 'FD Alumni Basketball Tournament — Night 1 (demo)',
-    short_description: 'Opening-night pool play of the fictional two-night FD Alumni Basketball Tournament series.',
+    slug: 'island-alumni-basketball-night-1',
+    title: 'Island Alumni Basketball Tournament — Night 1 (demo)',
+    short_description: 'Opening-night pool play of the fictional two-night Island Alumni Basketball Tournament series.',
     description: [
-      'Catch four back-to-back alumni matchups on opening night at Phoenix Center Gym. Grab a single-night ticket or save with the 2-Night Tournament Pass covering both Friday pool play and Saturday Championship Finals.',
+      'Catch four back-to-back alumni matchups on opening night at Breadfruit Road Gym. Grab a single-night ticket or save with the 2-Night Tournament Pass covering both Friday pool play and Saturday Championship Finals.',
       'All team rosters, organizers, and passes in this preview are fictional demo fixtures.',
     ].join('\n\n'),
     category: 'sports',
@@ -331,12 +331,12 @@ export const DEMO_EVENTS = [
     starts_at: '2027-02-12T17:30:00+10:00',
     ends_at: '2027-02-12T22:00:00+10:00',
     doors_open_at: '2027-02-12T16:45:00+10:00',
-    venue_name: DEMO_VENUES['phoenix-center-gym-demo'].name,
-    venue_address: DEMO_VENUES['phoenix-center-gym-demo'].address,
-    venue_city: DEMO_VENUES['phoenix-center-gym-demo'].village,
-    venue: { slug: DEMO_VENUES['phoenix-center-gym-demo'].slug, name: DEMO_VENUES['phoenix-center-gym-demo'].name },
-    organizer: DEMO_ORGANIZERS['fd-alumni-sports-committee-demo'],
-    seller: sellerFor(DEMO_ORGANIZERS['fd-alumni-sports-committee-demo']),
+    venue_name: DEMO_VENUES['breadfruit-road-gym-demo'].name,
+    venue_address: DEMO_VENUES['breadfruit-road-gym-demo'].address,
+    venue_city: DEMO_VENUES['breadfruit-road-gym-demo'].village,
+    venue: { slug: DEMO_VENUES['breadfruit-road-gym-demo'].slug, name: DEMO_VENUES['breadfruit-road-gym-demo'].name },
+    organizer: DEMO_ORGANIZERS['island-alumni-sports-demo'],
+    seller: sellerFor(DEMO_ORGANIZERS['island-alumni-sports-demo']),
     image_asset_host: IMAGE_ASSET_HOST,
     cover_image_url: DEMO_EVENT_ART.fdNight1,
     show_attendees: true,
@@ -351,7 +351,7 @@ export const DEMO_EVENTS = [
     reminder: null,
     series: {
       id: 702,
-      name: 'FD Alumni Basketball Tournament 2027 (demo)',
+      name: 'Island Alumni Basketball Tournament 2027 (demo)',
       events_count: 2,
     },
     page_customization: {
@@ -427,11 +427,11 @@ export const DEMO_EVENTS = [
   },
   {
     id: 103,
-    slug: 'fd-alumni-basketball-night-2',
-    title: 'FD Alumni Basketball Tournament — Night 2 Finals (demo)',
-    short_description: 'Semifinals, championship game, and alumni trophy presentation at Phoenix Center Gym.',
+    slug: 'island-alumni-basketball-night-2',
+    title: 'Island Alumni Basketball Tournament — Night 2 Finals (demo)',
+    short_description: 'Semifinals, championship game, and alumni trophy presentation at Breadfruit Road Gym.',
     description: [
-      'Saturday championship night wraps up the two-night FD Alumni Basketball Tournament series with semifinal brackets, the championship tip-off, and team awards.',
+      'Saturday championship night wraps up the two-night Island Alumni Basketball Tournament series with semifinal brackets, the championship tip-off, and team awards.',
       'Holders of the 2-Night Tournament Pass already receive a dedicated Night 2 QR ticket in their pass wallet.',
     ].join('\n\n'),
     category: 'sports',
@@ -448,12 +448,12 @@ export const DEMO_EVENTS = [
     starts_at: '2027-02-13T17:30:00+10:00',
     ends_at: '2027-02-13T22:30:00+10:00',
     doors_open_at: '2027-02-13T16:45:00+10:00',
-    venue_name: DEMO_VENUES['phoenix-center-gym-demo'].name,
-    venue_address: DEMO_VENUES['phoenix-center-gym-demo'].address,
-    venue_city: DEMO_VENUES['phoenix-center-gym-demo'].village,
-    venue: { slug: DEMO_VENUES['phoenix-center-gym-demo'].slug, name: DEMO_VENUES['phoenix-center-gym-demo'].name },
-    organizer: DEMO_ORGANIZERS['fd-alumni-sports-committee-demo'],
-    seller: sellerFor(DEMO_ORGANIZERS['fd-alumni-sports-committee-demo']),
+    venue_name: DEMO_VENUES['breadfruit-road-gym-demo'].name,
+    venue_address: DEMO_VENUES['breadfruit-road-gym-demo'].address,
+    venue_city: DEMO_VENUES['breadfruit-road-gym-demo'].village,
+    venue: { slug: DEMO_VENUES['breadfruit-road-gym-demo'].slug, name: DEMO_VENUES['breadfruit-road-gym-demo'].name },
+    organizer: DEMO_ORGANIZERS['island-alumni-sports-demo'],
+    seller: sellerFor(DEMO_ORGANIZERS['island-alumni-sports-demo']),
     image_asset_host: IMAGE_ASSET_HOST,
     cover_image_url: DEMO_EVENT_ART.fdNight2,
     show_attendees: true,
@@ -468,7 +468,7 @@ export const DEMO_EVENTS = [
     reminder: null,
     series: {
       id: 702,
-      name: 'FD Alumni Basketball Tournament 2027 (demo)',
+      name: 'Island Alumni Basketball Tournament 2027 (demo)',
       events_count: 2,
     },
     page_customization: {
@@ -724,13 +724,13 @@ export const DEMO_COLLECTIONS = [
     id: 801,
     slug: 'island-sports-tournaments-demo',
     title: 'Island Sports & Tournaments (demo)',
-    description: 'Grappling championships and multi-night alumni basketball brackets across Mangilao.',
+    description: 'Volleyball tournaments and a two-night alumni basketball series.',
     seo_title: 'Island Sports & Tournaments (demo)',
     seo_description: 'Fictional preview collection of Guam sporting events on HåfaPass.',
     events: [
-      eventBySlug('copa-de-marianas-2027'),
-      eventBySlug('fd-alumni-basketball-night-1'),
-      eventBySlug('fd-alumni-basketball-night-2'),
+      eventBySlug('reef-cup-2027'),
+      eventBySlug('island-alumni-basketball-night-1'),
+      eventBySlug('island-alumni-basketball-night-2'),
     ],
   },
   {
@@ -747,14 +747,14 @@ export const DEMO_COLLECTIONS = [
   },
 ]
 
-const copaEvent = eventBySlug('copa-de-marianas-2027')
-const fdNight1Event = eventBySlug('fd-alumni-basketball-night-1')
-const fdNight2Event = eventBySlug('fd-alumni-basketball-night-2')
+const reefCupEvent = eventBySlug('reef-cup-2027')
+const fdNight1Event = eventBySlug('island-alumni-basketball-night-1')
+const fdNight2Event = eventBySlug('island-alumni-basketball-night-2')
 
-const copaTicket1 = {
+const reefCupTicket1 = {
   id: 91001,
-  display_credential: 'demo-ticket-copa-adult-1',
-  scan_credential: 'HP-DEMO-QR-V1-COPA2027-ADULT-0001-FICTIONAL',
+  display_credential: 'demo-ticket-reef-cup-adult-1',
+  scan_credential: 'HP-DEMO-QR-V1-REEFCUP2027-ADULT-0001-FICTIONAL',
   status: 'issued',
   admission_allowed: true,
   admission_block_reason: null,
@@ -762,15 +762,15 @@ const copaTicket1 = {
   attendee_email: 'avery.lindqvist@example.com',
   refundable_cents: 0,
   ticket_type: { id: 1011, name: 'Adult Spectator' },
-  event: copaEvent,
-  seller: copaEvent.seller,
+  event: reefCupEvent,
+  seller: reefCupEvent.seller,
   wallet_availability: { apple: false, google: false },
 }
 
-const copaTicket2 = {
+const reefCupTicket2 = {
   id: 91002,
-  display_credential: 'demo-ticket-copa-adult-2',
-  scan_credential: 'HP-DEMO-QR-V1-COPA2027-ADULT-0002-FICTIONAL',
+  display_credential: 'demo-ticket-reef-cup-adult-2',
+  scan_credential: 'HP-DEMO-QR-V1-REEFCUP2027-ADULT-0002-FICTIONAL',
   status: 'issued',
   admission_allowed: true,
   admission_block_reason: null,
@@ -778,8 +778,8 @@ const copaTicket2 = {
   attendee_email: 'bram.okafor@example.com',
   refundable_cents: 0,
   ticket_type: { id: 1011, name: 'Adult Spectator' },
-  event: copaEvent,
-  seller: copaEvent.seller,
+  event: reefCupEvent,
+  seller: reefCupEvent.seller,
   wallet_availability: { apple: false, google: false },
 }
 
@@ -839,16 +839,16 @@ const fdPassParentTicket = {
 }
 
 export const DEMO_TICKETS = {
-  [copaTicket1.display_credential]: copaTicket1,
-  [copaTicket2.display_credential]: copaTicket2,
+  [reefCupTicket1.display_credential]: reefCupTicket1,
+  [reefCupTicket2.display_credential]: reefCupTicket2,
   [fdPassParentTicket.display_credential]: fdPassParentTicket,
   [fdNight1Ticket.display_credential]: fdNight1Ticket,
   [fdNight2Ticket.display_credential]: fdNight2Ticket,
 }
 
-const copaOrder = {
+const reefCupOrder = {
   id: DEMO_SAMPLE_ORDER_ID,
-  reference: 'HP-DEMO-COPA27',
+  reference: 'HP-DEMO-REEF27',
   status: 'completed',
   buyer_name: 'Avery Lindqvist',
   buyer_email: 'avery.lindqvist@example.com',
@@ -866,8 +866,8 @@ const copaOrder = {
   refundable_cents: 0,
   payment_method: { type: 'card', card_brand: 'Visa', last4: '4242' },
   confirmation_delivery: { status: 'delivered', simulated: true, reconciliation_required: false },
-  event: copaEvent,
-  seller: copaEvent.seller,
+  event: reefCupEvent,
+  seller: reefCupEvent.seller,
   order_items: [
     {
       id: 70001,
@@ -879,7 +879,7 @@ const copaOrder = {
       subtotal_cents: 3000,
     },
   ],
-  tickets: [copaTicket1, copaTicket2],
+  tickets: [reefCupTicket1, reefCupTicket2],
   refund_history: [],
 }
 
@@ -921,8 +921,8 @@ const fdPassOrder = {
 }
 
 export const DEMO_ORDERS = {
-  [DEMO_SAMPLE_ORDER_ID]: copaOrder,
-  '9001': copaOrder,
+  [DEMO_SAMPLE_ORDER_ID]: reefCupOrder,
+  '9001': reefCupOrder,
   [DEMO_SAMPLE_PASS_ORDER_ID]: fdPassOrder,
   '9002': fdPassOrder,
 }

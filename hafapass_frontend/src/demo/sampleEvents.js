@@ -1,0 +1,116 @@
+// Twenty fictional events for judging the public pages with a full calendar,
+// one big event, or none (`?sample=20|1|0`, or the links in the demo banner).
+// Dates move with today so "Tonight" and "This weekend" always have something.
+import { DEMO_ORGANIZERS, DEMO_VENUES } from './demoFixtures'
+import lanternMarket from './art/lantern-market.webp'
+import villageHoops from './art/village-hoops.webp'
+import reefRun from './art/reef-run.webp'
+import lowTide from './art/low-tide.webp'
+import grillOff from './art/grill-off.webp'
+import weaveClass from './art/weave-class.webp'
+import bigLaughs from './art/big-laughs.webp'
+import lighthouse from './art/lighthouse.webp'
+import ukeCircle from './art/uke-circle.webp'
+import coralGala from './art/coral-gala.webp'
+import paddleDay from './art/paddle-day.webp'
+import yardFilms from './art/yard-films.webp'
+
+export const SAMPLE_EVENTS_SENTINEL = 'HAFAPASS_DEMO_SAMPLE_EVENTS_SENTINEL'
+
+const TIMEZONE = 'Pacific/Guam'
+const pad = value => String(value).padStart(2, '0')
+const at = (days, time) => {
+  const guam = new Date(Date.now() + 10 * 3600_000 + days * 86_400_000)
+  return `${guam.getUTCFullYear()}-${pad(guam.getUTCMonth() + 1)}-${pad(guam.getUTCDate())}T${time}:00+10:00`
+}
+// Days until the next given weekday (0 = Sunday), never today.
+const next = (weekday, weeks = 0) => {
+  const today = new Date(Date.now() + 10 * 3600_000).getUTCDay()
+  return ((weekday - today + 7) % 7 || 7) + weeks * 7
+}
+const fee = cents => (cents ? Math.round(cents * 0.05) + 100 : 0)
+
+const studio = DEMO_ORGANIZERS['coral-lantern-studio-demo']
+const alumni = DEMO_ORGANIZERS['island-alumni-sports-demo']
+const pavilion = DEMO_VENUES['starfruit-lane-pavilion-demo']
+const plaza = DEMO_VENUES['pelican-row-plaza-demo']
+const gym = DEMO_VENUES['breadfruit-road-gym-demo']
+
+let ticketId = 30000
+function type(name, cents, { left = 80, sold = 120, onSale = true, opensAt, description = 'One person, one entry.' } = {}) {
+  ticketId += 1
+  return {
+    id: ticketId, name, description, price_cents: cents, current_price_cents: cents,
+    service_fee_cents: fee(cents), all_in_price_cents: cents + fee(cents), regular_all_in_price_cents: cents + fee(cents),
+    quantity_available: left + sold, quantity_sold: sold, quantity_remaining: left, max_per_order: 8, on_sale: onSale,
+    ...(opensAt ? { pricing_schedule: { timezone: TIMEZONE, active_tier: null, next_tier: { name: 'Advance', tier_type: 'time_based', starts_at: opensAt, price_cents: cents, all_in_price_cents: cents + fee(cents) } } } : {}),
+  }
+}
+
+let eventId = 300
+function event({ slug, title, short, category, label, days, from, to, venue, organizer = studio, art, featured = false, types, sections = [], purchasable = true, attendees = 0 }) {
+  eventId += 1
+  return {
+    id: eventId, slug, title, short_description: short,
+    description: `${short}\n\nThis is a sample event made up for this preview. The organizer, venue, people and prices are fictional.`,
+    category, category_label: label, status: 'published', purchasable, is_featured: featured, assigned_seating: false,
+    transfers_enabled: true, service_fee_includes_processing: true, buyer_fee_percent: 100, age_restriction: 'all_ages',
+    timezone: TIMEZONE, starts_at: at(days, from), ends_at: at(days, to), doors_open_at: null,
+    venue_name: venue.name, venue_address: venue.address, venue_city: venue.village, venue: { slug: venue.slug, name: venue.name },
+    organizer, seller: { seller_name: organizer.business_name, ticketing_service: 'HåfaPass', operator_name: null },
+    image_asset_host: 'demo-local', cover_image_url: art || null, show_attendees: attendees > 0, attendee_count: attendees,
+    attendees_preview: attendees ? ['Avery Lindqvist', 'Bram Okafor', 'Calla Yorke', 'Dashiell Pruitt'] : [],
+    favorited: false, reminder: null, page_customization: { accent: '#087e82', sections }, ticket_types: types,
+  }
+}
+
+const SPORT = ['sports', 'Sports & Fitness']
+const MUSIC = ['concert', 'Music & Concerts']
+const FEST = ['festival', 'Festivals & Culture']
+const NIGHT = ['nightlife', 'Nightlife']
+const FOOD = ['dining', 'Food & Drink']
+const CLASS = ['workshop', 'Classes & Workshops']
+const make = ([category, label], details) => event({ category, label, ...details })
+
+const all = [
+  make(FEST, { slug: 'lantern-market', title: 'Lantern Market', short: 'Food stalls, makers and live music under the lights.', days: next(6), from: '17:00', to: '22:00', venue: plaza, art: lanternMarket, featured: true, attendees: 214,
+    types: [type('General admission', 1200, { left: 186, sold: 214 }), type('Family of four', 4000, { left: 24, sold: 36 }), type('Under 5', 0, { left: 90, sold: 40 })],
+    sections: [{ type: 'schedule', enabled: true, items: [{ time: '5:00 PM', title: 'Gates and food stalls open', note: '' }, { time: '7:00 PM', title: 'Lanterns lit', note: '' }, { time: '7:30 PM', title: 'Live music', note: '' }] }] }),
+  make(NIGHT, { slug: 'open-mic-night', title: 'Open Mic Night', short: 'Five minutes each. Sign up at the door.', days: 0, from: '19:00', to: '23:30', venue: pavilion, types: [type('Entry', 500)] }),
+  make(NIGHT, { slug: 'low-tide', title: 'Low Tide: All Night', short: 'House, disco and island edits until late.', days: next(5), from: '21:00', to: '23:59', venue: pavilion, art: lowTide, types: [type('Advance', 2000, { left: 9, sold: 191 }), type('Table for six', 18000, { left: 2, sold: 6 })] }),
+  make(SPORT, { slug: 'reef-run-5k', title: 'Reef Run 5K', short: 'A sunrise 5K along the water, with a kids’ mile after.', days: next(0), from: '06:00', to: '09:00', venue: plaza, organizer: alumni, art: reefRun, types: [type('5K runner', 2500), type('Kids’ mile', 0)] }),
+  make(MUSIC, { slug: 'uke-circle', title: 'Uke Circle', short: 'Bring a ukulele or borrow one. Beginners welcome.', days: next(3), from: '18:00', to: '19:30', venue: pavilion, art: ukeCircle, types: [type('Free seat', 0)] }),
+  make(SPORT, { slug: 'village-hoops-classic', title: 'Village Hoops Classic', short: 'Eight village teams, one night, one court.', days: next(6, 1), from: '17:30', to: '22:00', venue: gym, organizer: alumni, art: villageHoops, attendees: 92, types: [type('Bleacher seat', 1000), type('Student', 500)] }),
+  make(FOOD, { slug: 'grill-off', title: 'Grill Off', short: 'Twelve teams cook. You taste and vote.', days: next(0, 1), from: '11:00', to: '15:00', venue: plaza, art: grillOff, types: [type('Tasting pass', 1800, { left: 0, sold: 300 })], purchasable: false }),
+  make(CLASS, { slug: 'weave-a-basket', title: 'Weave a Basket', short: 'A beginner’s morning. Leaves and tools included.', days: next(6, 1), from: '09:00', to: '12:00', venue: plaza, art: weaveClass, types: [type('One seat', 3500, { left: 6, sold: 14 })] }),
+  make(['business', 'Business & Networking'], { slug: 'small-business-breakfast', title: 'Small Business Breakfast', short: 'Coffee, three short talks and time to meet people.', days: next(4, 1), from: '07:30', to: '09:00', venue: pavilion, types: [type('Breakfast included', 1500)] }),
+  make(['other', 'Other'], { slug: 'big-laughs', title: 'Big Laughs', short: 'Five comics. No refunds for groaning.', days: next(5, 1), from: '20:00', to: '22:00', venue: pavilion, art: bigLaughs, types: [type('General admission', 2200)] }),
+  make(['family', 'Family'], { slug: 'lighthouse-keeper', title: 'The Lighthouse Keeper', short: 'A new play for ages six and up, by a cast of twelve.', days: next(5, 2), from: '18:30', to: '20:30', venue: gym, art: lighthouse, types: [type('Adult', 1500), type('Child', 800)] }),
+  make(['fundraiser', 'Fundraisers & Nonprofits'], { slug: 'coral-gala', title: 'The Coral Gala', short: 'Dinner, dancing and a silent auction for the reef nursery.', days: next(6, 2), from: '18:00', to: '23:00', venue: pavilion, art: coralGala, types: [type('One seat', 12500), type('Table of ten', 110000, { left: 4, sold: 16 })] }),
+  make(SPORT, { slug: 'paddle-day', title: 'Paddle Day', short: 'Try an outrigger with a crew that knows what it’s doing.', days: next(0, 2), from: '08:00', to: '12:00', venue: plaza, organizer: alumni, art: paddleDay, types: [type('Paddler', 1000, { onSale: false, opensAt: at(6, '10:00') })], purchasable: false }),
+  make(['family', 'Family'], { slug: 'yard-films', title: 'Yard Films', short: 'A big screen, a big lawn and a film the whole family can watch.', days: next(5, 3), from: '19:00', to: '21:30', venue: plaza, art: yardFilms, types: [type('Free entry', 0)] }),
+  make(CLASS, { slug: 'first-photos', title: 'Your First Good Photo: A Two-Hour Phone Camera Workshop for Absolute Beginners and Their Parents', short: 'Bring the phone you already have.', days: next(6, 3), from: '10:00', to: '12:00', venue: pavilion, types: [type('One seat', 2000)] }),
+  make(FEST, { slug: 'plant-swap', title: 'Plant Swap', short: 'Bring a cutting, leave with another.', days: next(0, 3), from: '09:00', to: '11:30', venue: plaza, types: [type('Free entry', 0)] }),
+  make(SPORT, { slug: 'sand-court-open', title: 'Sand Court Open', short: 'Four-person beach volleyball, all levels.', days: next(6, 4), from: '08:00', to: '16:00', venue: pavilion, organizer: alumni, types: [type('Team of four', 8000), type('Spectator', 0)] }),
+  make(MUSIC, { slug: 'choir-night', title: 'Choir Night', short: 'Three choirs share one stage.', days: next(5, 4), from: '19:00', to: '21:00', venue: gym, types: [type('General admission', 1000)] }),
+  make(FOOD, { slug: 'long-table-supper', title: 'Long Table Supper', short: 'One table, sixty seats, six courses.', days: next(6, 5), from: '18:30', to: '21:30', venue: plaza, types: [type('One seat', 7500, { left: 12, sold: 48 })] }),
+  make(CLASS, { slug: 'sunrise-stretch', title: 'Sunrise Stretch', short: 'An easy hour by the water.', days: next(0, 5), from: '06:15', to: '07:15', venue: pavilion, types: [type('One mat', 800)] }),
+].sort((a, b) => a.starts_at.localeCompare(b.starts_at))
+
+const KEY = 'hafapass_demo_sample'
+export function sampleSize() {
+  try {
+    const asked = new URLSearchParams(window.location.search).get('sample')
+    if (['0', '1', '20'].includes(asked)) window.sessionStorage.setItem(KEY, asked)
+    return window.sessionStorage.getItem(KEY)
+  } catch { return null }
+}
+
+export const SAMPLE_EVENTS = all
+export function listedSampleEvents(fallback) {
+  const size = sampleSize()
+  if (size === '0') return []
+  if (size === '1') return all.filter(item => item.slug === 'lantern-market')
+  if (size === '20') return all
+  return fallback
+}

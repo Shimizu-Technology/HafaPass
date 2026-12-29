@@ -12,6 +12,7 @@ import {
   DEMO_VENUES,
   buildDemoPublicConfig,
 } from './demoFixtures'
+import { SAMPLE_EVENTS, listedSampleEvents } from './sampleEvents'
 import { lowestPurchasablePrice } from '../utils/ticketPricing'
 import { runDemoHandlers } from './handlers/registry'
 import { createDemoStaffState } from './staff/fixtures'
@@ -77,7 +78,7 @@ function paginate(items, params) {
 }
 
 function filterEvents(params) {
-  let results = [...DEMO_EVENTS]
+  let results = [...listedSampleEvents(DEMO_EVENTS)]
   const q = (params.get('q') || params.get('search') || '').trim().toLowerCase()
   const category = (params.get('category') || '').trim().toLowerCase()
   const village = (params.get('village') || '').trim().toLowerCase()
@@ -210,7 +211,7 @@ export function createDemoAdapter() {
     const eventMatch = path.match(/^\/events\/([^/]+)$/)
     if (method === 'get' && eventMatch) {
       const slug = decodeURIComponent(eventMatch[1])
-      const event = DEMO_EVENTS.find(item => item.slug === slug || String(item.id) === slug)
+      const event = [...DEMO_EVENTS, ...SAMPLE_EVENTS].find(item => item.slug === slug || String(item.id) === slug)
       if (!event) return fail(config, 404, { error: 'Event not found' })
       return ok(config, { ...event, server_now: serverNow })
     }
@@ -220,7 +221,7 @@ export function createDemoAdapter() {
       const slug = decodeURIComponent(organizerMatch[1])
       const organizer = DEMO_ORGANIZERS[slug]
       if (!organizer) return fail(config, 404, { error: 'Organizer not found' })
-      const orgEvents = DEMO_EVENTS.filter(event => event.organizer?.slug === slug)
+      const orgEvents = listedSampleEvents(DEMO_EVENTS).filter(event => event.organizer?.slug === slug)
       const { items, meta } = paginate(orgEvents, params)
       return ok(config, { ...organizer, events: items, meta, server_now: serverNow })
     }
@@ -230,7 +231,7 @@ export function createDemoAdapter() {
       const slug = decodeURIComponent(venueMatch[1])
       const venue = DEMO_VENUES[slug]
       if (!venue) return fail(config, 404, { error: 'Venue not found' })
-      const venueEvents = DEMO_EVENTS.filter(event => event.venue?.slug === slug)
+      const venueEvents = listedSampleEvents(DEMO_EVENTS).filter(event => event.venue?.slug === slug)
       const { items, meta } = paginate(venueEvents, params)
       return ok(config, { ...venue, events: items, meta, server_now: serverNow })
     }
