@@ -1,6 +1,6 @@
 import i18next from 'i18next'
 import { DEFAULT_EVENT_TIME_ZONE } from './eventTime'
-import { ownEnd } from './eventEnd'
+import { doorCloses } from './eventEnd'
 import { getServerNow } from './serverClock'
 import { activeIntlLocale, DEFAULT_LANGUAGE, normalizeLanguage } from './locale'
 
@@ -47,18 +47,18 @@ export function sortedChildTickets(childTickets = []) {
   })
 }
 
-/** A night goes by its own end, never the pass's last night. A postponed night
+/** A night goes by its own door, never the pass's last night. A postponed night
  *  is waiting for its new date, so it is not over. */
 function nightIsOver(child, now) {
   const { event } = child
   if (event?.status === 'postponed') return false
   if (event?.status === 'completed') return true
-  const end = ownEnd(event)
+  const end = doorCloses(event)
   return end !== null && end <= new Date(now).getTime()
 }
 
 /** When each night of these passes ends, for a page that stays open. */
-export const nightEnds = tickets => tickets.flatMap(ticket => (ticket.child_tickets || []).map(child => ownEnd(child.event) ?? NaN))
+export const nightEnds = tickets => tickets.flatMap(ticket => (ticket.child_tickets || []).map(child => doorCloses(child.event) ?? NaN))
 
 export function getChildNightStatus(child, now = new Date(), { locale = activeIntlLocale() } = {}) {
   const tz = child.event?.timezone || DEFAULT_EVENT_TIME_ZONE
@@ -88,7 +88,7 @@ export function getChildNightStatus(child, now = new Date(), { locale = activeIn
   const startKey = localDateKey(child.event?.starts_at, tz)
   const nowKey = localDateKey(now, tz)
   const startMs = child.event?.starts_at ? new Date(child.event.starts_at).getTime() : null
-  const endMs = ownEnd(child.event)
+  const endMs = doorCloses(child.event)
   const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime()
 
   if (child.status === 'issued' && (
@@ -118,7 +118,7 @@ export function selectSpotlightNight(childTickets = [], now = new Date()) {
     const startKey = localDateKey(child.event?.starts_at, tz)
     const nowKey = localDateKey(now, tz)
     const startMs = child.event?.starts_at ? new Date(child.event.starts_at).getTime() : null
-    const endMs = ownEnd(child.event)
+    const endMs = doorCloses(child.event)
     return (startKey && nowKey && startKey === nowKey) || (startMs !== null && endMs !== null && startMs <= nowMs && endMs >= nowMs)
   })
   if (tonight) return { kind: 'tonight', ticket: tonight, ordered }

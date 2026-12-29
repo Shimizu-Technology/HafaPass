@@ -13,6 +13,14 @@ export function ownEnd(event) {
   return time(event?.ends_at) ?? (start === null ? null : start + 4 * 3600000)
 }
 
+/** When the door stops admitting to this one night: its own end, or twelve
+ *  hours after the start when none is given (Event#admit_now_window). Tickets
+ *  go by this, so one the door still takes is never called past. */
+export function doorCloses(event) {
+  const start = time(event?.starts_at)
+  return time(event?.ends_at) ?? (start === null ? null : start + 12 * 3600000)
+}
+
 /** When an event is really over, the way the API works it out: a pass runs
  *  until its last night that is still on, whatever the pass's own page says.
  *  With no end time given, four hours after the start. Null when unknown. */

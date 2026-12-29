@@ -155,6 +155,21 @@ describe('the ticket "Show my ticket" opens', () => {
     expect(nightEnds([{ child_tickets: nights }])[0]).toBe(Date.parse('2027-01-08T13:00:00Z'))
   })
 
+  it('keeps a night with no end time on top for as long as the door admits', () => {
+    const nights = [night(2, '08'), night(3, '09')]
+    nights[0].event.ends_at = null
+    const open = { ...pass, child_tickets: nights }
+    // Started at 09:00Z. The door takes it until 21:00Z, long after midnight on Guam.
+    for (const now of ['2027-01-08T13:01:00Z', '2027-01-08T20:59:00Z']) {
+      expect(shown([open], now)).toBe(2)
+      expect(selectSpotlightNight(nights, new Date(now)).ticket.id).toBe(2)
+      expect(getChildNightStatus(nights[0], new Date(now)).code).toBe('tonight')
+    }
+    expect(shown([open], '2027-01-08T21:01:00Z')).toBe(3)
+    expect(getChildNightStatus(nights[0], new Date('2027-01-08T21:01:00Z')).code).toBe('past')
+    expect(nightEnds([open])[0]).toBe(Date.parse('2027-01-08T21:00:00Z'))
+  })
+
   it('leaves the choice to the holder when there is more than one to choose from', () => {
     const now = '2027-01-08T10:00:00Z'
     expect(shown([pass, { ...pass, id: 9 }], now)).toBeNull()
