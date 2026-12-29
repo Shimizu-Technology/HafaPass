@@ -171,7 +171,7 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
     await user.click(screen.getByRole('button', { name: '$25.00' }))
     await user.click(screen.getByRole('button', { name: 'Donate $25.00' }))
 
-    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/alumni-fundraiser?ref=CLASS98')
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/checkout/alumni-fundraiser?ref=CLASS98'))
 
     // Checkout shows $0.00 service fee, hides promo code box and event waivers, and lists the donation.
     expect(await screen.findByText('No HåfaPass buyer fee on donations or extras.')).toBeInTheDocument()
@@ -227,7 +227,7 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
     renderApp('/events/alumni-fundraiser?ref=CLASS98')
     await user.click(await screen.findByRole('button', { name: '$25.00' }))
     await user.click(screen.getByRole('button', { name: 'Donate $25.00' }))
-    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/alumni-fundraiser?ref=CLASS98')
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/checkout/alumni-fundraiser?ref=CLASS98'))
   })
 
   it('hides the donation and catalog section when catalog_purchasable is false', async () => {
@@ -269,7 +269,7 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
     await user.click(await screen.findByRole('button', { name: '$25.00' }))
     await user.click(screen.getByRole('button', { name: 'Donate $25.00' }))
     const destination = '/checkout/alumni-fundraiser'
-    expect(screen.getByTestId('route').textContent).toBe(expectedRef ? `${destination}?ref=${expectedRef}` : destination)
+    await waitFor(() => expect(screen.getByTestId('route').textContent).toBe(expectedRef ? `${destination}?ref=${expectedRef}` : destination))
 
     await user.type(await screen.findByLabelText('Full name'), 'Demo Donor')
     await user.type(screen.getByLabelText('Email address'), 'demo@example.invalid')
