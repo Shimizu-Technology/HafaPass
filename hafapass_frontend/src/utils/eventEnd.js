@@ -6,12 +6,19 @@ const time = value => {
   return Number.isFinite(at) ? at : null
 }
 
+/** When this one night is over, whatever passes are sold on its page: its own
+ *  end, or four hours after the start when none is given. Null when unknown. */
+export function ownEnd(event) {
+  const start = time(event?.starts_at)
+  return time(event?.ends_at) ?? (start === null ? null : start + 4 * 3600000)
+}
+
 /** When an event is really over, the way the API works it out: a pass runs
  *  until its last night that is still on, whatever the pass's own page says.
  *  With no end time given, four hours after the start. Null when unknown. */
 export function eventEnd(event) {
   const start = time(event?.starts_at)
-  const own = time(event?.ends_at) ?? (start === null ? null : start + 4 * 3600000)
+  const own = ownEnd(event)
   const types = event?.ticket_types || []
   const passes = types.filter(type => type.is_pass)
   const nights = passes.flatMap(pass => pass.included_events || [])

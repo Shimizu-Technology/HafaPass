@@ -1,6 +1,6 @@
 import i18next from 'i18next'
 import { DEFAULT_EVENT_TIME_ZONE } from './eventTime'
-import { hasEnded } from './eventEnd'
+import { ownEnd } from './eventEnd'
 import { getServerNow } from './serverClock'
 import { activeIntlLocale, DEFAULT_LANGUAGE, normalizeLanguage } from './locale'
 
@@ -47,6 +47,19 @@ export function sortedChildTickets(childTickets = []) {
   })
 }
 
+/** A night goes by its own end, never the pass's last night. A postponed night
+ *  is waiting for its new date, so it is not over. */
+function nightIsOver(child, now) {
+  const { event } = child
+  if (event?.status === 'postponed') return false
+  if (event?.status === 'completed') return true
+  const end = ownEnd(event)
+  return end !== null && end <= new Date(now).getTime()
+}
+
+/** When each night of these passes ends, for a page that stays open. */
+export const nightEnds = tickets => tickets.flatMap(ticket => (ticket.child_tickets || []).map(child => ownEnd(child.event) ?? NaN))
+
 export function getChildNightStatus(child, now = new Date(), { locale = activeIntlLocale() } = {}) {
   const tz = child.event?.timezone || DEFAULT_EVENT_TIME_ZONE
   const eventStatus = child.event?.status
@@ -70,11 +83,12 @@ export function getChildNightStatus(child, now = new Date(), { locale = activeIn
   if (child.status === 'issued' && child.admission_allowed === false) {
     return nightStatus('access_paused', locale)
   }
+  if (nightIsOver(child, now)) return nightStatus('past', locale)
 
   const startKey = localDateKey(child.event?.starts_at, tz)
   const nowKey = localDateKey(now, tz)
   const startMs = child.event?.starts_at ? new Date(child.event.starts_at).getTime() : null
-  const endMs = child.event?.ends_at ? new Date(child.event.ends_at).getTime() : null
+  const endMs = ownEnd(child.event)
   const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime()
 
   if (child.status === 'issued' && (
@@ -89,12 +103,14 @@ export function getChildNightStatus(child, now = new Date(), { locale = activeIn
   return nightStatus('past', locale)
 }
 
+/** The night to put on top: tonight's, else the next one, else the latest that
+ *  is not over. A night that is over is never on top; it stays in the list. */
 export function selectSpotlightNight(childTickets = [], now = new Date()) {
   const ordered = sortedChildTickets(childTickets)
   if (ordered.length === 0) return { kind: null, ticket: null, ordered }
 
   const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime()
-  const isActiveIssued = child => child.status === 'issued' && child.event?.status === 'published' && child.admission_allowed !== false
+  const isActiveIssued = child => child.status === 'issued' && child.event?.status === 'published' && child.admission_allowed !== false && !nightIsOver(child, now)
 
   const tonight = ordered.find(child => {
     if (!isActiveIssued(child)) return false
@@ -102,7 +118,7 @@ export function selectSpotlightNight(childTickets = [], now = new Date()) {
     const startKey = localDateKey(child.event?.starts_at, tz)
     const nowKey = localDateKey(now, tz)
     const startMs = child.event?.starts_at ? new Date(child.event.starts_at).getTime() : null
-    const endMs = child.event?.ends_at ? new Date(child.event.ends_at).getTime() : null
+    const endMs = ownEnd(child.event)
     return (startKey && nowKey && startKey === nowKey) || (startMs !== null && endMs !== null && startMs <= nowMs && endMs >= nowMs)
   })
   if (tonight) return { kind: 'tonight', ticket: tonight, ordered }
@@ -117,10 +133,9 @@ export function selectSpotlightNight(childTickets = [], now = new Date()) {
   })
   if (upcoming) return { kind: 'next', ticket: upcoming, ordered }
 
-  const latestNonCancelled = [...ordered]
-    .reverse()
-    .find(child => child.status !== 'cancelled' && child.event?.status !== 'cancelled')
-  return { kind: 'recent', ticket: latestNonCancelled || ordered[ordered.length - 1], ordered }
+  const left = ordered.filter(child => !nightIsOver(child, now)).reverse()
+  const ticket = left.find(child => child.status !== 'cancelled' && child.event?.status !== 'cancelled') || left[0] || null
+  return { kind: ticket ? 'recent' : null, ticket, ordered }
 }
 
 /** The one ticket "Show my ticket" can open without guessing, or null when the
@@ -133,7 +148,7 @@ export function ticketToShow(tickets, admits, now = getServerNow()) {
   if (!tickets.some(isPass)) return tickets.find(admits) || null
   const [pass] = tickets
   if (tickets.length > 1 || pass.admissions_per_night > 1) return null
-  const nights = (pass.child_tickets || []).filter(child => admits(child) && !hasEnded(child.event, now))
+  const nights = (pass.child_tickets || []).filter(admits)
   const { kind, ticket } = selectSpotlightNight(nights, new Date(now))
   return kind === 'tonight' || kind === 'next' ? ticket : null
 }

@@ -748,8 +748,11 @@ export const DEMO_COLLECTIONS = [
 ]
 
 const reefCupEvent = eventBySlug('reef-cup-2027')
-const fdNight1Event = eventBySlug('island-alumni-basketball-night-1')
-const fdNight2Event = eventBySlug('island-alumni-basketball-night-2')
+// A ticket's event is that night alone, as the API sends it: what the event
+// sells (the pass, with every night inside it) stays on the event's own page.
+const nightOnly = ({ ticket_types: _sold, ...event }) => event
+const fdNight1Event = nightOnly(eventBySlug('island-alumni-basketball-night-1'))
+const fdNight2Event = nightOnly(eventBySlug('island-alumni-basketball-night-2'))
 
 const reefCupTicket1 = {
   id: 91001,

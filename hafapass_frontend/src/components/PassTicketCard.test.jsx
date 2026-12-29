@@ -164,7 +164,7 @@ describe('PassTicketCard', () => {
     expect(getChildNightStatus(baseParent.child_tickets[1], guamEarlyMorning).label).toBe('Tonight')
   })
 
-  it('spotlights the most recent past non-cancelled night when all nights are in the past', () => {
+  it('never puts a night that is over on top, and keeps a postponed one', () => {
     const afterAllNights = new Date('2026-12-01T00:00:00Z')
     render(
       <MemoryRouter>
@@ -172,17 +172,13 @@ describe('PassTicketCard', () => {
       </MemoryRouter>,
     )
 
+    // Finals Night is over. Storm Night is still waiting for its new date.
     expect(screen.getByText('Latest Included Night')).toBeInTheDocument()
-    expect(screen.getByText('Finals Night')).toBeInTheDocument()
+    expect(screen.getByText('Storm Night')).toBeInTheDocument()
+    expect(screen.queryByText('Finals Night')).toBeNull()
 
-    // When the final night is cancelled, falls back to the latest non-cancelled night before it
-    const withoutFinals = {
-      ...baseParent,
-      child_tickets: baseParent.child_tickets.slice(0, 4),
-    }
-    const result = selectSpotlightNight(withoutFinals.child_tickets, afterAllNights)
-    expect(result.kind).toBe('recent')
-    expect(result.ticket.id).toBe(103)
+    const held = baseParent.child_tickets.filter(child => child.event.status !== 'postponed')
+    expect(selectSpotlightNight(held, afterAllNights)).toMatchObject({ kind: null, ticket: null })
   })
 
   it('distinguishes a cancelled or refund-pending pass with no child tickets from a newly issued pass', () => {

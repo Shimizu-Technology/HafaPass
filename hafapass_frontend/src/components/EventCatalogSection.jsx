@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Heart, Minus, Plus, ShoppingBag } from 'lucide-react'
 import { formatMoneyCents } from '../utils/money'
@@ -28,12 +28,6 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
 
   const activeItems = useMemo(() => (Array.isArray(items) ? items : []), [items])
 
-  const emitDraft = (nextQuantities, nextDonationText) => {
-    if (!onDraftChange) return
-    onDraftChange(buildSelections(activeItems, nextQuantities, nextDonationText))
-  }
-
-
   const hasDonations = activeItems.some(item => item.kind === 'donation')
   const hasNonDonations = activeItems.some(item => item.kind !== 'donation')
   const heading = hasDonations && hasNonDonations
@@ -44,6 +38,9 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
 
   const selections = buildSelections(activeItems, quantities, donationText)
   const selectedEntries = Object.entries(selections)
+  // The page is told what is shown here, also when a refresh changes the items.
+  const draftKey = JSON.stringify(selections)
+  useEffect(() => { onDraftChange?.(JSON.parse(draftKey)) }, [onDraftChange, draftKey])
 
   const validationErrors = {}
   activeItems.forEach(item => {
@@ -82,13 +79,11 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
     const next = Math.max(0, Math.min(cap, current + delta))
     const nextQuantities = { ...quantities, [item.id]: next }
     setQuantities(nextQuantities)
-    emitDraft(nextQuantities, donationText)
   }
 
   const updateDonationAmount = (item, value) => {
     const nextDonationText = { ...donationText, [item.id]: value }
     setDonationText(nextDonationText)
-    emitDraft(quantities, nextDonationText)
   }
 
   const handleSubmit = () => {

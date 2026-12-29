@@ -3,7 +3,9 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { ArrowRight, Calendar, ChevronDown, Download, MapPin, Sparkles, Ticket } from 'lucide-react'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
-import { childTicketHref, getChildNightStatus, selectSpotlightNight } from '../utils/passTicket'
+import { childTicketHref, getChildNightStatus, nightEnds, selectSpotlightNight } from '../utils/passTicket'
+import { getServerNow } from '../utils/serverClock'
+import useWhenPassed from '../hooks/useWhenPassed'
 import { PassAgeNotice, TicketAgeNotice } from './AgeDisclosureBadge'
 import GetDirections from './GetDirections'
 import { TicketPaper } from './EventTicket'
@@ -21,7 +23,9 @@ export default function PassTicketCard({
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const scheduleId = useId()
-  const currentTime = now || new Date()
+  const currentTime = now || new Date(getServerNow())
+  // Left open, the card moves on when a night ends.
+  useWhenPassed(nightEnds([ticket]))
   const Heading = showSummaryBanner ? 'h1' : 'h2'
 
   const parentEvent = ticket.event || fallbackEvent
@@ -203,7 +207,7 @@ export default function PassTicketCard({
         <div className="bg-surface px-4 py-4 text-sm text-neutral-600 sm:px-5">
           {ticket.status === 'cancelled' || ticket.refund_pending || (ticket.admission_block_reason || '').toLowerCase().includes('refund')
             ? t('passTicket.card.passCancelled')
-            : t('passTicket.card.nightsPending')}
+            : t(ordered.length > 0 ? 'passTicket.card.nightsOver' : 'passTicket.card.nightsPending')}
         </div>
       )}
 

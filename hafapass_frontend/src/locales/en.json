@@ -2774,6 +2774,7 @@
       "googleWallet": "Google Wallet",
       "passCancelled": "This pass has been cancelled and its included nights are no longer valid.",
       "nightsPending": "Included night tickets will appear here once issued.",
+      "nightsOver": "Every night on this pass is over. Your tickets stay in the list below.",
       "viewTicketFor": "View Ticket for {{event}}",
       "nightNumber": "night #{{id}}",
       "viewTicket": "View Ticket"
@@ -3101,7 +3102,10 @@
       "dateMoved": "The date changed.",
       "timeMoved": "The start time changed.",
       "nowOn": "This event is now {{date}} at {{time}}.",
-      "cleared": "Any tickets you had picked were cleared.",
+      "reopened": "This event is open again.",
+      "saleChanged": "What's on sale changed.",
+      "pickAgain": "Please pick again.",
+      "cleared": "Anything you had picked was cleared.",
       "endedHere": "It ended while this page was open, so tickets are no longer on sale."
     }
   }

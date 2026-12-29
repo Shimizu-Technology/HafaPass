@@ -1,5 +1,5 @@
 import { clearWaitingRoomAdmission, getWaitingRoomAdmission, waitingRoomPath } from '../utils/checkoutWaitingRoom'
-import { pickedForAnotherDate, savePicks } from '../utils/ticketPicks'
+import { clearPicks, pickedForAnotherDate, savePicks } from '../utils/ticketPicks'
 import OrganizerEmailOptIn from '../components/OrganizerEmailOptIn'
 import { allInPriceNoteKey } from '../utils/priceDisclosure'
 import { useTranslation } from 'react-i18next'
@@ -57,8 +57,16 @@ const publicEventUrl = (slug, code) => `/events/${slug}${code ? `?code=${encodeU
 
 const NOTHING_PICKED = { lineItems: [], count: 0, totalCents: 0, blocked: false }
 const NO_EXTRAS = {}
-// Picks are for one event on one date. Move the date and they are gone.
 const occasionOf = event => (event ? `${event.id}:${Date.parse(event.starts_at)}` : null)
+const extrasOnSale = event => event.catalog_purchasable === true && event.catalog_items?.length > 0
+// The form someone picks from, or null when there is nothing to pick from.
+const formOf = (event, kind) => {
+  if (['private', 'closed', 'past'].includes(kind)) return null
+  if (event.assigned_seating) {
+    return ['paid', 'free'].includes(kind) && event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(event.slug) ? 'queue' : 'seats'
+  }
+  return event.ticket_types?.length > 0 ? 'tickets' : 'extras'
+}
 
 // When an old event link resolves, the event already loaded is handed to the
 // page mounted at the current link so the swap needs no second request or
@@ -113,18 +121,34 @@ function EventDetailContent() {
   const [copied, setCopied] = useState(false)
   const [shareFallback, setShareFallback] = useState('')
   const [actionNotice, setActionNotice] = useState('')
+  const summary = event ? priceSummary(event.ticket_types || []) : null
+  const primaryAction = event ? getPrimaryAction(event, summary, getServerNow()) : null
   const occasion = occasionOf(event)
+  const form = event ? formOf(event, primaryAction.kind) : null
+  const canPick = form !== null && form !== 'queue'
+  // Everything picked here (tickets, donation, extras, seats) belongs to one
+  // round. When the date moves, or the form it was picked in goes away, a new
+  // round starts: every picker begins empty and nothing from before is sent.
+  const [seen, setSeen] = useState({ id: null, occasion: null, form: null, round: 0, offered: false, why: null, movedFrom: null })
+  const { round } = seen
+  const liveRound = useRef(round)
+  liveRound.current = round
   const [heldSelection, setHeldSelection] = useState(null)
   const [heldExtras, setHeldExtras] = useState(null)
-  const selection = heldSelection?.occasion === occasion ? heldSelection : NOTHING_PICKED
-  const catalogDraft = heldExtras?.occasion === occasion ? heldExtras.draft : NO_EXTRAS
-  const setSelection = useCallback(next => setHeldSelection({ ...next, occasion }), [occasion])
-  const setCatalogDraft = useCallback(draft => setHeldExtras({ draft, occasion }), [occasion])
-  // The date this visitor saw (or picked for) before the event moved.
-  const [seen, setSeen] = useState({ id: null, occasion: null, movedFrom: null })
+  const selection = heldSelection?.round === round ? heldSelection : NOTHING_PICKED
+  const catalogDraft = heldExtras?.round === round ? heldExtras.draft : NO_EXTRAS
+  const setSelection = useCallback(next => setHeldSelection({ ...next, round }), [round])
+  const setCatalogDraft = useCallback(draft => setHeldExtras({ draft, round }), [round])
   if (event && seen.occasion !== occasion) {
-    setSeen({ id: event.id, occasion, starts_at: event.starts_at, movedFrom: seen.id === event.id ? seen.starts_at : pickedForAnotherDate(event) })
+    // The date this visitor saw (or picked for) before the event moved.
+    const movedFrom = seen.id === event.id ? seen.starts_at : pickedForAnotherDate(event)
+    setSeen({ id: event.id, occasion, starts_at: event.starts_at, form, round: round + 1, offered: canPick, why: movedFrom ? 'moved' : null, movedFrom })
+  } else if (event && seen.form !== form) {
+    setSeen({ ...seen, form, round: round + 1, offered: seen.offered || canPick, why: canPick && seen.offered ? (seen.form ? 'changed' : 'reopened') : seen.why })
+  } else if (event && Object.keys(catalogDraft).length > 0 && !extrasOnSale(event)) {
+    setSeen({ ...seen, round: round + 1, why: 'changed' })
   }
+  useEffect(() => { if (round > 1) clearPicks(slug) }, [round, slug])
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
   const [directionsOpen, setDirectionsOpen] = useState(false)
   const [directionsTrigger, setDirectionsTrigger] = useState(null)
@@ -476,7 +500,9 @@ function EventDetailContent() {
     }
   }
 
-  const handleSeatCheckout = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }) => {
+  const handleSeatCheckout = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }, pickedIn) => {
+    // A hold that comes back after its seats were cleared is left to run out.
+    if (pickedIn !== liveRound.current) return
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
     if (!stillOn()) return
@@ -600,23 +626,22 @@ function EventDetailContent() {
   const organizerName = event.organizer?.business_name || event.organizer?.name || ''
   const truncatedDescription = (event.short_description || event.description || '').slice(0, 160)
   const eventUrl = `${PUBLIC_WEB_URL}/events/${event.slug}`
-  const summary = priceSummary(event.ticket_types || [])
   const advertisedDescription = !summary ? truncatedDescription
     : `${summary.kind === 'free' ? t('events.free') : `${t('buyer.EventDetail.from', { value1: formatTicketPrice(summary.cents) })}. ${t(allInPriceNoteKey(event.ticket_types, event.service_fee_includes_processing === true), { platform: 'HåfaPass' })}`}. ${truncatedDescription}`.slice(0, 160)
   // A direct link still opens after a postponement or cancellation so ticket
   // holders can read the status; sales are closed and the page offers no buying.
   const closedStatus = ['postponed', 'cancelled'].includes(event.status) ? event.status : null
   const showWaitlistOffer = !closedStatus && !event.private_preview && waitlistOffer && !waitlistOffer.error
-  const primaryAction = getPrimaryAction(event, summary, getServerNow())
   const onSale = ['paid', 'free'].includes(primaryAction.kind)
   // An event that ends while someone is reading keeps its panel, saying so,
   // instead of pulling the page up from under them.
   if (!['past', 'closed', 'private'].includes(primaryAction.kind)) wasOpen.current = true
   const sameDay = seen.movedFrom && formatEventDate(seen.movedFrom, event.timezone) === formatEventDate(event.starts_at, event.timezone)
-  const movedNotice = seen.movedFrom && !closedStatus && !event.private_preview && <p role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-base text-amber-950">
-    <strong>{t(sameDay ? 'public.event.timeMoved' : 'public.event.dateMoved')}</strong>{' '}
-    {t('public.event.nowOn', { date: formatEventDate(event.starts_at, event.timezone, { weekday: 'long', month: 'long' }), time: formatEventTime(event.starts_at, event.timezone) })}
-    {!event.assigned_seating && ` ${t('public.event.cleared')}`}
+  const moved = seen.why === 'moved'
+  const clearedNotice = seen.why && form && <p role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-base text-amber-950">
+    <strong>{t(moved ? (sameDay ? 'public.event.timeMoved' : 'public.event.dateMoved') : seen.why === 'reopened' ? 'public.event.reopened' : 'public.event.saleChanged')}</strong>{' '}
+    {moved && `${t('public.event.nowOn', { date: formatEventDate(event.starts_at, event.timezone, { weekday: 'long', month: 'long' }), time: formatEventTime(event.starts_at, event.timezone) })} `}
+    {t(onSale || extrasOnSale(event) ? 'public.event.pickAgain' : 'public.event.cleared')}
   </p>
   const canJoinBeforeSale = event.checkout_waiting_room_enabled && event.status === 'published' &&
     !event.private_preview && !onSale && (primaryAction.kind === 'notify' ||
@@ -809,7 +834,7 @@ function EventDetailContent() {
                 {waitlistOffer?.error && <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{waitlistOffer.error}</div>}
                 {primaryAction.kind === 'waitlist' && <div id="waitlist" className="scroll-mt-24"><WaitlistForm event={event} ticketTypes={event.ticket_types} showOriginal={content.showingOriginal} accent soldOutFirst /></div>}
                 <div className="card p-3 sm:p-5">
-                  {movedNotice}
+                  {clearedNotice}
                   {canJoinBeforeSale && <button type="button" className="btn-primary mb-3 min-h-11 w-full"
                     onClick={() => joinCheckoutWaitingRoom({ event, browseFrom })}>
                     {t('checkoutWaitingRoom.join')}
@@ -829,19 +854,19 @@ function EventDetailContent() {
                       {t('checkoutWaitingRoom.join')}
                     </button>
                   ) : event.assigned_seating ? (
-                    <SeatSelector event={event} onReserved={handleSeatCheckout} code={event.applied_code?.valid ? event.applied_code.code : null}
+                    <SeatSelector key={`seats-${round}`} event={event} onReserved={held => handleSeatCheckout(held, round)} code={event.applied_code?.valid ? event.applied_code.code : null}
                       onWaitingRoomRequired={() => {
                         clearWaitingRoomAdmission(slug)
                         joinCheckoutWaitingRoom({ event, browseFrom })
                       }} />
                   ) : event.ticket_types && event.ticket_types.length > 0 ? (
-                    primaryAction.kind === 'waitlist' ? <details><summary className="min-h-11 cursor-pointer font-semibold text-neutral-700">{t('eventActions.soldOutTypes', { count: event.ticket_types.length })}</summary><TicketTypesSection key={`tickets-${occasion}`} event={event} ticketTypes={event.ticket_types} onCheckout={handleCheckout} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} /></details> : <TicketTypesSection key={`tickets-${occasion}`} event={event} ticketTypes={event.ticket_types} onCheckout={handleCheckout} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} />
+                    primaryAction.kind === 'waitlist' ? <details><summary className="min-h-11 cursor-pointer font-semibold text-neutral-700">{t('eventActions.soldOutTypes', { count: event.ticket_types.length })}</summary><TicketTypesSection key={`tickets-${round}`} startEmpty={round > 1} event={event} ticketTypes={event.ticket_types} onCheckout={handleCheckout} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} /></details> : <TicketTypesSection key={`tickets-${round}`} startEmpty={round > 1} event={event} ticketTypes={event.ticket_types} onCheckout={handleCheckout} onSelectionChange={setSelection} primaryAction={primaryAction} onPrimaryAction={openPrimaryAction} showOriginal={content.showingOriginal} showTranslationNotice={!content.notice} />
                   ) : (
                     <p className="text-neutral-500 text-center py-4">{t('buyer.EventDetail.noTicketsAvailable')}</p>
                   )}
-                  {!closedStatus && !event.private_preview && event.catalog_purchasable === true && event.catalog_items?.length > 0 && (
+                  {!closedStatus && !event.private_preview && extrasOnSale(event) && (
                     <EventCatalogSection
-                      key={`extras-${occasion}`}
+                      key={`extras-${round}`}
                       items={event.catalog_items}
                       onCheckout={handleCatalogCheckout}
                       onDraftChange={setCatalogDraft}

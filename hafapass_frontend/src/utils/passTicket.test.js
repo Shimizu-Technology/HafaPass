@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import i18next from 'i18next'
 import { configureEnabledLanguages, setActiveLanguage } from './locale'
-import { childTicketHref, getChildNightStatus, selectSpotlightNight, sortedChildTickets, ticketToShow } from './passTicket'
+import { DEMO_ORDERS } from '../demo/demoFixtures'
+import { childTicketHref, getChildNightStatus, nightEnds, selectSpotlightNight, sortedChildTickets, ticketToShow } from './passTicket'
 
 const originalSupported = [...(i18next.options.supportedLngs || ['en'])]
 
@@ -130,6 +131,28 @@ describe('the ticket "Show my ticket" opens', () => {
   it('opens the evening once the afternoon of the same day is over', () => {
     const twoSittings = { ...pass, child_tickets: [night(2, '08', '01', '04'), night(3, '08')] }
     expect(shown([twoSittings], '2027-01-08T05:00:00Z')).toBe(3)
+  })
+
+  it('goes by each night of the sample pass, not by the last one', () => {
+    const [sample] = DEMO_ORDERS['9002'].tickets
+    const at = time => {
+      const now = `2027-02-${time}:00+10:00`
+      const { kind, ticket } = selectSpotlightNight(sample.child_tickets, new Date(now))
+      return [shown([sample], now), kind, ticket?.id ?? null, sample.child_tickets.map(child => getChildNightStatus(child, new Date(now)).code)]
+    }
+    expect(at('12T21:59')).toEqual([92002, 'tonight', 92002, ['tonight', 'upcoming']])
+    expect(at('12T22:01')).toEqual([92003, 'next', 92003, ['past', 'upcoming']])
+    expect(at('12T23:30')).toEqual([92003, 'next', 92003, ['past', 'upcoming']])
+    expect(at('13T00:30')).toEqual([92003, 'tonight', 92003, ['past', 'tonight']])
+    expect(at('13T22:31')).toEqual([null, null, null, ['past', 'past']])
+    expect(nightEnds([sample])).toEqual([Date.parse('2027-02-12T22:00:00+10:00'), Date.parse('2027-02-13T22:30:00+10:00')])
+  })
+
+  it('goes by the night’s own end even when its event lists the whole pass', () => {
+    const nights = [night(2, '08'), night(3, '15')]
+    nights[0].event.ticket_types = [{ is_pass: true, included_events: nights.map(child => ({ ...child.event })) }]
+    expect(shown([{ ...pass, child_tickets: nights }], '2027-01-08T13:01:00Z')).toBe(3)
+    expect(nightEnds([{ child_tickets: nights }])[0]).toBe(Date.parse('2027-01-08T13:00:00Z'))
   })
 
   it('leaves the choice to the holder when there is more than one to choose from', () => {

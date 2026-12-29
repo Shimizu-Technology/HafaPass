@@ -19,9 +19,9 @@ import { readPicks } from '../utils/ticketPicks'
 // ones only for platform admins.
 // `showOriginal` follows the event page's "Show original" switch for
 // machine-translated ticket names.
-export default function TicketTypesSection({ event, ticketTypes = [], onCheckout, showOriginal = false, showTranslationNotice = true, onSelectionChange, primaryAction, onPrimaryAction }) {
+export default function TicketTypesSection({ event, ticketTypes = [], onCheckout, showOriginal = false, showTranslationNotice = true, onSelectionChange, primaryAction, onPrimaryAction, startEmpty = false }) {
   const { t } = useTranslation()
-  const [quantities, setQuantities] = useState(() => readPicks(event))
+  const [quantities, setQuantities] = useState(() => startEmpty ? {} : readPicks(event))
   const [expandedPasses, setExpandedPasses] = useState({})
 
   const togglePassSchedule = (id) => setExpandedPasses(prev => ({ ...prev, [id]: !prev[id] }))

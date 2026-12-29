@@ -72,6 +72,8 @@ describe('preview-only demo-data mode', () => {
     const passOrderRes = await apiClient.get(`/orders/${DEMO_SAMPLE_PASS_ORDER_ID}`)
     expect(passOrderRes.data.tickets[0].pass_parent).toBe(true)
     expect(passOrderRes.data.tickets[0].child_tickets.length).toBe(2)
+    // Each night's ticket holds that night alone, as the API sends it.
+    for (const child of passOrderRes.data.tickets[0].child_tickets) expect(child.event).not.toHaveProperty('ticket_types')
 
     const ticketRes = await apiClient.get(`/tickets/${DEMO_SAMPLE_TICKET_CREDENTIAL}`)
     expect(ticketRes.data.scan_credential).toContain('DEMO')

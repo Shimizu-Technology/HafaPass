@@ -22,8 +22,7 @@ import PendingTransfer from '../components/PendingTransfer'
 import PassTicketCard from '../components/PassTicketCard'
 import GetDirections from '../components/GetDirections'
 import { hasDirections } from '../utils/directions'
-import { eventEnd } from '../utils/eventEnd'
-import { ticketToShow } from '../utils/passTicket'
+import { nightEnds, ticketToShow } from '../utils/passTicket'
 import useWhenPassed from '../hooks/useWhenPassed'
 import { formatEventDate, formatEventDateTime, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
 import { checkoutBuyerIdentity, clearActiveCheckout, getBuyerRefundAttempt, getOrderAccess, orderAccessHeaders, prepareBuyerRefundAttempt, recordBuyerRefundOutcome, saveOrderAccess } from '../utils/orderAccess'
@@ -275,7 +274,7 @@ function OrderConfirmationContent() {
   const myTickets = order?.status === 'completed' && usableTickets ? order.tickets.filter(ticket => ticket.pass_parent || ticket.is_pass ? ticket.child_tickets?.some(admits) : admits(ticket)) : []
   const openTicket = ticketToShow(myTickets, admits)
   // Left open overnight, a pass moves on to the next night.
-  useWhenPassed(myTickets.flatMap(ticket => (ticket.child_tickets || []).map(child => eventEnd(child.event) ?? NaN)))
+  useWhenPassed(nightEnds(myTickets))
   const deliveryUnconfirmed = !delivery?.simulated && delivery?.reconciliation_required === true
   const deliveryFailed = !delivery?.simulated && !deliveryUnconfirmed && ['failed', 'bounced', 'complained', 'suppressed'].includes(delivery?.status)
   const deliveryMessage = delivery?.simulated
