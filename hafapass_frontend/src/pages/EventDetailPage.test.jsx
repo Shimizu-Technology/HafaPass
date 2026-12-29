@@ -589,6 +589,15 @@ describe('EventDetailPage while it stays open', () => {
     expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent).lineItems).toEqual([{ ticket_type_id: 3, quantity: 1 }])
   })
 
+  it('holds paid extras to the same rule', async () => {
+    config = { payment_mode: 'test', paid_checkout_admin_only: true }
+    live = { ...event, catalog_purchasable: true, catalog_items: [{ id: 101, name: 'Scholarship fund', kind: 'donation', price_cents: 2500, minimum_price_cents: 100, quantity_remaining: null }] }
+    page()
+    await userEvent.click(await screen.findByRole('button', { name: '$25.00' }))
+    expect(await screen.findByText('Paid ticket sales open soon')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Donate $25.00' })).toBeNull()
+  })
+
   it('holds a paid waitlist offer to the same rule', async () => {
     config = { payment_mode: 'test', paid_checkout_admin_only: true }
     page('/events/reef-night?waitlist_offer=signed-offer')
