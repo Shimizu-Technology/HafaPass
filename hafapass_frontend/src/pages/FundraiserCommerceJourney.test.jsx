@@ -220,7 +220,7 @@ describe('fundraiser catalog-only checkout and promoter ref journey', () => {
     const first = renderApp('/events/alumni-fundraiser?ref=CLASS98')
     await user.click(await screen.findByRole('button', { name: 'Add one Alumni Polo Shirt' }))
     await user.click(screen.getByRole('button', { name: /Continue to checkout.*\$35\.00/ }))
-    expect(screen.getByTestId('waiting-room')).toBeInTheDocument()
+    expect(await screen.findByTestId('waiting-room')).toBeInTheDocument()
     first.unmount()
 
     // 2. Unlimited donation-only goes straight to checkout

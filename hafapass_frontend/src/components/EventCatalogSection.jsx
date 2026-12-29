@@ -21,10 +21,11 @@ function presetsForDonation(item) {
   return [...new Set(candidates)].sort((a, b) => a - b).slice(0, 3)
 }
 
-export default function EventCatalogSection({ items = [], onCheckout, onDraftChange, busy = false }) {
+// `draft` is what someone had already chosen when the section starts over.
+export default function EventCatalogSection({ items = [], onCheckout, onDraftChange, draft = {}, busy = false, unanswered = false }) {
   const { t } = useTranslation()
-  const [quantities, setQuantities] = useState({})
-  const [donationText, setDonationText] = useState({})
+  const [quantities, setQuantities] = useState(() => Object.fromEntries(Object.entries(draft).map(([id, { quantity }]) => [id, quantity])))
+  const [donationText, setDonationText] = useState(() => Object.fromEntries(Object.entries(draft).map(([id, { amount_cents }]) => [id, String(amount_cents / 100)])))
 
   const activeItems = useMemo(() => (Array.isArray(items) ? items : []), [items])
 
@@ -238,10 +239,11 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
               onClick={handleSubmit}
               className="btn-primary min-h-11 w-full text-sm disabled:opacity-50"
             >
-              {busy ? t('public.event.checking') : onlyDonationsSelected
+              {busy ? t('public.event.checking') : unanswered ? t('public.event.tryAgain') : onlyDonationsSelected
                 ? t('buyer.EventDetail.donateTotal', { total: formatMoneyCents(totalCents) })
                 : t('buyer.EventDetail.checkoutExtrasTotal', { total: formatMoneyCents(totalCents) })}
             </button>
+            {unanswered && !busy && <p role="alert" className="mt-2 text-sm text-neutral-800">{t('public.event.noAnswer')}</p>}
           </PaidCheckoutGate>
           <p className="mt-1.5 text-center text-xs text-neutral-500">{t('buyer.EventDetail.noServiceFeeOnExtras')}</p>
         </div>
