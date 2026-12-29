@@ -30,9 +30,7 @@ RSpec.describe TicketPdfGenerator do
     expect_any_instance_of(Prawn::Document).to receive(:text).with(event.title).and_call_original
     text = read_pdf.pages.map(&:text).join("\n")
     [event.title, event.venue_name, event.venue_address, ticket_type.name, ticket.seat_label].each do |value|
-      # PDF::Reader omits the invisible emoji variation selector; the original
-      # string is still passed intact to Prawn and the emoji font supports it.
-      expect(text).to include(value.delete("\uFE0F"))
+      expect(text).to include(value)
     end
     expect(text).to include("6:00 PM", "8:00 PM", "TEST TICKET - REHEARSAL ONLY", "HP-T#{ticket.id}")
     expect(text).not_to include(ticket.attendee_name, ticket.attendee_email, ticket.scan_credential, ticket.display_credential)
@@ -104,7 +102,7 @@ RSpec.describe TicketPdfGenerator do
     reader = read_pdf
     text = reader.pages.map { |page| page.text(skip_overlapping: false) }.join("\n").gsub("HåfaPass", "").gsub("TEST TICKET - REHEARSAL ONLY", "").gsub(/\s+/, "")
     expect(reader.page_count).to be > 1
-    expect(text).to include(event.title.delete("\uFE0F").gsub(/\s+/, ""))
+    expect(text).to include(event.title.gsub(/\s+/, ""))
     expect(text.scan("Hågatña").size).to eq(81)
     expect(text.scan("東京").size).to eq(80)
     last = reader.pages.last
