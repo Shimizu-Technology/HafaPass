@@ -28,7 +28,6 @@ import useContentLanguage from '../hooks/useContentLanguage'
 import NotFound from '../components/NotFound'
 import EventTicket from '../components/EventTicket'
 import PublicMessage from '../components/PublicMessage'
-import { FadeUp } from '../components/ui/ScrollReveal'
 import ChipRow from '../components/ui/ChipRow'
 import { formatEventDate, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
 import { PUBLIC_WEB_URL } from '../utils/site'
@@ -829,58 +828,56 @@ function EventDetailContent() {
 
               {/* Description */}
               {content.description && (
-                <FadeUp><div className="mt-9 sm:mt-12">
+                <div className="mt-9 sm:mt-12">
                   <h2 className="pp-h3 font-display mb-3 text-ink">{t('buyer.EventDetail.about')}</h2>
                   <div id="event-description" className={!descriptionExpanded && content.description.length > 600 ? 'line-clamp-6' : ''}><EventDescription text={content.description} format={design.description_format} /></div>
                   {content.description.length > 600 && <button type="button" aria-controls="event-description" aria-expanded={descriptionExpanded} onClick={() => setDescriptionExpanded(value => !value)} className="inline-flex min-h-11 items-center text-sm font-semibold text-brand-800">{t(descriptionExpanded ? 'eventActions.readLess' : 'eventActions.readMore')}</button>}
-                </div></FadeUp>
+                </div>
               )}
 
               <EventPageSections design={design} imageAssetHost={event.image_asset_host} />
 
               {event.organizer && (
-                <FadeUp>
-                  <div className="mt-9 border-t border-perforation pt-6 sm:mt-12">
-                    <p className="text-base font-semibold text-ink-muted">{t('buyer.EventDetail.organizer')}</p>
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-4">
-                      <div className="flex min-w-0 flex-1 items-center gap-3">
-                        {approvedImageUrl(event.organizer.logo_url, event.image_asset_host) && (
-                          <img src={event.organizer.logo_url} alt="" loading="lazy" width="48" height="48" className="h-12 w-12 shrink-0 rounded-xl object-contain" />
-                        )}
-                        <p className="pp-h3 font-display min-w-0 text-ink">
-                          {event.private_preview ? (
-                            <span>
-                              {organizerName.split(' ').slice(0, -1).join(' ')}{' '}<span className="whitespace-nowrap">{organizerName.split(' ').at(-1)}
-                              {event.organizer.verified && (
-                                <BadgeCheck
-                                  aria-label={t('buyer.EventDetail.verified')}
-                                  className="ml-1.5 inline-block h-[0.95em] w-[0.95em] align-[-0.14em] text-emerald-700"
-                                />
-                              )}</span>
-                            </span>
-                          ) : (
-                            <Link to={`/organizers/${event.organizer.slug}`} className="hover:text-brand-600">
-                              {organizerName.split(' ').slice(0, -1).join(' ')}{' '}<span className="whitespace-nowrap">{organizerName.split(' ').at(-1)}
-                              {event.organizer.verified && (
-                                <BadgeCheck
-                                  aria-label={t('buyer.EventDetail.verified')}
-                                  className="ml-1.5 inline-block h-[0.95em] w-[0.95em] align-[-0.14em] text-emerald-700"
-                                />
-                              )}</span>
-                            </Link>
-                          )}
-                        </p>
-                      </div>
-                      {!event.private_preview && (
-                        <button type="button" onClick={() => marketplaceAction('follow')} aria-pressed={event.organizer.followed} className="btn-secondary inline-flex shrink-0 items-center gap-2">
-                          <UserPlus aria-hidden="true" className="h-4 w-4" />
-                          {event.organizer.followed ? t('buyer.EventDetail.following') : t('buyer.EventDetail.follow')}
-                        </button>
+                <div className="mt-9 border-t border-perforation pt-6 sm:mt-12">
+                  <p className="text-base font-semibold text-ink-muted">{t('buyer.EventDetail.organizer')}</p>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      {approvedImageUrl(event.organizer.logo_url, event.image_asset_host) && (
+                        <img src={event.organizer.logo_url} alt="" loading="lazy" width="48" height="48" className="h-12 w-12 shrink-0 rounded-xl object-contain" />
                       )}
+                      <p className="pp-h3 font-display min-w-0 text-ink">
+                        {event.private_preview ? (
+                          <span>
+                            {organizerName.split(' ').slice(0, -1).join(' ')}{' '}<span className="whitespace-nowrap">{organizerName.split(' ').at(-1)}
+                            {event.organizer.verified && (
+                              <BadgeCheck
+                                aria-label={t('buyer.EventDetail.verified')}
+                                className="ml-1.5 inline-block h-[0.95em] w-[0.95em] align-[-0.14em] text-emerald-700"
+                              />
+                            )}</span>
+                          </span>
+                        ) : (
+                          <Link to={`/organizers/${event.organizer.slug}`} className="hover:text-brand-600">
+                            {organizerName.split(' ').slice(0, -1).join(' ')}{' '}<span className="whitespace-nowrap">{organizerName.split(' ').at(-1)}
+                            {event.organizer.verified && (
+                              <BadgeCheck
+                                aria-label={t('buyer.EventDetail.verified')}
+                                className="ml-1.5 inline-block h-[0.95em] w-[0.95em] align-[-0.14em] text-emerald-700"
+                              />
+                            )}</span>
+                          </Link>
+                        )}
+                      </p>
                     </div>
-                    {event.organizer.followed && <OrganizerEmailOptIn organizationId={event.organizer.id} />}
+                    {!event.private_preview && (
+                      <button type="button" onClick={() => marketplaceAction('follow')} aria-pressed={event.organizer.followed} className="btn-secondary inline-flex shrink-0 items-center gap-2">
+                        <UserPlus aria-hidden="true" className="h-4 w-4" />
+                        {event.organizer.followed ? t('buyer.EventDetail.following') : t('buyer.EventDetail.follow')}
+                      </button>
+                    )}
                   </div>
-                </FadeUp>
+                  {event.organizer.followed && <OrganizerEmailOptIn organizationId={event.organizer.id} />}
+                </div>
               )}
 
             </div>
