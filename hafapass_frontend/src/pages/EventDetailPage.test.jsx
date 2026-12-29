@@ -519,6 +519,21 @@ describe('EventDetailPage while it stays open', () => {
     expect(screen.queryByText('The date changed.')).toBeNull()
   })
 
+  it('clears extras with the tickets when the date moves', async () => {
+    live = { ...event, catalog_purchasable: true, catalog_items: [{ id: 101, name: 'Scholarship fund', kind: 'donation', price_cents: 2500, minimum_price_cents: 100, quantity_remaining: null }] }
+    page()
+    await userEvent.click(await screen.findByRole('button', { name: '$25.00' }))
+    await add('Under 5')
+    expect(screen.getByRole('button', { name: 'Donate $25.00' })).toBeEnabled()
+    live = { ...live, starts_at: '2099-10-27T08:00:00Z', ends_at: '2099-10-27T12:00:00Z' }
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    await screen.findByText('The date changed.')
+    expect(screen.queryByRole('button', { name: 'Donate $25.00' })).toBeNull()
+    await add('Under 5')
+    await userEvent.click(closing())
+    expect(JSON.parse(screen.getByTestId('checkout-handoff').textContent)).not.toHaveProperty('catalogSelections')
+  })
+
   it('says why picks are gone when Back finds the event on another date', async () => {
     sessionStorage.setItem('hafapass:picks:reef-night', JSON.stringify({ at: Date.now(), starts_at: '2099-10-20T07:00:00Z', picks: [[2, 2]] }))
     page()
