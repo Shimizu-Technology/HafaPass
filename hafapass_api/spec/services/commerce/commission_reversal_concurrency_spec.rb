@@ -62,22 +62,35 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
     end
     threads = workers.each_with_index.map do |work, index|
       Thread.new do
-        ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |connection|
-          holding.pop(timeout: deadline_seconds) || raise("holder never locked")
-          begin
+        outcome = nil
+        begin
+          ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |connection|
+            holding.pop(timeout: deadline_seconds) || raise("holder never locked")
             connection.transaction do
               connection.execute("SET LOCAL lock_timeout = '#{lock_timeout}'")
               pids << connection.select_value("SELECT pg_backend_pid()")
-              results << [index, work.call]
+              outcome = work.call
             end
-          rescue StandardError => e
-            results << [index, e]
           end
+        rescue StandardError => e
+          outcome = e
+        ensure
+          results << [index, outcome]
         end
       end
     end
-    threads.each(&:join)
-    holder.join
+    join_timeout = deadline_seconds + 20
+    begin
+      threads.each { |t| raise("worker thread timed out") unless t.join(join_timeout) }
+      raise("holder thread timed out") unless holder.join(join_timeout)
+    ensure
+      (threads + [holder]).each do |t|
+        next unless t&.alive?
+
+        t.kill
+        t.join(5)
+      end
+    end
     workers.size.times.map { results.pop(timeout: deadline_seconds) || raise("missing result") }
   end
 
@@ -387,7 +400,9 @@ RSpec.describe "p1.14 commission reversal concurrency", :non_transactional do
     ])
     outcomes = results.map { |_i, outcome| outcome }
     # One worker may raise a deadlock (safe retry in production); the other
-    # succeeds. At least one must have succeeded.
+    # succeeds. Any other error must fail the spec rather than hide behind the
+    # winning worker.
+    outcomes.each { |o| raise o if o.is_a?(StandardError) && !o.is_a?(ActiveRecord::Deadlocked) }
     ok = outcomes.count { |o| !o.is_a?(StandardError) }
     expect(ok).to be >= 1
     # Regardless of ordering the invariant holds: exactly one kind-3 row
