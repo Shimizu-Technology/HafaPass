@@ -63,6 +63,9 @@ function eventFacts(event) {
   }
 }
 
+// Cards in "Next on Guam".
+const SHOWN = 6
+
 function HeroWords({ status, events, total, retry, lead }) {
   const { t } = useTranslation()
   if (status === 'failed') return <div role="alert">
@@ -80,7 +83,7 @@ function HeroWords({ status, events, total, retry, lead }) {
     const price = priceSummary(lead.ticket_types)
     const state = listingState(lead, t)
     return <>
-      <p className="pp-lede"><strong className="font-display block truncate text-[1.4rem] leading-[1.1] md:text-[1.6rem]">{lead.title}</strong>
+      <p className="pp-lede"><strong className="font-display line-clamp-2 text-[1.4rem] leading-[1.1] md:text-[1.6rem]">{lead.title}</strong>
         <span className="block truncate">{[date, time, lead.venue_name].filter(Boolean).join(' · ')}</span></p>
       <div className="hm-actions"><Link to={`/events/${lead.slug}`} className="btn-primary gap-2 text-lg">{state.available ? t('public.home.getTickets') : t('pass.home.seeTickets')}<ArrowRight aria-hidden="true" className="h-5 w-5" /></Link>
         <span className="text-lg font-bold">{state.available && price ? (price.kind === 'free' ? t('events.free') : t('events.fromPrice', { price: formatTicketPrice(price.cents) })) : state.tag}</span></div>
@@ -107,6 +110,11 @@ export default function HomePage() {
   const facts = lead ? eventFacts(lead) : null
   const loading = listing.status === 'loading'
   const many = upcoming.length > 1
+  // Filters and an "All 24 events" link only help once there is more to see
+  // than the page already shows.
+  const filters = loading || upcoming.length > 3
+  const total = listing.total > listing.events.length ? listing.total : upcoming.length
+  const more = total > SHOWN
   const empty = listing.status === 'ready' && upcoming.length === 0
 
   return (
@@ -117,7 +125,7 @@ export default function HomePage() {
         <div className="pp-wrap hm-grid">
           <div className="min-w-0">
             <h1 className="pp-h1 font-display whitespace-pre-line">{t('public.home.title').replace('. ', '.\n')}</h1>
-            <div className="hm-say"><HeroWords {...listing} events={upcoming} lead={lead} /></div>
+            <div className="hm-say"><HeroWords {...listing} events={upcoming} total={total} lead={lead} /></div>
           </div>
           <TearTicket
             loading={loading}
@@ -139,14 +147,14 @@ export default function HomePage() {
         <div className="pp-wrap">
           <div className="mb-5 flex items-end justify-between gap-4 md:mb-6">
             <h2 id="upcoming-heading" className="pp-h2 font-display">{t('public.home.nextOnGuam')}</h2>
-            {many && <Link to="/events" className="pp-link shrink-0">{t('public.home.allEvents', { count: listing.total })}</Link>}
+            {more && <Link to="/events" className="pp-link shrink-0">{t('public.home.allEvents', { count: total })}</Link>}
           </div>
-          <ChipRow role="group" ariaLabel={t('pass.home.quickFilters')} className="mb-5 md:mb-8">
+          {filters && <ChipRow role="group" ariaLabel={t('pass.home.quickFilters')} className="mb-5 md:mb-8">
             {[['date=tonight', t('buyer.Events.tonight')], ['date=weekend', t('buyer.Events.thisWeekend')], ['price=free', t('buyer.Events.free')],
               ['category=concert', t('buyer.Home.MusicConcerts')], ['category=dining', t('buyer.Home.FoodDrink')], ['category=sports', t('buyer.Home.Sports')], ['category=festival', t('buyer.Home.FestivalsCulture')]]
               .map(([query, label]) => <Link key={query} to={`/events?${query}`} className="chip">{label}</Link>)}
-          </ChipRow>
-          {loading ? <RackLoading label={t('buyer.Events.loadingEvents')} count={6} /> : <EventRack events={upcoming.slice(0, 6)} aria-labelledby="upcoming-heading" />}
+          </ChipRow>}
+          {loading ? <RackLoading label={t('buyer.Events.loadingEvents')} count={SHOWN} /> : <EventRack events={upcoming.slice(0, SHOWN)} aria-labelledby="upcoming-heading" />}
         </div>
       </section>}
 

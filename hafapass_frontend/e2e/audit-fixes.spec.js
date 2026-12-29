@@ -80,9 +80,9 @@ for (const width of [320, 390, 1024, 1280]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
     for (const id of ['event-date-range', 'event-price', 'event-village']) await verifySelect(page.locator(`#${id}`))
     await page.goto('/')
-    const filters = page.getByRole('group', { name: 'Quick filters' })
-    await expect(filters.getByRole('link', { name: 'Tonight' })).toHaveAttribute('href', '/events?date=tonight')
-    await expect(filters.getByRole('link', { name: 'This weekend' })).toHaveAttribute('href', '/events?date=weekend')
+    // Three events are all on the page, so Home offers no filters.
+    await expect(page.getByRole('list', { name: 'Next on Guam' }).getByRole('listitem')).toHaveCount(3)
+    await expect(page.getByRole('group', { name: 'Quick filters' })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Choose a date or village' })).toHaveCount(0)
   })
 }

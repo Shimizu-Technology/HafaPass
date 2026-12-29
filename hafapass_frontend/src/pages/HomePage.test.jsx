@@ -94,8 +94,22 @@ describe('the public ticket', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  it('counts and filters events only when there are more than the page shows', async () => {
+    const list = count => Array.from({ length: count }, (_, i) => ({ ...event, id: 100 + i, slug: `event-${i}`, title: `Event ${i}` }))
+    apiClient.get.mockResolvedValue({ data: { events: list(2), meta: { total_count: 2 } } })
+    const { unmount } = mount()
+    await screen.findByRole('list', { name: 'Next on Guam' })
+    expect(screen.queryByRole('group', { name: 'Quick filters' })).toBeNull()
+    expect(screen.queryByRole('link', { name: /All \d+ events/ })).toBeNull()
+    unmount()
+    apiClient.get.mockResolvedValue({ data: { events: list(8), meta: { total_count: 24 } } })
+    mount()
+    expect(await screen.findByRole('link', { name: 'All 24 events' })).toHaveAttribute('href', '/events')
+    expect(screen.getByRole('group', { name: 'Quick filters' })).toBeInTheDocument()
+  })
+
   it('routes quick filters to the Events query contract', async () => {
-    apiClient.get.mockResolvedValue({ data: { events: [event, other] } })
+    apiClient.get.mockResolvedValue({ data: { events: [event, other, { ...other, id: 43, slug: 'third' }, { ...other, id: 44, slug: 'fourth' }] } })
     mount()
     const filters = within(await screen.findByRole('group', { name: 'Quick filters' }))
     expect(filters.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
@@ -135,7 +149,6 @@ describe('the public ticket', () => {
     expect(within(row).getAllByRole('link').map(a => a.getAttribute('href'))).toEqual(['/events/community-night', '/events/later'])
     expect(screen.getByTestId('tear-ticket')).toHaveTextContent('Later featured event')
     expect(events.map(e => e.id)).toEqual([38, 37])
-    expect(screen.getByRole('link', { name: 'Food & Drink' })).toHaveAttribute('href', '/events?category=dining')
   })
 
   it('falls back to the drawn cover and keeps the date when organizer artwork fails', async () => {

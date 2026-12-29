@@ -43,6 +43,8 @@ for (const width of [375, 1280]) {
         await expect(main.getByRole('link', { name: 'Back to event guide' })).toHaveCount(0)
         await expect(main.getByRole('heading', { level: 1, name: path === '/events' ? 'What’s on' : 'Discover', exact: true })).toBeVisible()
       }
+      // One email signup a page, never two.
+      await expect(page.getByRole('textbox', { name: 'Email for event alerts' })).toHaveCount(1)
       await expect(page.getByRole('main').getByRole('searchbox')).toHaveCount(0)
       await expect(page.getByRole('main').getByRole('combobox')).toHaveCount(0)
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
@@ -66,8 +68,9 @@ for (const width of [375, 1280]) {
     hasEvents = true
     await page.goto('/')
     await expect(page.getByRole('heading', { name: 'Get your ticket. Walk right in.' })).toBeVisible()
-    await expect(page.getByRole('group', { name: 'Quick filters' })).toBeVisible()
-    await expect(page.getByRole('link', { name: 'Food & Drink' })).toBeVisible()
+    // Two events are both on the page already, so no filters and no "All 2 events".
+    await expect(page.getByRole('group', { name: 'Quick filters' })).toHaveCount(0)
+    await expect(page.getByRole('link', { name: /All \d+ events/ })).toHaveCount(0)
     await expect(page.getByRole('heading', { name: 'Next on Guam' })).toBeVisible()
     // The event shows as the hero's featured pass and as a card in the list.
     await expect(page.getByTestId('tear-ticket')).toContainText('Community night')

@@ -65,7 +65,8 @@ describe('event guide filters and recovery', () => {
     mount('/events')
     await screen.findByRole('heading', { name: 'No public events are on sale right now.' })
     expect(screen.getByRole('link', { name: 'Host an event' })).toHaveAttribute('href', '/host')
-    expect(screen.getByRole('textbox', { name: 'Email for event alerts' })).toBeVisible()
+    // The footer band has the one email signup.
+    expect(screen.queryByRole('textbox', { name: 'Email for event alerts' })).not.toBeInTheDocument()
     expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
   })
