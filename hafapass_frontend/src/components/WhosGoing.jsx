@@ -1,74 +1,8 @@
 import { useTranslation } from 'react-i18next'
 
-const AVATAR_COLORS = [
-  'bg-teal-700', 'bg-accent-700', 'bg-amber-700', 'bg-indigo-700',
-  'bg-rose-700', 'bg-emerald-700', 'bg-sky-700', 'bg-purple-700'
-]
-
-function hashName(name) {
-  let hash = 0
-  for (let i = 0; i < name.length; i++) {
-    hash = name.charCodeAt(i) + ((hash << 5) - hash)
-  }
-  return Math.abs(hash)
-}
-
-function getInitial(name) {
-  return name?.charAt(0)?.toUpperCase() || '?'
-}
-
-function getColor(name) {
-  return AVATAR_COLORS[hashName(name) % AVATAR_COLORS.length]
-}
-
-export default function WhosGoing({ attendeeCount, attendeesPreview, showAttendees, compact = false }) {
+/** How many people are going, and only when the organizer shows it. */
+export default function WhosGoing({ attendeeCount, showAttendees }) {
   const { t } = useTranslation()
-  if (!showAttendees || !attendeeCount || attendeeCount === 0) return null
-
-  const maxShow = compact ? 4 : 8
-  const shown = (attendeesPreview || []).slice(0, maxShow)
-  const remaining = attendeeCount - shown.length
-
-  return (
-    <div className={compact ? "mt-3" : "mb-8"}>
-      {!compact && <h2 className="font-display text-2xl font-bold text-neutral-950 sm:text-3xl mb-4">{t('buyer.WhosGoing.whosGoing')}</h2>}
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="flex max-w-full -space-x-2">
-          {shown.map((name, i) => (
-            <div
-              key={`${name}-${i}`}
-              className={`w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-white text-sm font-bold border-2 border-white ${getColor(name)}`}
-              title={name}
-            >
-              {getInitial(name)}
-            </div>
-          ))}
-          {remaining > 0 && !compact && (
-            <div
-              className="w-9 h-9 shrink-0 rounded-full flex items-center justify-center bg-neutral-200 text-neutral-600 text-xs font-bold border-2 border-white"
-            >
-              +{remaining}
-            </div>
-          )}
-        </div>
-        <p className="text-base text-current font-medium break-words">
-          {t('buyer.WhosGoing.peopleGoing', { count: attendeeCount })}</p>
-      </div>
-    </div>
-  )
-}
-
-export function WhosGoingBadge({ attendeeCount }) {
-  const { t } = useTranslation()
-  if (!attendeeCount || attendeeCount === 0) return null
-
-  return (
-    <div className="flex items-center gap-1.5 text-xs font-medium text-neutral-500">
-      <svg className="w-3.5 h-3.5 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z" />
-        <path d="M13 5v2" /><path d="M13 17v2" /><path d="M13 11v2" />
-      </svg>
-      <span>{t('buyer.WhosGoing.countGoing', { count: attendeeCount })}</span>
-    </div>
-  )
+  if (!showAttendees || !(attendeeCount > 0)) return null
+  return <p className="mt-3 text-base font-semibold">{t('buyer.WhosGoing.peopleGoing', { count: attendeeCount })}</p>
 }

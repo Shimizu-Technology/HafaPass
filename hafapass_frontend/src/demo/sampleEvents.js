@@ -128,7 +128,7 @@ export const SAMPLE_TICKETS = Object.fromEntries([...lanternTickets, usedTicket]
 export const SAMPLE_ORDERS = {
   'demo-lantern-market': {
     id: 'demo-lantern-market', reference: 'HP-DEMO-LANTERN', status: 'completed', buyer_name: 'Avery Lindqvist', buyer_email: 'guest1@example.invalid',
-    buyer_phone: null, payment_environment: 'simulated', receipt_available: false, created_at: at(0, '09:00'), completed_at: at(0, '09:00'),
+    buyer_phone: null, payment_environment: 'simulated', receipt_available: false, created_at: new Date().toISOString(), completed_at: new Date().toISOString(),
     subtotal_cents: 2400, service_fee_cents: 320, processing_fee_bearer: 'platform', discount_cents: 0, total_cents: 2720, refunded_cents: 0, refundable_cents: 0,
     payment_method: { type: 'card', card_brand: 'Visa', last4: '4242' },
     confirmation_delivery: { status: 'delivered', simulated: true, reconciliation_required: false }, event: lantern, seller: lantern.seller,

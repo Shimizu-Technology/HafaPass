@@ -1,7 +1,7 @@
 /* Tickets. Every event prints its own: the stock takes its color from the
    event's poster (or a solid stock when it has none), the poster is printed on
    it, and the red stub is always the thing you do next. */
-.tk { --hole: 4px; --pitch: 14px; --tk-ink: #032827; --tk-soft: color-mix(in srgb, var(--tk-ink) 78%, transparent); --tk-line: rgb(3 40 39 / .24); position: relative; isolation: isolate; min-width: 0; color: var(--tk-ink); container: ticket / inline-size; filter: drop-shadow(0 18px 24px rgb(0 0 0 / .34)); }
+.tk { --hole: 4px; --pitch: 14px; --tk-ink: #032827; --tk-soft: color-mix(in srgb, var(--tk-ink) 88%, transparent); --tk-line: rgb(3 40 39 / .24); position: relative; isolation: isolate; min-width: 0; color: var(--tk-ink); container: ticket / inline-size; filter: drop-shadow(0 18px 24px rgb(0 0 0 / .34)); }
 .tk[data-stock="solid"] { --tk-soft: var(--tk-ink); }
 .tk-body { position: relative; }
 .tk-main, .tk-stub, .tk-behind { -webkit-mask-repeat: repeat-x; mask-repeat: repeat-x; -webkit-mask-size: var(--pitch) 100%; mask-size: var(--pitch) 100%; }
@@ -43,16 +43,17 @@ a.tk-stub:focus-visible, button.tk-stub:focus-visible { outline: none; box-shado
 .tk-behind::after { content: ""; position: absolute; inset: 0; background: rgb(3 40 39 / calc(var(--n) * .12)); }
 
 /* A used ticket is stamped, then kept. */
-.tk-stamp { position: absolute; z-index: 2; right: 1.1rem; top: 1.4rem; padding: .35rem .7rem .3rem; border: 3px solid currentColor; border-radius: 8px; background: rgb(251 245 232 / .92); color: #a3271f; font-size: 1.5rem; font-weight: 700; line-height: 1; transform: rotate(-9deg); text-align: center; }
+.tk-stamp { width: fit-content; margin: .75rem auto; padding: .35rem .7rem .3rem; border: 3px solid currentColor; border-radius: 8px; background: rgb(251 245 232 / .92); color: #a3271f; font-size: 1.5rem; font-weight: 700; line-height: 1; transform: rotate(-9deg); text-align: center; }
 .tk-stamp small { display: block; margin-top: .2rem; font-family: theme('fontFamily.sans'); font-size: .875rem; font-weight: 700; }
 
 /* The ticket at the door: the poster gives way to the QR, which sits on plain
-   white and never moves. */
-.tp .tk-art { aspect-ratio: 3 / 1; }
-.tp .tk-title { font-size: 1.875rem; }
-.tp .tk-title[data-long] { font-size: 1.375rem; line-height: 1.05; }
+   white and never moves. The poster is smaller, but all of it is there. */
+.tk.tp .tk-art { float: left; width: 9rem; margin: 0 .95rem .85rem 0; border-radius: 5px; }
+.tp .tk-print { padding: .1rem 0 0; }
+.tp .tk-title { font-size: 1.625rem; }
+.tp .tk-title[data-long] { font-size: 1.3125rem; line-height: 1.05; }
 .tp-when { margin-top: .35rem; font-size: 1rem; font-weight: 600; line-height: 1.4; }
-.tp-pass { margin: .85rem -.45rem 0; overflow: hidden; border-radius: 8px; background: #fff; color: theme('colors.ink.DEFAULT'); }
+.tp-pass { clear: both; overflow: hidden; border-radius: 8px; background: #fff; color: theme('colors.ink.DEFAULT'); }
 .tk .tp-stub { display: block; padding: 1.35rem 1.15rem 1.25rem; background: #fffdf8; color: theme('colors.ink.DEFAULT'); }
 
 /* Wide: the stub sits at the right end, like a long concert ticket. */

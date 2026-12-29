@@ -708,7 +708,7 @@ function EventDetailContent() {
                   returnFocusRef={directionsReturnFocusRef}
                 /></>}
               </div>}
-              <WhosGoing compact attendeeCount={event.attendee_count} attendeesPreview={event.attendees_preview} showAttendees={event.show_attendees} />
+              <WhosGoing attendeeCount={event.attendee_count} showAttendees={event.show_attendees} />
             </section>
 
             {/* Sidebar - Tickets */}

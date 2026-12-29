@@ -5,7 +5,7 @@ import { ArrowRight } from 'lucide-react'
 import apiClient from '../api/client'
 import { loadPublicConfig } from '../api/publicConfig'
 import EventAlertsSignup from '../components/EventAlertsSignup'
-import EventCard from '../components/EventCard'
+import EventRack from '../components/EventRack'
 import EventCover from '../components/EventCover'
 import { TicketPaper } from '../components/EventTicket'
 import GuamPhoto from '../components/GuamPhoto'
@@ -127,7 +127,7 @@ export default function HomePage() {
             time={facts?.time || t('public.tear.time')}
             place={lead ? lead.venue_name : t('public.tear.place')}
             ticketType={lead?.ticket_types?.[0]?.name || t('public.tear.type')}
-            qrValue={lead ? `${PUBLIC_WEB_URL}/events/${lead.slug}` : `${PUBLIC_WEB_URL}/events`}
+            qrValue={`${PUBLIC_WEB_URL}/events`}
             after={lead && listingState(lead, t).available ? <Link to={`/events/${lead.slug}`} className="btn-primary">{t('public.home.getTickets')}</Link> : null}
           />
         </div>
@@ -144,9 +144,7 @@ export default function HomePage() {
               ['category=concert', t('buyer.Home.MusicConcerts')], ['category=dining', t('buyer.Home.FoodDrink')], ['category=sports', t('buyer.Home.Sports')], ['category=festival', t('buyer.Home.FestivalsCulture')]]
               .map(([query, label]) => <Link key={query} to={`/events?${query}`} className="chip">{label}</Link>)}
           </ChipRow>
-          <ul role="list" aria-labelledby="upcoming-heading" className="ev-grid ev-list">
-            {upcoming.slice(0, 6).map(event => <li key={event.id}><EventCard event={event} /></li>)}
-          </ul>
+          <EventRack events={upcoming.slice(0, 6)} aria-labelledby="upcoming-heading" />
         </div>
       </section>}
 

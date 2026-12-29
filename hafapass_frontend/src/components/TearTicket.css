@@ -13,8 +13,7 @@
 .tt[data-stock="solid"] .tt-art { margin: 0; border-radius: 0; }
 .tt .tk-paper img { filter: blur(24px) saturate(2.1); }
 .tt-next { display: flex; min-height: 44px; flex-wrap: wrap; align-items: center; justify-content: center; gap: .25rem 1.25rem; }
-.tt-valid { margin-top: calc(7 * var(--u)); display: flex; align-items: center; justify-content: center; gap: calc(6 * var(--u)); height: calc(26 * var(--u)); background: #ecfdf5; color: #047857; font-size: calc(11.5 * var(--u)); font-weight: 700; }
-.tt-valid::before { content: ""; width: calc(7 * var(--u)); height: calc(7 * var(--u)); border-radius: 50%; background: #10b981; }
+.tt-valid { margin-top: calc(7 * var(--u)); display: flex; align-items: center; justify-content: center; gap: calc(6 * var(--u)); height: calc(26 * var(--u)); background: #ffb12e; color: #032827; font-size: calc(11.5 * var(--u)); font-weight: 700; }
 .tt-qr { width: calc(150 * var(--u)); height: calc(150 * var(--u)); padding: calc(9 * var(--u)); border-radius: calc(6 * var(--u)); background: #fff; margin: calc(9 * var(--u)) auto calc(2 * var(--u)); }
 .tt-qr svg { display: block; width: 100%; height: 100%; }
 .tt-type { margin-top: calc(5 * var(--u)); font-size: calc(17 * var(--u)); font-weight: 700; line-height: 1.1; }
@@ -25,18 +24,18 @@
 
 /* Laid out where the app's card sits, at full size; the torn state scales it
    down onto that card, so both artworks line up exactly. */
-.tt-paper { position: absolute; z-index: 2; left: calc(41 * var(--u)); top: calc(52 * var(--u)); width: calc(274 * var(--u)); transform-origin: 0 0; transform: translate(calc(-42 * var(--u)), calc(26 * var(--u))) rotate(-6deg); filter: drop-shadow(0 calc(14 * var(--u)) calc(18 * var(--u)) rgb(0 0 0 / .38)); }
+.tt-paper { position: absolute; z-index: 2; left: calc(41 * var(--u)); top: calc(52 * var(--u)); width: calc(274 * var(--u)); transform-origin: 0 0; transform: translate(calc(-42 * var(--u)), calc(8 * var(--u))) rotate(-6deg); filter: drop-shadow(0 calc(14 * var(--u)) calc(18 * var(--u)) rgb(0 0 0 / .38)); }
 .tt-face { --hole: calc(3 * var(--u)); position: relative; isolation: isolate; color: var(--tk-ink, #032827); border-radius: calc(13 * var(--u)) calc(13 * var(--u)) 0 0; overflow: hidden; }
 .tt-body { padding: calc(14 * var(--u)) calc(18 * var(--u)) calc(16 * var(--u)); }
 .tt-title { font-size: calc(25 * var(--u)); font-weight: 700; line-height: 1; letter-spacing: -.01em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.tt-facts { display: flex; justify-content: space-between; gap: calc(12 * var(--u)); margin-top: calc(10 * var(--u)); font-size: calc(12.5 * var(--u)); font-weight: 600; line-height: 1.35; }
+.tt-facts { display: flex; justify-content: space-between; gap: calc(12 * var(--u)); margin-top: calc(9 * var(--u)); font-size: max(.875rem, calc(12.5 * var(--u))); font-weight: 600; line-height: 1.35; }
 .tt-facts span:last-child { text-align: right; }
 .tt-face, .tt-stub { -webkit-mask-repeat: repeat-x; mask-repeat: repeat-x; -webkit-mask-size: calc(11 * var(--u)) 100%; mask-size: calc(11 * var(--u)) 100%; }
 .tt-face { -webkit-mask-image: radial-gradient(circle calc(3 * var(--u)) at 50% 100%, transparent 94%, #000); mask-image: radial-gradient(circle calc(3 * var(--u)) at 50% 100%, transparent 94%, #000); }
 .tt-stub { -webkit-mask-image: radial-gradient(circle calc(3 * var(--u)) at 50% 0, transparent 94%, #000); mask-image: radial-gradient(circle calc(3 * var(--u)) at 50% 0, transparent 94%, #000); }
 .tt-stub { display: flex; width: 100%; align-items: center; justify-content: space-between; min-height: calc(74 * var(--u)); padding: 0 calc(18 * var(--u)); border-radius: 0 0 calc(13 * var(--u)) calc(13 * var(--u)); background: #c9362e; color: #fff; font-size: calc(25 * var(--u)); font-weight: 700; line-height: 1; cursor: grab; touch-action: pan-y; transform-origin: 3% 0; transform: rotate(var(--pull, 0deg)); }
 .tt-stub:active { cursor: grabbing; }
-.tt-stub small { font-size: max(12px, calc(11.5 * var(--u))); font-weight: 700; line-height: 1.3; text-align: right; white-space: pre-line; }
+.tt-stub small { font-size: max(.875rem, calc(11.5 * var(--u))); font-weight: 700; line-height: 1.3; text-align: right; white-space: pre-line; }
 .tt .tt-stub:focus-visible { outline: none; box-shadow: inset 0 0 0 calc(3 * var(--u)) #fff; }
 
 .tt-app > * { opacity: 0; }

@@ -493,7 +493,6 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
         )}
         {/* The event's own ticket. Nothing on it moves: the QR has to scan. */}
         <EventTicket event={event} title={eventContent.title} eager className="tp" data-testid="ticket-card"
-          stamp={<TicketStamp event={event} ticket={ticket} />}
           stub={<div className="tk-stub tp-stub">
             {ticket.seat?.obstructed_view && <p className="mb-3 text-base text-amber-800">{t('buyerAccount.ticketPage.obstructedView')}{ticket.seat.view_note ? `: ${ticket.seat.view_note}` : ''}</p>}
             <div className="space-y-2.5">
@@ -607,7 +606,8 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
               <p className="mt-2 text-sm text-content-muted tabular-nums break-all text-center select-all">{t('buyerAccount.ticketPage.ticketHPT', { id: ticket.id })}</p>
             </div> : (
               <div className="px-6 py-7 text-center">
-                <p className="text-lg font-semibold text-neutral-900">{t('buyerAccount.ticketPage.entryCodeUnavailable')}</p>
+                {ticket.status === 'checked_in' ? <TicketStamp event={event} ticket={ticket} />
+                  : <p className="text-lg font-semibold text-neutral-900">{t('buyerAccount.ticketPage.entryCodeUnavailable')}</p>}
                 <p className="mt-1 text-base text-neutral-700">{ticket.admission_allowed === true
                   ? t('buyerAccount.ticketPage.openThisTicketFromYourSecureOrderConfirmation')
                   : ticket.admission_block_reason || t(`buyerAccount.ticketPage.entryState.${ticket.status}`, { defaultValue: t('buyerAccount.ticketPage.thisTicketIsNotCurrentlyValidForEntry') })}</p>
@@ -620,6 +620,7 @@ function TicketContent({ authContext, siblings: orderTickets = [], shown, framed
             <p className="font-display text-2xl font-bold leading-tight [overflow-wrap:anywhere]">{ticket_type.name}</p>
             {attendeeName && <p className="mt-1 text-xl font-semibold [overflow-wrap:anywhere]">{attendeeName}</p>}
             {ticket.seat && <p className="mt-1 text-lg font-semibold">{ticket.seat.display_label}</p>}
+            {ticket.status !== 'checked_in' && <TicketStamp event={event} ticket={ticket} />}
             {ticket.pass_child && ticket.parent_pass?.ticket_type_name && <p className="mt-1 flex items-center justify-center gap-1.5 text-base font-semibold">
               <Sparkles aria-hidden="true" className="h-4 w-4 shrink-0" />{t('buyerAccount.ticketPage.partOfPass', { name: ticket.parent_pass.ticket_type_name })}
             </p>}

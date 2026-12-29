@@ -42,11 +42,15 @@ export function DrawnCover({ event, className = '', bare = false }) {
   </span>
 }
 
-/** The organizer's artwork, or a drawn cover when there is none (or it fails). */
+/** The organizer's artwork, or a drawn cover when there is none (or it fails).
+ *  A square or tall poster is shown whole, never cropped to a wide strip:
+ *  its words can be anywhere. */
 export default function EventCover({ event, alt = '', eager = false, className = '', bare = false }) {
   const [failed, setFailed] = useState(null)
+  const [tall, setTall] = useState(null)
   const src = event.cover_image_url
   if (!approvedImageUrl(src, event.image_asset_host) || failed === src) return <DrawnCover event={event} className={className} bare={bare} />
   return <img src={src} alt={alt} width="1600" height="900" loading={eager ? 'eager' : 'lazy'} decoding="async"
-    onError={() => setFailed(src)} className={`ev-cover ${className}`} style={{ objectPosition: focalPosition(event.page_customization) }} />
+    onLoad={({ target }) => { if (target.naturalWidth < target.naturalHeight * 1.4) setTall(src) }}
+    onError={() => setFailed(src)} data-whole={tall === src || undefined} className={`ev-cover ${className}`} style={{ objectPosition: focalPosition(event.page_customization) }} />
 }

@@ -511,7 +511,7 @@ function OrderConfirmationContent() {
           </div> : isProcessing && <p className="mt-2 text-base text-amber-200">{t('buyerAccount.orderConfirmationPage.thisPageRefreshesAutomaticallyDoNotSubmitAnother')}</p>}
           {pollError && <p role="status" className="mt-3 rounded-lg bg-warning-50 p-3 text-sm text-warning-800">{t('buyerAccount.orderConfirmationPage.stillCheckingOrder')}</p>}
         </div>
-        {openTicket && <div className="min-w-0"><OrderTicket orderId={id} event={event} title={eventContent.title} tickets={myTickets} to={`/tickets/${encodeURIComponent(openTicket.display_credential)}?order=${id}`} /></div>}
+        {openTicket && <div className="min-w-0"><OrderTicket orderId={id} event={event} title={eventContent.title} tickets={myTickets} orderedAt={order.completed_at || order.created_at} to={`/tickets/${encodeURIComponent(openTicket.display_credential)}?order=${id}`} /></div>}
         </div>
       </header>
       <div className="or-body">

@@ -31,12 +31,26 @@
 .pp-band .pp-h1 { font-size: clamp(2.5rem, 11.5vw, 3.4rem); }
 @media (min-width: 900px) { .pp-band-in { padding-block: 3.25rem 3rem; } .pp-band .pp-h1 { font-size: 4.75rem; } }
 
+.pp-band-wait { height: 11rem; }
+@media (min-width: 900px) { .pp-band-wait { height: 15rem; } }
+/* Plain rows of links or facts. */
+.pp-rows { border-top: 1px solid theme('colors.perforation'); }
+.pp-rows > li { border-bottom: 1px solid theme('colors.perforation'); }
+.pp-rows a { display: block; padding-block: .85rem; font-size: 1.125rem; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; color: theme('colors.ink.DEFAULT'); }
+.pp-rows a:hover { text-decoration: underline; text-underline-offset: 4px; }
+.pol { font-size: 1.0625rem; line-height: 1.65; color: theme('colors.ink.muted'); overflow-wrap: anywhere; }
+.pol section { margin-top: 2.25rem; }
+.pol section p { margin-top: .75rem; }
+/* The stub that belongs to no ticket. */
+.nf-stub { display: grid; width: 9.5rem; height: 5.25rem; place-items: center; background: theme('colors.action.DEFAULT'); color: #fff; font-size: 2.75rem; line-height: 1; border-radius: 0 0 12px 12px; transform: rotate(-7deg); -webkit-mask: radial-gradient(circle 4px at 50% 0, transparent 94%, #000) 0 0 / 14px 100% repeat-x; mask: radial-gradient(circle 4px at 50% 0, transparent 94%, #000) 0 0 / 14px 100% repeat-x; }
+
 /* Event lists. The cards are tickets: see tickets.css. */
 .ev-grid { display: grid; gap: 1.75rem 1.5rem; }
 @media (min-width: 640px) { .ev-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (min-width: 1024px) { .ev-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2.25rem 1.75rem; } }
 .ev-grid > li { display: flex; min-width: 0; }
 .ev-cover { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ev-cover[data-whole] { object-fit: contain; }
 .ev-date { display: flex; flex-direction: column; align-items: center; font-size: 1rem; font-weight: 700; line-height: 1.15; }
 .ev-date b { font-size: 2.5rem; font-weight: 700; line-height: .95; }
 @media (max-width: 639px) { .ev-list { gap: .85rem; } .ev-list > li:first-child { margin-bottom: .4rem; } }
@@ -58,14 +72,15 @@
 .ev-skeleton { height: 24rem; border-radius: 14px; background: theme('colors.paper.deep'); }
 
 /* Home. */
-.hm-hero { position: relative; isolation: isolate; overflow: clip; padding-block: 1.6rem 1.25rem; background: theme('colors.ink.DEFAULT'); color: #fff; }
+.hm-hero { position: relative; isolation: isolate; overflow: clip; padding-block: .75rem 1.25rem; background: theme('colors.ink.DEFAULT'); color: #fff; }
 .hm-photo { position: absolute; z-index: -1; inset: 6rem 0 auto; height: 42rem; }
 .hm-photo img { width: 100%; height: 100%; object-fit: cover; object-position: 60% 0; }
 .hm-photo::after { content: ""; position: absolute; inset: 0; background: linear-gradient(#032827, rgb(3 40 39 / .74) 10%, rgb(3 40 39 / .5) 34%, rgb(3 40 39 / .06) 52%, rgb(3 40 39 / .06) 76%, #032827 100%); }
-.hm-grid { display: grid; gap: 1.6rem; }
-.hm-say { min-height: 8.75rem; margin-top: .85rem; }
+.hm-grid { display: grid; gap: 1.1rem; }
+.hm-hero .tt { --u: .82px; }
+.hm-say { margin-top: .6rem; }
 .hm-say .pp-lede { max-width: 27rem; }
-.hm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.25rem; margin-top: 1.15rem; }
+.hm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.25rem; margin-top: .9rem; }
 @media (min-width: 900px) {
   .hm-hero { padding-block: 3.25rem 1.75rem; }
   .hm-photo { inset: 0; height: auto; }
@@ -213,13 +228,14 @@
 .or-badge { margin-bottom: .9rem; }
 .or-in[data-ticket] .pp-h1 { font-size: 2.125rem; }
 .or-in[data-ticket] .or-badge { float: right; margin: 0 0 .5rem 1rem; }
-.or-ticket { margin-top: 1.6rem; }
-.or-in:has(.tk-behind) .or-ticket { margin-top: 2.4rem; }
+.or-ticket { margin-top: 1rem; }
+.or-in:has(.tk-behind) .or-ticket { margin-top: 1.6rem; }
+.or-plain { margin-top: .35rem; font-size: 1.0625rem; }
 .or-receipt { margin-top: .35rem; }
 .or-body { max-width: 40rem; margin-inline: auto; padding: 2rem 1.25rem 2.5rem; }
 @media (min-width: 1024px) {
   .or-in[data-ticket] { display: grid; max-width: 72rem; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 4rem; align-items: center; padding: 3rem 2rem 4rem; }
-  .or-in[data-ticket] .or-ticket { margin-top: 0; }
+  .or-in[data-ticket] .or-ticket { margin-top: 1rem; }
   .or-in .pp-h1, .or-in[data-ticket] .pp-h1 { font-size: 4rem; }
   .or-in[data-ticket] .or-badge { float: none; margin: 0 0 1rem; }
 }

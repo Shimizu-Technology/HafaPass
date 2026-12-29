@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Compass, Search } from 'lucide-react'
+import { Search } from 'lucide-react'
 import SEO from './SEO'
 
 const copyFor = t => ({
@@ -42,34 +42,25 @@ export default function NotFound({ kind = 'page', backTo }) {
   }
 
   return (
-    <section data-release-safe="not-found" aria-labelledby="not-found-title" className="mx-auto flex max-w-xl flex-col items-center px-4 py-16 text-center sm:py-24">
+    <section data-release-safe="not-found" aria-labelledby="not-found-title" className="public-listing-min-height pass-public bg-paper">
       <SEO title={t('buyer.NotFound.notFound')} noIndex />
-      <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-50 text-brand-600">
-        <Compass aria-hidden="true" className="h-7 w-7" />
-      </div>
-      <p className="mt-6 text-sm font-semibold uppercase tracking-wider text-brand-700">{t('buyer.NotFound.notFound')}</p>
-      <h1 id="not-found-title" className="mt-2 font-display text-3xl font-bold text-neutral-950 sm:text-4xl">{copy.title}</h1>
-      <p className="mt-3 text-base text-content-muted">{copy.message}</p>
-
-      <form role="search" onSubmit={search} className="mt-8 flex w-full flex-col gap-3 sm:flex-row">
-        <label htmlFor="not-found-search" className="sr-only">{t('buyer.NotFound.searchEvents')}</label>
-        <div className="relative flex-1">
-          <Search aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
-          <input
-            id="not-found-search"
-            type="search"
-            value={query}
-            onChange={event => setQuery(event.target.value)}
-            placeholder={t('buyer.NotFound.searchEventsOrVenues')}
-            className="input !pl-10 text-base"
-          />
+      <div className="pp-wrap pt-10 md:pt-16">
+        <div aria-hidden="true" className="nf-stub"><span className="font-display">404</span></div>
+        <h1 id="not-found-title" className="pp-h1 font-display mt-6 max-w-3xl text-ink">{copy.title}</h1>
+        <p className="pp-lede mt-3 max-w-xl text-ink-muted">{copy.message}</p>
+        <form role="search" onSubmit={search} className="mt-7 flex max-w-xl flex-col gap-3 sm:flex-row">
+          <label htmlFor="not-found-search" className="sr-only">{t('buyer.NotFound.searchEvents')}</label>
+          <div className="relative flex-1">
+            <Search aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-ink-muted" />
+            <input id="not-found-search" type="search" value={query} onChange={event => setQuery(event.target.value)}
+              placeholder={t('buyer.NotFound.searchEventsOrVenues')} className="input min-h-12 !pl-12 !text-base" />
+          </div>
+          <button type="submit" className="btn-primary min-h-12">{t('buyer.NotFound.search')}</button>
+        </form>
+        <div className="mt-4 flex flex-wrap gap-x-6">
+          <Link to={backTo || '/events'} className="pp-link text-ink">{t('buyer.NotFound.browseEvents')}</Link>
+          <Link to="/" className="pp-link text-ink">{t('buyer.NotFound.goToHome')}</Link>
         </div>
-        <button type="submit" className="btn-primary">{t('buyer.NotFound.search')}</button>
-      </form>
-
-      <div className="mt-4 flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
-        <Link to={backTo || '/events'} className="btn-secondary">{t('buyer.NotFound.browseEvents')}</Link>
-        <Link to="/" className="btn-ghost">{t('buyer.NotFound.goToHome')}</Link>
       </div>
     </section>
   )

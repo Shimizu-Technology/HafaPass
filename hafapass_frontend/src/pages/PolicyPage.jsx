@@ -1,9 +1,10 @@
 import { useTranslation } from 'react-i18next'
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useParams } from 'react-router-dom'
-import { Loader2 } from 'lucide-react'
 import apiClient from '../api/client'
 import { apiErrorMessage } from '../api/errors'
+import BuyerTitleBand from '../components/BuyerTitleBand'
+import PublicMessage from '../components/PublicMessage'
 import SEO from '../components/SEO'
 import PolicyLanguageNotice from '../components/PolicyLanguageNotice'
 import { PUBLIC_WEB_URL } from '../utils/site'
@@ -28,19 +29,15 @@ export default function PolicyPage() {
   }, [])
 
   if (error) {
-    return (
-      <div className="min-h-screen bg-neutral-50 px-4 py-20">
-        <div className="mx-auto max-w-xl rounded-2xl border border-red-200 bg-white p-8 text-center">
-          <h1 className="text-2xl font-bold text-neutral-950">{t('buyerDiscovery.policy.policyUnavailable')}</h1>
-          <p role="alert" className="mt-3 text-neutral-700">{apiErrorMessage(error, t('buyerDiscovery.policy.weCouldNotLoadTheAuthoritativePolicy'), t)}</p>
-          <button className="btn-primary mt-6" onClick={() => window.location.reload()}>{t('buyerDiscovery.policy.retry')}</button>
-        </div>
-      </div>
-    )
+    return <div className="public-listing-min-height pass-public bg-paper"><div className="pp-wrap pp-narrow pt-6">
+      <PublicMessage as="h1" title={t('buyerDiscovery.policy.policyUnavailable')} actions={<button type="button" className="btn-primary" onClick={() => window.location.reload()}>{t('buyerDiscovery.policy.retry')}</button>}>
+        <p role="alert">{apiErrorMessage(error, t('buyerDiscovery.policy.weCouldNotLoadTheAuthoritativePolicy'), t)}</p>
+      </PublicMessage>
+    </div></div>
   }
 
   if (!registry) {
-    return <div role="status" aria-label={t('buyerDiscovery.policy.loadingPolicy')} className="grid min-h-screen place-items-center"><Loader2 aria-hidden="true" className="h-8 w-8 animate-spin motion-reduce:animate-none text-brand-600" /></div>
+    return <div role="status" aria-label={t('buyerDiscovery.policy.loadingPolicy')} className="public-listing-min-height pass-public bg-paper"><div data-header-band="dark" className="pp-band pp-band-wait" /></div>
   }
 
   const content = registry.policies[policy]
@@ -52,30 +49,29 @@ export default function PolicyPage() {
     : null
 
   return (
-    <div className="min-h-screen bg-neutral-50 px-4 py-12">
+    <div className="public-listing-min-height pass-public bg-paper">
       <SEO title={content.title} description={content.summary} url={`${PUBLIC_WEB_URL}/policies/${policy}`} />
-      <article className="mx-auto max-w-3xl rounded-2xl border border-neutral-200 bg-white p-6 shadow-soft sm:p-10">
-        <h1 translate="no" lang="en" className="notranslate mt-3 text-3xl font-bold tracking-tight text-neutral-950">{content.title}</h1>
+      <BuyerTitleBand compact title={<span translate="no" lang="en" className="notranslate">{content.title}</span>}>
         {effectiveDate && (
-          <p className="mt-3 text-sm font-medium text-brand-800">{t('buyerDiscovery.policy.effective')} <time dateTime={registry.effectiveDate}>{effectiveDate}</time> · {t('buyerDiscovery.policy.versionLabel', { version: registry.version })}</p>
+          <p className="mt-4 text-base">{t('buyerDiscovery.policy.effective')} <time dateTime={registry.effectiveDate}>{effectiveDate}</time> · {t('buyerDiscovery.policy.versionLabel', { version: registry.version })}</p>
         )}
-        <PolicyLanguageNotice className="mt-5" />
-        <div translate="no" lang="en" data-testid="authoritative-policy-body" className="notranslate mt-6 space-y-7">
-          <p className="text-base leading-7 text-neutral-600">{content.summary}</p>
+      </BuyerTitleBand>
+      <article className="pp-wrap pp-narrow pb-16 pt-8 md:pt-12">
+        <PolicyLanguageNotice className="mb-6" />
+        <div translate="no" lang="en" data-testid="authoritative-policy-body" className="notranslate pol">
+          <p className="pp-lede font-semibold text-ink">{content.summary}</p>
           {content.sections.map(section => (
             <section key={section.heading}>
-              <h2 className="text-lg font-semibold text-neutral-900">{section.heading}</h2>
-              {String(section.body).split(/\n\s*\n/).map((paragraph, index) => (
-                <p key={index} className="mt-2 leading-7 text-neutral-600">{paragraph}</p>
-              ))}
+              <h2 className="pp-h3 font-display text-ink">{section.heading}</h2>
+              {String(section.body).split(/\n\s*\n/).map((paragraph, index) => <p key={index}>{paragraph}</p>)}
             </section>
           ))}
         </div>
-        <nav aria-label={t('buyerDiscovery.policy.otherPolicies')} className="mt-10 border-t border-neutral-200 pt-6 text-sm text-neutral-700">
-          <p className="font-semibold text-neutral-900">{t('buyerDiscovery.policy.otherPolicies')}</p>
-          <ul className="mt-2 flex flex-wrap gap-x-4">
+        <nav aria-label={t('buyerDiscovery.policy.otherPolicies')} className="mt-12">
+          <h2 className="pp-h3 font-display text-ink">{t('buyerDiscovery.policy.otherPolicies')}</h2>
+          <ul role="list" className="pp-rows mt-3">
             {Object.entries(registry.policies).filter(([key]) => key !== policy).map(([key, document]) => (
-              <li key={key}><Link className="inline-flex min-h-11 items-center text-brand-800 underline" to={`/policies/${key}`}><span translate="no" lang="en" className="notranslate">{document.title}</span></Link></li>
+              <li key={key}><Link to={`/policies/${key}`}><span translate="no" lang="en" className="notranslate">{document.title}</span></Link></li>
             ))}
           </ul>
         </nav>

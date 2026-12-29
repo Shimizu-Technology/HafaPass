@@ -3,7 +3,7 @@ import { useState, useEffect } from 'react'
 import { Link, useSearchParams, useMatch } from 'react-router-dom'
 import { Search, X } from 'lucide-react'
 import apiClient from '../api/client'
-import EventCard from '../components/EventCard'
+import EventRack from '../components/EventRack'
 import EmptyInventory from '../components/EmptyInventory'
 import PublicMessage from '../components/PublicMessage'
 import SEO from '../components/SEO'
@@ -184,13 +184,7 @@ export default function EventsPage() {
               actions={filtered ? <button type="button" className="btn-primary" onClick={clearFilters}>{t('public.events.showAll')}</button> : <Link to="/host" className="btn-primary">{t('nav.hostEvent')}</Link>}>
               {filtered ? t('buyer.Events.tryAdjustingYourSearchOrFiltersToFind') : t('buyer.Events.thereAreNoUpcomingEventsListedRightNow')}
             </PublicMessage>
-          ) : events.length === 1 ? (
-            <EventCard event={events[0]} size="feature" eager />
-          ) : (
-            <ul role="list" className="ev-grid ev-list">
-              {events.map((event, index) => <li key={event.id} className="min-w-0"><EventCard event={event} eager={index < 2} /></li>)}
-            </ul>
-          )}
+          ) : <EventRack events={events} />}
           {!loading && !loadError && meta.total_pages > 1 && (
             <nav className="mt-12 flex items-center justify-center gap-4" aria-label={t('buyer.Events.eventResultsPages')}>
               <button type="button" className="btn-secondary" disabled={!meta.prev_page} onClick={() => changePage(meta.prev_page)}>{t('buyer.Events.previous')}</button>

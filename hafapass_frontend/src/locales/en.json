@@ -3081,7 +3081,7 @@
       "loading": "Tickets for Guam events, on your phone.",
       "manyLede_one": "{{count}} event coming up on Guam. Pay on your phone, then show your phone at the door.",
       "manyLede_other": "{{count}} events coming up on Guam. Pay on your phone, then show your phone at the door.",
-      "emptyLede": "Tickets for Guam events, on your phone. No public events are on sale right now, so go ahead and tear this sample.",
+      "emptyLede": "No public events are on sale right now. Go ahead, tear this sample.",
       "errorLede": "Tickets for Guam events, on your phone. We couldn’t load the event list just now.",
       "oneEvent": "On HåfaPass now",
       "seeEvents": "See what’s on",
@@ -3106,7 +3106,7 @@
     "tear": {
       "sample": "Sample ticket",
       "wait": "Your ticket lands here",
-      "ready": "Ready to scan",
+      "ready": "Sample code, not for entry",
       "tear": "Tear here",
       "note": "Go on,\nit’s only a sample",
       "label": "Tear the sample ticket",
@@ -3155,10 +3155,13 @@
       "tear": "Tear here",
       "inside_one": "Your QR is inside",
       "inside_other": "Your {{count}} QRs are inside",
-      "open_one": "Open your ticket",
-      "open_other": "Open your {{count}} tickets",
       "name": "Name",
-      "admitted": "Admitted"
+      "admitted": "Admitted",
+      "show_one": "Show my ticket",
+      "show_other": "Show my tickets"
+    },
+    "recover": {
+      "lede": "Enter your email. We’ll send a link that opens your tickets."
     }
   }
 }
