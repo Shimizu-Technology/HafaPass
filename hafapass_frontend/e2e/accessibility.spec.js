@@ -45,7 +45,7 @@ async function prepare(page) {
       sections: [{ heading: 'Your purchase', body: 'Keep your receipt.' }] } },
   }))
   await page.route('**/api/v1/event_categories', route => json(route, { categories: [] }))
-  await page.route('**/api/v1/events/accessible-night', route => json(route, event))
+  await page.route('**/api/v1/events/accessible-night*', route => json(route, event))
   await page.route('**/api/v1/events?**', route => json(route, { events: [event], meta: { current_page: 1, total_pages: 1, total_count: 1 } }))
   await page.route('**/api/v1/marketplace*', route => json(route, {}))
   await page.route('**/api/v1/organizer/organizations', route => json(route, [{ id: 1, name: 'Island Events' }]))

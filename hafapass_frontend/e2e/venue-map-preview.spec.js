@@ -71,7 +71,7 @@ const syntheticEvent = {
 async function stubApi(page, { mapStatus = 200 } = {}) {
   await page.route('**/api/v1/health', route => json(route, { status: 'ok' }))
   await page.route('**/api/v1/config', route => json(route, { environment: 'test', payment_mode: 'simulate', launch_capabilities: {} }))
-  await page.route('**/api/v1/events/uog-night-market', route => json(route, syntheticEvent))
+  await page.route('**/api/v1/events/uog-night-market*', route => json(route, syntheticEvent))
   await page.route('**/api/v1/events/uog-night-market/map_preview*', route => {
     if (mapStatus !== 200) {
       return route.fulfill({ status: mapStatus, body: '', headers: { 'Cache-Control': 'no-store' } })

@@ -545,7 +545,7 @@ function EventDetailContent() {
         clearPicks(slug)
         if (answer.slug !== slug) followLink.current(answer, answer.id === event.id ? event.starts_at : null)
         else { setEvent(answer); toPanel.current() }
-        return no
+        return { go: false, moved: true }
       }
       // Same event, same date. A new link alone changes nothing for the buyer.
       const here = answer.slug === slug ? answer : { ...answer, slug, previous_slugs: event.previous_slugs, redirected_from: event.redirected_from }
@@ -698,9 +698,15 @@ function EventDetailContent() {
     }
   }
 
+  // Lets go of seats that won't be bought, so they can be picked again at once.
+  const giveBack = ({ seatHoldToken }) => {
+    apiClient.delete(`/events/${slug}/seat_holds`, { data: { token: seatHoldToken } }).catch(() => { /* The hold runs out by itself. */ })
+  }
+
   const handleSeatCheckout = ({ checked, ...held }, pickedIn) => {
-    // A hold that comes back after its seats were cleared is left to run out.
-    if (pickedIn !== liveRound.current || !mounted.current || liveRoute.current.slug !== slug) return
+    if (!mounted.current || liveRoute.current.slug !== slug) return
+    // The seats were cleared while the hold was out.
+    if (pickedIn !== liveRound.current) return giveBack(held)
     seatRelease.current?.release()
     const mine = { held, readMap: checked.readMap, round: pickedIn, changes: NO_CHANGES }
     setHeldSeats(mine)
@@ -713,11 +719,11 @@ function EventDetailContent() {
   const goWithSeats = useRef(null)
   goWithSeats.current = mine => {
     const { held } = mine
-    void afterCheck('held', { lineItems: held.lineItems, seats: held.seats, readMap: mine.readMap, held: true, extras: catalogDraft }, on => sendSeats(held, on, catalogDraft), ({ on = event, map, seatsNow }) => {
+    void afterCheck('held', { lineItems: held.lineItems, seats: held.seats, readMap: mine.readMap, held: true, extras: catalogDraft }, on => sendSeats(held, on, catalogDraft), ({ moved, map, seatsNow }) => {
       // The hold fixes the price, so the map is read for it once.
       setHeldSeats({ ...mine, readMap: map ? null : mine.readMap, changes: seatsNow || mine.changes, held: seatsNow ? { ...held, seats: seatsNow.seats } : held })
       // Some of them can't be sold now, and a hold goes to checkout whole.
-      if (seatsNow?.gone.length) apiClient.delete(`/events/${on.slug}/seat_holds`, { data: { token: held.seatHoldToken } }).catch(() => { /* It runs out by itself. */ })
+      if (moved || seatsNow?.gone.length) giveBack(held)
       setTimeout(() => { if (document.activeElement === document.body) toPanel.current() })
     })
   }

@@ -691,6 +691,7 @@ describe('EventDetailPage while it stays open', () => {
     const reserve = () => screen.getByRole('button', { name: /^Reserve/ })
     beforeEach(() => {
       live = seated
+      apiClient.delete.mockResolvedValue({ data: {} })
       apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? config : url.endsWith('/seating') ? map : live }))
     })
     const move = async () => {
@@ -767,7 +768,6 @@ describe('EventDetailPage while it stays open', () => {
       beforeEach(() => {
         seating = map
         expires = '2099-10-01T00:10:00Z'
-        apiClient.delete.mockResolvedValue({ data: {} })
         apiClient.get.mockImplementation(url => (url.endsWith('/seating') ? (seating ? Promise.resolve({ data: seating }) : new Promise(() => {})) : Promise.resolve({ data: url === '/config' ? config : live })))
       })
 
@@ -816,6 +816,14 @@ describe('EventDetailPage while it stays open', () => {
         expect(await screen.findByRole('button', { name: seatName })).toHaveAttribute('aria-pressed', 'false')
       })
 
+      it('gives the seats back when the date moved, and shows the new one', async () => {
+        await reserveThen(() => { live = { ...live, starts_at: '2099-10-27T08:00:00Z', ends_at: '2099-10-27T12:00:00Z' } })
+        expect((await screen.findByText('The date changed.')).closest('[role="status"]')).toHaveTextContent('Please pick again.')
+        expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+        expect(apiClient.delete).toHaveBeenCalledWith('/events/reef-night/seat_holds', { data: { token: 'hold-1' } })
+        expect(await screen.findByRole('button', { name: seatName })).toHaveAttribute('aria-pressed', 'false')
+      })
+
       it('keeps the seats held when there is no answer, and tries again', async () => {
         await reserveThen(() => { seating = null; vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) })
         expect(screen.getByRole('button', { name: 'Checking the event…' })).toBeDisabled()
@@ -846,6 +854,7 @@ describe('EventDetailPage while it stays open', () => {
       await move()
       await act(async () => { answer({ data: { token: 'hold-1', expires_at: '2099-10-01T00:10:00Z' } }) })
       expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+      expect(apiClient.delete).toHaveBeenCalledWith('/events/reef-night/seat_holds', { data: { token: 'hold-1' } })
 
       await userEvent.click(await screen.findByRole('button', { name: seatName }))
       await userEvent.click(reserve())

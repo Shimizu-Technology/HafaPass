@@ -17,7 +17,7 @@ async function prepare(page) {
   await page.route('**/api/v1/health', route => json(route, { status: 'ok' }))
   await page.route('**/api/v1/config', route => json(route, { payment_mode: 'simulate', service_fee_percent: 0,
     service_fee_flat_cents: 0, buyer_terms_version: 'qa-v1' }))
-  await page.route('**/api/v1/events/guam-community-night', route => json(route, event))
+  await page.route('**/api/v1/events/guam-community-night*', route => json(route, event))
   await page.route('**/api/v1/marketplace*', route => json(route, {}))
 }
 
@@ -27,7 +27,7 @@ for (const [width, height] of [[375, 812], [1024, 768], [1280, 800], [1440, 900]
     await prepare(page)
     const covered = { ...event, image_asset_host: 'art.example.test', cover_image_url: 'https://art.example.test/uploads/cover.jpg' }
     await page.route(covered.cover_image_url, route => route.fulfill({ path: 'public/og-host.jpg', contentType: 'image/jpeg' }))
-    await page.route('**/api/v1/events/guam-community-night', route => json(route, covered))
+    await page.route('**/api/v1/events/guam-community-night*', route => json(route, covered))
     await page.goto('/events/guam-community-night')
     await expect(page.getByRole('heading', { name: event.title })).toBeVisible()
     await page.evaluate(() => document.fonts.ready)
@@ -97,7 +97,7 @@ test('buyer-pays prices are all-in from the first display through the checkout t
       all_in_price_cents: 2199, service_fee_cents: 200, quantity_remaining: 20, on_sale: true }] }
   await page.route('**/api/v1/config', route => json(route, { payment_mode: 'simulate', service_fee_percent: 5,
     service_fee_flat_cents: 100, processing_fee_bearer: 'platform', buyer_terms_version: 'qa-v1' }))
-  await page.route('**/api/v1/events/guam-community-night', route => json(route, allIn))
+  await page.route('**/api/v1/events/guam-community-night*', route => json(route, allIn))
   await page.goto('/events/guam-community-night')
   const tickets = page.locator('#tickets')
   await expect(tickets.getByText('$21.99', { exact: true })).toBeVisible()
@@ -116,7 +116,7 @@ test('an event outage retries in place instead of pretending the event is missin
   await prepare(page)
   let requests = 0
   let restored = false
-  await page.route('**/api/v1/events/guam-community-night', route => {
+  await page.route('**/api/v1/events/guam-community-night*', route => {
     requests += 1
     return !restored ? json(route, { error: 'Synthetic outage' }, 503) : json(route, event)
   })
@@ -184,7 +184,7 @@ test('waiting room keeps the buyer’s place on refresh and sends admission with
   await page.setViewportSize({ width: 390, height: 844 })
   await prepare(page)
   const queuedEvent = { ...event, checkout_waiting_room_enabled: true }
-  await page.route('**/api/v1/events/guam-community-night', route => json(route, queuedEvent))
+  await page.route('**/api/v1/events/guam-community-night*', route => json(route, queuedEvent))
   const visits = []
   let joined = false
   const opensAt = '2099-01-04T00:00:00Z'

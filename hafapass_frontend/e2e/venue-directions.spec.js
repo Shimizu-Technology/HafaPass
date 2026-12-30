@@ -85,7 +85,7 @@ const syntheticTicket = {
 async function stubApi(page) {
   await page.route('**/api/v1/health', route => json(route, { status: 'ok' }))
   await page.route('**/api/v1/config', route => json(route, { environment: 'test', payment_mode: 'simulate', launch_capabilities: {} }))
-  await page.route('**/api/v1/events/reef-lantern-showcase', route => json(route, syntheticEvent))
+  await page.route('**/api/v1/events/reef-lantern-showcase*', route => json(route, syntheticEvent))
   await page.route('**/api/v1/orders/801', route => json(route, syntheticOrder))
   await page.route('**/api/v1/tickets/demo-ticket-cred-901', route => json(route, syntheticTicket))
 }
