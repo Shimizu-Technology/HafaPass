@@ -124,8 +124,18 @@ test('checkout configuration failure keeps cached support reachable at 390px', a
   await page.goto('/events/community-night')
   await expect(page.locator('footer').getByRole('link', { name: 'Contact support', exact: true })).toHaveAttribute('href', /^mailto:support@shimizu-technology\.com\?/)
   await page.getByRole('button', { name: 'Increase quantity for General admission', exact: true }).click()
-  await page.route('**/api/v1/config', route => route.fulfill({ status: 503, json: { error: 'Synthetic config outage' } }))
+  // The event page never takes a missing answer about paid sales for a yes.
+  let answersEventPage = false
+  await page.route('**/api/v1/config', route => (answersEventPage && !page.url().includes('/checkout/')
+    ? route.fallback() : route.fulfill({ status: 503, json: { error: 'Synthetic config outage' } })))
   await page.getByRole('button', { name: /Checkout/ }).click()
+  await expect(page.getByText('nothing has been reserved')).toBeVisible({ timeout: 15_000 })
+  await expect(page).toHaveURL(/\/events\/community-night$/)
+  await expect(page.locator('footer').getByRole('link', { name: 'Contact support', exact: true })).toBeVisible()
+  // The outage can also start between the event page and checkout.
+  answersEventPage = true
+  await page.locator('#tickets').getByRole('button', { name: 'Try again', exact: true }).click()
+  await expect(page).toHaveURL(/\/checkout\/community-night/)
   await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
   await expect(page.locator('main').getByRole('link', { name: 'Contact support', exact: true })).toHaveAttribute('href', /^mailto:support@shimizu-technology\.com\?/)
   await expect(page.locator('main').getByRole('link', { name: '(671) 483-0219', exact: true })).toHaveAttribute('href', 'tel:6714830219')
