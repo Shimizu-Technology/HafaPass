@@ -2,14 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, Tag, X } from 'lucide-react'
 import { MAX_LOOKUP_CODE_LENGTH } from '../utils/marketplaceAttribution'
-
-const ERROR_KEYS = {
-  not_found: 'eventCodes.notFound',
-  inactive: 'eventCodes.inactive',
-  not_started: 'eventCodes.notStarted',
-  expired: 'eventCodes.expired',
-  used_up: 'eventCodes.usedUp',
-}
+import { CODE_REASONS } from '../utils/orderChanges'
 
 // Shows the code from an /events/:slug?code=X link (or one typed here):
 // what it unlocked or why it can't be used. The event page stays usable
@@ -53,7 +46,7 @@ export default function EventCodeEntry({ appliedCode, acceptsCodes, ticketTypes,
   }
 
   const error = throttled ? t('eventCodes.tooManyAttempts')
-    : appliedCode && !appliedCode.valid ? t(ERROR_KEYS[appliedCode.error_code] || 'eventCodes.notFound', { code: appliedCode.code })
+    : appliedCode && !appliedCode.valid ? t(CODE_REASONS[appliedCode.error_code] || CODE_REASONS.not_found, { code: appliedCode.code })
       : null
   if (!acceptsCodes && !error) return null
 

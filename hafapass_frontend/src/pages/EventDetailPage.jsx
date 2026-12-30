@@ -15,7 +15,8 @@ import useEndedRefresh from '../hooks/useEndedRefresh'
 import useWhenPassed from '../hooks/useWhenPassed'
 import usePaidCheckoutAdminOnly, { publishPaidCheckoutAdminOnly } from '../hooks/usePaidCheckoutAdminOnly'
 import useCodeDiscount, { knownFree, leftToPay } from '../hooks/useCodeDiscount'
-import { discountOf, discountRequest, mayCoverAll, startCheck, typeOnSale } from '../utils/checkoutCheck'
+import { discountOf, discountRequest, mayCoverAll, startCheck } from '../utils/checkoutCheck'
+import { NO_CHANGES, anyChange, changeText, extrasOnSale, orderChanges, seatChanges, typeOf, typeOnSale } from '../utils/orderChanges'
 import { currentAccountRole } from '../utils/workspace'
 import PaidCheckoutGate from '../components/PaidCheckoutGate'
 import { isTimeoutError, slowConnectionMessage } from '../api/errors'
@@ -23,6 +24,7 @@ import WhosGoing from '../components/WhosGoing'
 import TicketTypesSection from '../components/TicketTypesSection'
 import EventCatalogSection from '../components/EventCatalogSection'
 import SeatSelector from '../components/SeatSelector'
+import HeldSeats from '../components/HeldSeats'
 import WaitlistForm from '../components/WaitlistForm'
 import SEO from '../components/SEO'
 import RouteLoading from '../components/RouteLoading'
@@ -40,7 +42,7 @@ import ChipRow from '../components/ui/ChipRow'
 import { formatEventDate, formatEventTime, formatEventTimeRange } from '../utils/eventTime'
 import { PUBLIC_WEB_URL } from '../utils/site'
 import { eventBrowseReturn } from '../utils/browseReturn'
-import { formatTicketPrice, isTicketPurchasable, isTicketSaleUnavailable, priceSummary, purchasableAllInPrices, ticketAllInCents, ticketPriceCents } from '../utils/ticketPricing'
+import { formatTicketPrice, isTicketSaleUnavailable, priceSummary, purchasableAllInPrices, ticketAllInCents, ticketPriceCents } from '../utils/ticketPricing'
 import { AllInPriceNote, SellerLine } from '../components/PriceDisclosure'
 import { getPrimaryAction, selectionAction } from '../utils/eventPrimaryAction'
 import { getServerNow } from '../utils/serverClock'
@@ -58,22 +60,14 @@ import EventCodeEntry from '../components/EventCodeEntry'
 
 const publicEventUrl = (slug, code) => `/events/${slug}${code ? `?code=${encodeURIComponent(code)}` : ''}`
 
+// The API repeats a public answer for up to 15 seconds, also after a donation is
+// switched off. It keeps no copy for a series that can't exist, and answers the same.
+const FRESH = { params: { series: '.' } }
+
 const NOTHING_PICKED = { lineItems: [], count: 0, totalCents: 0, blocked: false }
 const NO_EXTRAS = {}
 const extrasCents = draft => Object.values(draft).reduce((sum, item) => sum + item.quantity * (item.amount_cents || 0), 0)
-// The same at this event's prices. Only a donation costs what the buyer typed.
-const extrasCentsOn = (event, draft) => Object.entries(draft).reduce((sum, [id, { quantity, amount_cents }]) => {
-  const item = event.catalog_items?.find(candidate => String(candidate.id) === id)
-  return sum + quantity * ((item?.kind === 'donation' ? amount_cents : item?.price_cents) || 0)
-}, 0)
 const occasionOf = event => (event ? `${event.id}:${Date.parse(event.starts_at)}` : null)
-const extrasOnSale = event => event.catalog_purchasable === true && event.catalog_items?.length > 0
-// What someone picked is judged item by item. `shut`: the whole event went off
-// sale since. A donation or extra depends only on its own setting.
-const typeOf = (event, id) => event.ticket_types?.find(type => type.id === id)
-const ticketOpen = (event, id, shut) => !shut && Boolean(typeOf(event, id)) && isTicketPurchasable(typeOf(event, id))
-const extraOpen = (event, id) => extrasOnSale(event) && event.catalog_items.some(item => String(item.id) === String(id) && (item.quantity_remaining == null || item.quantity_remaining > 0))
-const wentOffSale = (before, now) => before.purchasable !== false && now.purchasable === false
 const actionKind = event => getPrimaryAction(event, priceSummary(event.ticket_types || []), getServerNow()).kind
 // The form someone picks from, or null when there is nothing to pick from.
 const formOf = (event, kind) => {
@@ -147,7 +141,7 @@ function EventDetailContent() {
   // Tickets and seats picked here belong to a round, donations and extras to
   // another. When the date moves, or something picked can't be bought any more,
   // a new round starts with only what is left (`kept`), and says what went.
-  const [seen, setSeen] = useState({ id: null, occasion: null, form: null, round: 0, extrasRound: 0, offered: false, why: null, movedFrom: null })
+  const [seen, setSeen] = useState({ event: null, form: null, round: 0, extrasRound: 0, offered: false, why: null, movedFrom: null })
   const { round, extrasRound } = seen
   const rounds = `${round}.${extrasRound}`
   const liveRounds = useRef(rounds)
@@ -164,46 +158,41 @@ function EventDetailContent() {
   const [heldExtras, setHeldExtras] = useState(null)
   const selection = heldSelection?.round === round ? heldSelection : NOTHING_PICKED
   const catalogDraft = heldExtras?.round === extrasRound ? heldExtras.draft : NO_EXTRAS
-  // Seats already held, waiting for the buyer to go on to checkout.
+  // Seats already held, until the event has been checked once more.
   const [heldSeats, setHeldSeats] = useState(null)
-  const seatsWaiting = heldSeats?.round === round && Date.parse(heldSeats.held.seatHoldExpiresAt) > getServerNow() ? heldSeats : null
-  useWhenPassed([heldSeats ? Date.parse(heldSeats.held.seatHoldExpiresAt) : NaN])
+  const seatsWaiting = heldSeats?.round === round ? heldSeats : null
   const setSelection = useCallback(next => { setHeldSelection({ ...next, round }); setNoAnswer(null) }, [round])
   const setCatalogDraft = useCallback(draft => { setHeldExtras({ draft, round: extrasRound }); setNoAnswer(null) }, [extrasRound])
-  const names = useRef({})
+  const liveChanges = useRef(null)
+  liveChanges.current = seen.changes
   const seatsPicked = useRef(0)
   const setSeatsPicked = useCallback(count => { seatsPicked.current = count }, [])
-  if (event && seen.occasion !== occasion) {
+  const before = seen.event
+  if (event && occasionOf(before) !== occasion) {
     // The date this visitor saw (or picked for) before the event moved.
-    const replaced = seen.id !== null && seen.id !== event.id
-    const movedFrom = replaced ? null : seen.id === event.id ? seen.starts_at : cameFromDate.current || pickedForAnotherDate(event)
-    setSeen({ id: event.id, occasion, starts_at: event.starts_at, form, purchasable: event.purchasable, round: round + 1, extrasRound: extrasRound + 1,
+    const replaced = before !== null && before.id !== event.id
+    const movedFrom = replaced ? null : before ? before.starts_at : cameFromDate.current || pickedForAnotherDate(event)
+    setSeen({ event, form, round: round + 1, extrasRound: extrasRound + 1,
       offered: canPick, why: movedFrom ? 'moved' : replaced ? 'changed' : null, movedFrom })
   } else if (event && seen.form !== form && !(seen.form && form)) {
-    setSeen({ ...seen, form, purchasable: event.purchasable, round: round + 1, extrasRound: extrasRound + 1, kept: null, keptExtras: null,
+    setSeen({ ...seen, event, form, round: round + 1, extrasRound: extrasRound + 1, kept: null, keptExtras: null,
       offered: seen.offered || canPick, why: canPick && seen.offered ? 'reopened' : seen.why })
   } else if (event) {
-    const shut = wentOffSale(seen, event)
+    const changes = orderChanges(before, event, { lineItems: selection.lineItems, extras: catalogDraft })
     const reshaped = seen.form !== form
-    const goneTickets = selection.lineItems.filter(item => !ticketOpen(event, item.ticket_type_id, shut)).map(item => item.ticket_type_id)
-    const goneExtras = Object.keys(catalogDraft).filter(id => !extraOpen(event, id))
-    if (goneTickets.length || goneExtras.length) {
-      const kept = selection.lineItems.filter(item => !reshaped && !goneTickets.includes(item.ticket_type_id))
-      const keptExtras = Object.entries(catalogDraft).filter(([id]) => !goneExtras.includes(id))
-      setSeen({ ...seen, form, purchasable: event.purchasable,
-        ...(goneTickets.length || reshaped ? { round: round + 1, kept: Object.fromEntries(kept.map(item => [item.ticket_type_id, item.quantity])) } : {}),
-        ...(goneExtras.length ? { extrasRound: extrasRound + 1, keptExtras: Object.fromEntries(keptExtras) } : {}),
-        why: 'closed', gone: [...goneTickets.map(id => typeOf(event, id)?.name || names.current[id]),
-          ...goneExtras.map(id => event.catalog_items?.find(item => String(item.id) === id)?.name || names.current[`extra-${id}`])].filter(Boolean),
-        left: kept.length + keptExtras.length + (form === 'seats' ? seatsPicked.current : 0) > 0 })
+    if (anyChange(changes)) {
+      const kept = selection.lineItems.filter(item => !reshaped && !changes.closedTickets.includes(item.ticket_type_id))
+      const keptExtras = Object.entries(catalogDraft).filter(([id]) => !changes.closedExtras.includes(id))
+      setSeen({ ...seen, event, form,
+        ...(changes.closedTickets.length || reshaped ? { round: round + 1, kept: Object.fromEntries(kept.map(item => [item.ticket_type_id, item.quantity])) } : {}),
+        ...(changes.closedExtras.length ? { extrasRound: extrasRound + 1, keptExtras: Object.fromEntries(keptExtras) } : {}),
+        why: 'picks', changes, left: kept.length + keptExtras.length + (form === 'seats' ? seatsPicked.current : 0) > 0 })
     } else if (reshaped) {
       // Seats are kept by the map itself, so this page can't say which went.
       const seats = ['seats', 'queue'].some(kind => [seen.form, form].includes(kind))
-      setSeen({ ...seen, form, purchasable: event.purchasable, round: round + 1, kept: null, offered: seen.offered || canPick, why: canPick && seen.offered && seats ? 'changed' : seen.why })
-    } else if (seen.purchasable !== event.purchasable) setSeen({ ...seen, purchasable: event.purchasable })
+      setSeen({ ...seen, event, form, round: round + 1, kept: null, offered: seen.offered || canPick, why: canPick && seen.offered && seats ? 'changed' : seen.why })
+    } else if (before !== event) setSeen({ ...seen, event })
   }
-  event?.ticket_types?.forEach(type => { names.current[type.id] = type.name })
-  event?.catalog_items?.forEach(item => { names.current[`extra-${item.id}`] = item.name })
   useEffect(() => { if (round > 1) clearPicks(slug) }, [round, slug])
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
   const [directionsOpen, setDirectionsOpen] = useState(false)
@@ -378,9 +367,9 @@ function EventDetailContent() {
   // case the end has moved.
   const [, renderAgain] = useState(0)
   useWhenPassed([event ? eventEnd(event) ?? NaN : NaN])
-  const askAgain = (code = codeParam) => (
+  const askAgain = (code = codeParam, options) => (
     tokenRoute ? apiClient.get(`/events/${slug}/private_preview`, { headers: { 'X-Preview-Token': previewToken || '' } })
-      : apiClient.get(isLiveMoneyProof ? `/events/${slug}?live_money_proof=true` : isPreview ? `/events/${slug}?preview=true` : publicEventUrl(slug, code))
+      : apiClient.get(isLiveMoneyProof ? `/events/${slug}?live_money_proof=true` : isPreview ? `/events/${slug}?preview=true` : publicEventUrl(slug, code), options)
   )
   const refreshEvent = useEndedRefresh(event ? [event] : [], JSON.stringify([slug, codeParam, contentLanguage]), () => askAgain(), data => { if (liveRoute.current.slug === slug && data.slug === slug) setEvent(data) })
 
@@ -509,15 +498,17 @@ function EventDetailContent() {
     return false
   }
 
-  // Asked at every press that leads to a hold or to checkout, because nothing
-  // tells an open page that its event moved, that what was picked went off sale,
-  // or that paid sales are closed to this visitor. Goes on ({ go: true }) only
-  // with all of it answered; no answer keeps the picks and offers to try again.
-  const checkOrder = async ({ lineItems = NOTHING_PICKED.lineItems, offer = null, extras = NO_EXTRAS, seats = null, readMap = null }) => {
+  // Asked every time this page is about to move someone on: before a seat hold,
+  // after it (`held`), and before checkout. What was picked is compared with the
+  // event as it is now. Any difference stops here, shows the new state and names
+  // what changed. Goes on ({ go: true }) only with all of it answered; no answer
+  // keeps the picks and offers to try again.
+  const checkOrder = async ({ lineItems = NOTHING_PICKED.lineItems, offer = null, extras = NO_EXTRAS, seats = null, readMap = null, held = false }) => {
     const no = { go: false }
     if (!stillOn()) return no
     const check = startCheck()
     const stale = () => !mounted.current || liveRoute.current.slug !== slug || liveRounds.current !== rounds || currentCode.current !== codeParam
+    const cents = extrasCents(extras)
     let paidSales
     // True when paid sales are open to this visitor, null without an answer.
     const askPaidSales = () => (paidSales ??= check.ask(() => apiClient.get('/config')).then(config => {
@@ -529,7 +520,6 @@ function EventDetailContent() {
     // Resolves to 'go', 'blocked' or 'unanswered' as soon as that is known. A
     // code can make the order free, and a free order never waits for the rule.
     const mayPay = (on, tickets) => {
-      const cents = extrasCentsOn(on, extras)
       if (tickets.totalCents + cents <= 0) return 'go'
       const free = cents === 0 && lineItems.length > 0 && mayCoverAll(on.applied_code, lineItems, tickets.subtotalCents)
         ? check.ask(() => discountRequest(apiClient, on, lineItems, tickets)).then(answer => answer && knownFree(tickets.totalCents, discountOf(answer)))
@@ -541,12 +531,10 @@ function EventDetailContent() {
       })
     }
     try {
-      // Asked early at the prices on the page; the answer is judged at the new ones.
-      const shown = extrasCents(extras)
-      if (seats ? seats.some(seat => seat.price_cents > 0) || shown > 0 : offer ? offerPaid : selection.totalCents + shown > 0 && (lineItems.length || shown > 0)) void askPaidSales()
+      if (seats ? seats.some(seat => seat.price_cents > 0) || cents > 0 : offer ? offerPaid : selection.totalCents + cents > 0 && (lineItems.length || cents > 0)) void askPaidSales()
       const newMap = readMap ? check.ask(readMap) : null
       // With the code the page was loaded with, so it is compared like for like.
-      const answer = await check.ask(() => askAgain(event.applied_code?.code || (codeThrottled || codeFailed ? null : codeParam)))
+      const answer = await check.ask(() => askAgain(event.applied_code?.code || (codeThrottled || codeFailed ? null : codeParam), FRESH))
       if (stale()) return no
       if (answer?.redirect_to) {
         navigate(`/events/${encodeURIComponent(answer.redirect_to)}`, { replace: true })
@@ -561,47 +549,42 @@ function EventDetailContent() {
       }
       // Same event, same date. A new link alone changes nothing for the buyer.
       const here = answer.slug === slug ? answer : { ...answer, slug, previous_slugs: event.previous_slugs, redirected_from: event.redirected_from }
-      const shut = wentOffSale(event, here)
       const newForm = formOf(here, actionKind(here))
-      const picksClosed = offer ? typeOf(here, offer.ticket_type_id) && !typeOnSale(typeOf(here, offer.ticket_type_id))
-        : lineItems.length > 0 && (newForm !== form || (!seats && lineItems.some(item => !ticketOpen(here, item.ticket_type_id, shut))))
-      const extrasClosed = Object.keys(extras).some(id => !extraOpen(here, id))
-      if (!newForm || picksClosed || (extrasClosed && !seats)) {
+      const changes = orderChanges(event, here, { lineItems: offer || seats ? [] : lineItems, extras, code: lineItems.length > 0 })
+      let map = null
+      let seatsNow = null
+      if (seats) {
+        map = await newMap
+        if (stale()) return no
+        if (newMap && !map?.sections) return { go: false, unanswered: true }
+        const typeClosed = id => { const type = typeOf(here, id); return type ? !typeOnSale(type) : Boolean(typeOf(event, id)) }
+        seatsNow = seatChanges(seats, map, { typeClosed, mine: held })
+      }
+      const offerClosed = offer && typeOf(here, offer.ticket_type_id) && !typeOnSale(typeOf(here, offer.ticket_type_id))
+      const reshaped = lineItems.length > 0 && !held && newForm !== form
+      if (!newForm || reshaped || offerClosed || anyChange(changes) || (seatsNow && anyChange(seatsNow))) {
+        if (seatsNow) seatsPicked.current = seats.length - seatsNow.closedIds.length
         setEvent(here)
         toPanel.current()
-        return no
+        return { go: false, map, seatsNow }
       }
+      // Nothing differs, so these are the prices the buyer saw.
       let tickets
-      if (seats) {
-        const map = await newMap
-        if (stale()) return no
-        if (!map?.sections) return { go: false, unanswered: true }
-        const now = new Map(map.sections.flatMap(section => section.rows.flatMap(row => row.seats)).map(seat => [seat.id, seat]))
-        const typeClosed = id => { const type = typeOf(here, id); return type ? !typeOnSale(type) : Boolean(typeOf(event, id)) }
-        const closedIds = seats.filter(seat => shut || map.suspended || now.get(seat.id)?.status !== 'available' || typeClosed(seat.ticket_type_id)).map(seat => seat.id)
-        if (closedIds.length || extrasClosed) {
-          seatsPicked.current = seats.length - closedIds.length
-          setEvent(here)
-          toPanel.current()
-          return { go: false, closedIds, map }
-        }
-        const sum = read => seats.reduce((total, seat) => total + read(now.get(seat.id)), 0)
+      if (offer) tickets = { subtotalCents: offerCents, totalCents: offerCents }
+      else if (seats) {
+        const sum = read => seats.reduce((total, seat) => total + read(seat), 0)
         tickets = { subtotalCents: sum(seat => seat.price_cents), totalCents: sum(seat => seat.all_in_price_cents ?? seat.price_cents) }
-      } else if (offer) tickets = { subtotalCents: offerCents, totalCents: offerCents }
-      else {
+      } else {
         const sum = read => lineItems.reduce((total, item) => total + item.quantity * (read(typeOf(here, item.ticket_type_id)) ?? 0), 0)
         tickets = { subtotalCents: sum(ticketPriceCents), totalCents: sum(ticketAllInCents) }
       }
       const pay = await mayPay(here, tickets)
       if (stale()) return no
-      if (pay === 'blocked') {
-        // At the prices just read, so the page can say why it stopped.
-        setEvent(here)
-        return { go: false, blocked: true }
-      }
-      if (pay === 'unanswered') return { go: false, unanswered: true }
+      // The page has the paid sales rule now, and says why it stopped.
+      if (pay === 'blocked') return { go: false, blocked: true, map }
+      if (pay === 'unanswered') return { go: false, unanswered: true, map }
       if (answer.slug !== slug) carryWaitingRoomAdmission(slug, answer.slug)
-      return { go: true, on: answer, extras }
+      return { go: true, on: answer }
     } finally { check.end() }
   }
 
@@ -617,19 +600,19 @@ function EventDetailContent() {
       if (mounted.current) setLock(null)
     }
   }
-  const afterCheck = async (kind, order, goOn, onBlocked) => {
+  const afterCheck = async (kind, order, goOn, onStop) => {
     const release = take(kind)
     if (!release) return
     const pressed = document.activeElement
-    const { go, unanswered, blocked, on } = await checkOrder(order)
+    const result = await checkOrder(order)
     release()
-    if (unanswered && mounted.current) {
+    if (result.unanswered && mounted.current) {
       setNoAnswer(kind)
       // A locked button lets go of the keyboard; "Try again" is that same button.
       setTimeout(() => { if (document.activeElement === document.body) pressed?.focus({ preventScroll: true }) })
     }
-    if (blocked) onBlocked?.()
-    if (go) goOn(on)
+    if (result.go) goOn(result.on)
+    else onStop?.(result)
   }
   // The seat map keeps the lock until its hold is made or refused.
   const seatRelease = useRef(null)
@@ -637,7 +620,7 @@ function EventDetailContent() {
     const release = take('seats')
     if (!release) return { go: false }
     seatRelease.current = { round, release }
-    return checkOrder({ ...order, extras: catalogDraft })
+    return { ...await checkOrder({ ...order, extras: catalogDraft }), readMap: order.readMap }
   }
   const seatsSettled = settledRound => { if (seatRelease.current?.round === settledRound) seatRelease.current.release() }
 
@@ -664,7 +647,7 @@ function EventDetailContent() {
     const lineItems = offer ? offerItems : selection.lineItems
     void afterCheck(offer ? 'offer' : 'tickets', { lineItems, offer, extras: catalogDraft }, on => sendTickets(on, lineItems, offer),
       // Pressed away from the picker, which now says why paid sales are closed.
-      () => { if (elsewhere) showPanel() })
+      ({ blocked }) => { if (blocked && elsewhere) showPanel() })
   }
 
   const sendTickets = (on, lineItems, offer) => {
@@ -715,17 +698,28 @@ function EventDetailContent() {
     }
   }
 
-  const handleSeatCheckout = (held, { on, extras }, pickedIn) => {
+  const handleSeatCheckout = ({ checked, ...held }, pickedIn) => {
     // A hold that comes back after its seats were cleared is left to run out.
-    if (pickedIn !== liveRound.current) return
-    // A donation or extra closed while the seats were being held. The page has
-    // named it and taken it off, so the buyer reads that before going on.
-    if (rounds !== liveRounds.current) {
-      setHeldSeats({ held, on, round: pickedIn })
-      setTimeout(() => toPanel.current())
-      return
-    }
-    sendSeats(held, on, extras)
+    if (pickedIn !== liveRound.current || !mounted.current || liveRoute.current.slug !== slug) return
+    seatRelease.current?.release()
+    const mine = { held, readMap: checked.readMap, round: pickedIn, changes: NO_CHANGES }
+    setHeldSeats(mine)
+    // Something changed and was named while the hold was out: that is read first.
+    if (seen.changes !== liveChanges.current) toPanel.current()
+    else goWithSeats.current(mine)
+  }
+
+  // Called as the page is when the hold is back, not as it was at the press.
+  const goWithSeats = useRef(null)
+  goWithSeats.current = mine => {
+    const { held } = mine
+    void afterCheck('held', { lineItems: held.lineItems, seats: held.seats, readMap: mine.readMap, held: true, extras: catalogDraft }, on => sendSeats(held, on, catalogDraft), ({ on = event, map, seatsNow }) => {
+      // The hold fixes the price, so the map is read for it once.
+      setHeldSeats({ ...mine, readMap: map ? null : mine.readMap, changes: seatsNow || mine.changes, held: seatsNow ? { ...held, seats: seatsNow.seats } : held })
+      // Some of them can't be sold now, and a hold goes to checkout whole.
+      if (seatsNow?.gone.length) apiClient.delete(`/events/${on.slug}/seat_holds`, { data: { token: held.seatHoldToken } }).catch(() => { /* It runs out by itself. */ })
+      setTimeout(() => { if (document.activeElement === document.body) toPanel.current() })
+    })
   }
 
   const sendSeats = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }, on, extras) => {
@@ -871,13 +865,14 @@ function EventDetailContent() {
   if (!['past', 'closed', 'private'].includes(primaryAction.kind)) wasOpen.current = true
   const sameDay = seen.movedFrom && formatEventDate(seen.movedFrom, event.timezone) === formatEventDate(event.starts_at, event.timezone)
   const moved = seen.why === 'moved'
-  const closed = seen.why === 'closed'
+  const changes = seen.why === 'picks' ? seen.changes : null
   const canPickAgain = onSale || extrasOnSale(event)
   const clearedNotice = seen.why && form && <p role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-base text-amber-950">
-    <strong>{t(moved ? (sameDay ? 'public.event.timeMoved' : 'public.event.dateMoved') : seen.why === 'reopened' ? 'public.event.reopened' : 'public.event.saleChanged')}</strong>{' '}
+    {!(changes?.code && !changes.gone.length && !changes.short.length && !changes.priced.length) && <strong>{t(moved ? (sameDay ? 'public.event.timeMoved' : 'public.event.dateMoved') : seen.why === 'reopened' ? 'public.event.reopened' : 'public.event.saleChanged')}</strong>}{' '}
     {moved && `${t('public.event.nowOn', { date: formatEventDate(event.starts_at, event.timezone, { weekday: 'long', month: 'long' }), time: formatEventTime(event.starts_at, event.timezone) })} `}
-    {closed && `${t('public.event.takenOff', { count: seen.gone.length, names: seen.gone.join(', ') })} `}
-    {closed && seen.left ? t('public.event.restKept') : canPickAgain ? t('public.event.pickAgain') : !closed && t('public.event.cleared')}
+    {changes && `${changeText(t, changes)} `}
+    {changes && seen.left ? t(changes.gone.length ? 'public.event.restKept' : 'public.event.picksKept')
+      : changes && !changes.gone.length ? null : canPickAgain ? t('public.event.pickAgain') : !changes && t('public.event.cleared')}
   </p>
   const canJoinBeforeSale = event.checkout_waiting_room_enabled && event.status === 'published' &&
     !event.private_preview && !onSale && (primaryAction.kind === 'notify' ||
@@ -1089,16 +1084,14 @@ function EventDetailContent() {
                       <p id="preview-ticket-explanation" className="mt-2">{t('organizerVerification.previewTicketsDisabled')}</p>
                     </div>
                   ) : seatsWaiting ? (
-                    <div>
-                      <p className="text-base text-ink">{t('public.event.seatsHeld', { time: formatEventTime(seatsWaiting.held.seatHoldExpiresAt, event.timezone) })}</p>
-                      <button type="button" className="btn-primary mt-4 min-h-11 w-full" onClick={() => sendSeats(seatsWaiting.held, seatsWaiting.on.slug === slug ? event : seatsWaiting.on, catalogDraft)}>{t('public.event.toCheckout')}</button>
-                    </div>
+                    <HeldSeats event={event} held={seatsWaiting.held} changes={seatsWaiting.changes} extrasCents={extrasCents(catalogDraft)}
+                      busy={checking === 'held'} unanswered={noAnswer === 'held'} onContinue={() => goWithSeats.current(seatsWaiting)} onPickAgain={() => setHeldSeats(null)} />
                   ) : event.assigned_seating && onSale && event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug) ? (
                     <button type="button" className="btn-primary min-h-11 w-full" onClick={() => joinCheckoutWaitingRoom({ event, browseFrom })}>
                       {t('checkoutWaitingRoom.join')}
                     </button>
                   ) : event.assigned_seating ? (
-                    <SeatSelector key={`seats-${round}`} event={event} beforeReserve={checkSeats} onSettled={() => seatsSettled(round)} onCountChange={setSeatsPicked} extrasCents={extrasCents(catalogDraft)} onReserved={held => handleSeatCheckout(held, held.checked, round)} code={event.applied_code?.valid ? event.applied_code.code : null}
+                    <SeatSelector key={`seats-${round}`} event={event} beforeReserve={checkSeats} onSettled={() => seatsSettled(round)} onCountChange={setSeatsPicked} extrasCents={extrasCents(catalogDraft)} onReserved={held => handleSeatCheckout(held, round)} code={event.applied_code?.valid ? event.applied_code.code : null}
                       onWaitingRoomRequired={() => {
                         clearWaitingRoomAdmission(slug)
                         joinCheckoutWaitingRoom({ event, browseFrom })

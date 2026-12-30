@@ -8,13 +8,14 @@ import PaidCheckoutGate from './PaidCheckoutGate'
 import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
 import useCodeDiscount, { knownFree, leftToPay } from '../hooks/useCodeDiscount'
 
+import { changeText, seatChanges } from '../utils/orderChanges'
 import { getWaitingRoomAdmission, waitingRoomRequired } from '../utils/checkoutWaitingRoom'
 
 // `code`: the buyer's applied access code, which lets the map show and hold
 // seats of the hidden ticket types it unlocks. Box office staff see them all.
 // `beforeReserve`: asked first, with what was picked and how to read the map
-// again. It answers { go }, and when that is false nothing is held: either it got
-// no answer (`unanswered`), or `closedIds` can't be bought on the newer `map`.
+// again. It answers { go }, and when that is false nothing is held: it got no
+// answer (`unanswered`), or something changed, on the newer `map` or elsewhere.
 // `extrasCents`: a donation or extras on the page that go to the same checkout.
 export default function SeatSelector({ event, onReserved, beforeReserve, onSettled, onCountChange, extrasCents = 0, onWaitingRoomRequired, source = 'online', reserveLabel, code = null }) {
   const { t, i18n } = useTranslation()
@@ -24,6 +25,14 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
   const money = cents => cents === 0 ? t('events.free') : formatMoneyCents(cents)
   const [map, setMap] = useState(null)
   const [selectedIds, setSelectedIds] = useState([])
+  // Every newer map comes in here, so seats it takes away or prices again are named.
+  const takeMap = useRef(null)
+  takeMap.current = (newer, now = seatChanges(picked.current, newer)) => {
+    const closed = new Set(now.closedIds)
+    setMap(newer)
+    setSelectedIds(ids => ids.filter(id => !closed.has(id)))
+    if (!isStaff && now.gone.length + now.priced.length > 0) setChanged({ ...now, left: picked.current.length > closed.size })
+  }
   const [attested, setAttested] = useState(false)
   const [loading, setLoading] = useState(true)
   const [reserving, setReserving] = useState(false)
@@ -31,7 +40,9 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
   // Only while `beforeReserve` is being asked; then the hold itself is made.
   const [checking, setChecking] = useState(false)
   const [unanswered, setUnanswered] = useState(false)
-  const [takenOff, setTakenOff] = useState(null)
+  // What changed on the map for the seats picked here.
+  const [changed, setChanged] = useState(null)
+  const picked = useRef([])
   // A buyer's hold is exactly what they pressed Reserve for.
   const locked = reserving && !isStaff
 
@@ -46,11 +57,7 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
     readMap()
       .then(response => {
         if (!active) return
-        setMap(response.data)
-        // Seats that stopped being available with this code are dropped from the selection.
-        const open = new Set(response.data.sections.flatMap(section => section.rows.flatMap(row =>
-          row.seats.filter(seat => seat.status === 'available').map(seat => seat.id))))
-        setSelectedIds(current => current.filter(id => open.has(id)))
+        takeMap.current(response.data)
         setLoading(false)
       })
       .catch(err => {
@@ -69,6 +76,7 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
     section.rows.flatMap(row => row.seats.map(seat => ({ ...seat, section: section.name, row: row.label })))
   ) || [], [map])
   const selected = seats.filter(seat => selectedIds.includes(seat.id))
+  picked.current = selected
   // Online buyers see all-in seat prices (seat + their service fee); door
   // sales carry no service fee, so the box office sees the seat price.
   const allIn = source === 'online'
@@ -93,7 +101,7 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
     if (seat.status !== 'available' || locked) return
     setError(null)
     setUnanswered(false)
-    setTakenOff(null)
+    setChanged(null)
     setSelectedIds(current => current.includes(seat.id)
       ? current.filter(id => id !== seat.id)
       : [...current, seat.id])
@@ -104,7 +112,7 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
     setReserving(true)
     setError(null)
     setUnanswered(false)
-    setTakenOff(null)
+    setChanged(null)
     try {
       let checked
       if (beforeReserve) {
@@ -113,12 +121,7 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
         setChecking(false)
         if (!checked.go) {
           if (checked.unanswered) setUnanswered(true)
-          if (checked.closedIds?.length) {
-            const closed = new Set(checked.closedIds)
-            setMap(checked.map)
-            setSelectedIds(ids => ids.filter(id => !closed.has(id)))
-            setTakenOff({ names: selected.filter(seat => closed.has(seat.id)).map(seat => seat.display_label), left: selected.length > closed.size })
-          }
+          if (checked.seatsNow) takeMap.current(checked.map, checked.seatsNow)
           return
         }
       }
@@ -163,9 +166,9 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
         <p className="mt-1 text-sm text-neutral-600">{t('buyer.SeatSelector.everySeatIsAvailableThroughTheSameKeyboardfriendly')}</p>
       </div>
 
-      {takenOff && <p role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-base text-amber-950">
-        {t('public.event.takenOff', { count: takenOff.names.length, names: takenOff.names.join(', ') })}{' '}
-        {takenOff.left ? t('public.event.restKept') : !map?.suspended && t('public.event.pickAgain')}
+      {changed && <p role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-base text-amber-950">
+        {changeText(t, changed)}{' '}
+        {!changed.gone.length ? t('public.event.picksKept') : changed.left ? t('public.event.restKept') : !map?.suspended && t('public.event.pickAgain')}
       </p>}
 
       {map?.suspended && (

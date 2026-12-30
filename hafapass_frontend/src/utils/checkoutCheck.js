@@ -1,5 +1,3 @@
-import { isTicketSaleUnavailable } from './ticketPricing'
-
 // The last look before a seat hold or checkout. Everything asked for one press
 // shares one deadline: phones on Guam can be slow, but nobody waits forever.
 export const CHECK_MS = 8_000
@@ -53,6 +51,3 @@ export const discountRequest = (apiClient, event, lineItems, { subtotalCents, to
 })
 
 export const discountOf = answer => (answer?.valid && Number.isSafeInteger(answer.discount_cents) ? answer.discount_cents : 0)
-
-// Still sold on this event. Each seat has its own status besides this.
-export const typeOnSale = type => Boolean(type) && type.on_sale !== false && !isTicketSaleUnavailable(type)

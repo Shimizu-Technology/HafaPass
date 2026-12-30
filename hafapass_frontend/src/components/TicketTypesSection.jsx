@@ -7,7 +7,8 @@ import { Minus, Plus, ShoppingCart, Clock, Zap, ChevronDown, Sparkles } from 'lu
 import PaidCheckoutGate from './PaidCheckoutGate'
 import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
 import useCodeDiscount, { knownFree, leftToPay } from '../hooks/useCodeDiscount'
-import { formatTicketPrice, ticketPriceCents, ticketAllInCents, ticketServiceFeeCents, remainingTickets, isTicketPurchasable, isTicketSaleUnavailable } from '../utils/ticketPricing'
+import { formatTicketPrice, ticketPriceCents, ticketAllInCents, ticketServiceFeeCents, remainingTickets, isTicketSaleUnavailable } from '../utils/ticketPricing'
+import { maxTickets } from '../utils/orderChanges'
 import { formatScheduleTime, getServerNow } from '../utils/serverClock'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate } from '../utils/eventTime'
 import { AgeBadge, PassAgeNotice } from './AgeDisclosureBadge'
@@ -34,9 +35,7 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
 
   const formatPrice = (cents) => formatTicketPrice(cents, t('events.free'))
 
-  const getMaxQty = (tt) => !isTicketPurchasable(tt) || ticketPriceCents(tt) === null ? 0
-    : Math.max(0, Math.min(tt.max_per_order || 10, tt.max_per_buyer || Infinity, remainingTickets(tt) ?? 0))
-  const getClampedQty = (tt) => Math.min(getQty(tt.id), getMaxQty(tt))
+  const getClampedQty = (tt) => Math.min(getQty(tt.id), maxTickets(tt))
 
   const hasPausedSelection = ticketTypes.some(tt => isTicketSaleUnavailable(tt) && getQty(tt.id) > 0)
   const lineItems = hasPausedSelection ? [] : ticketTypes.flatMap(tt => {
@@ -81,8 +80,8 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
         {ticketTypes.map(tt => {
           const saleUnavailable = isTicketSaleUnavailable(tt)
           const available = remainingTickets(tt) ?? 0
-          const soldOut = getMaxQty(tt) === 0
-          const maxQty = getMaxQty(tt)
+          const soldOut = maxTickets(tt) === 0
+          const maxQty = maxTickets(tt)
           const qty = saleUnavailable ? getQty(tt.id) : getClampedQty(tt)
           const basePrice = ticketPriceCents(tt)
           const currentPrice = ticketAllInCents(tt)
@@ -281,7 +280,7 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
         {blocked && extras > 0 && knownFree(totalCents, discountCents) && <p className="mt-2 text-sm text-neutral-700">{t('public.event.freeWithoutExtras')}</p>}
       </div>}
       {/* Under the controls, so a growing hand never moves the buttons being pressed. */}
-      {event && ticketTypes.some(tt => getMaxQty(tt) > 0) && <TicketFan event={event} types={ticketTypes} showOriginal={showOriginal}
+      {event && ticketTypes.some(tt => maxTickets(tt) > 0) && <TicketFan event={event} types={ticketTypes} showOriginal={showOriginal}
         quantities={Object.fromEntries(ticketTypes.map(tt => [tt.id, getClampedQty(tt)]))} />}
     </div>
   )

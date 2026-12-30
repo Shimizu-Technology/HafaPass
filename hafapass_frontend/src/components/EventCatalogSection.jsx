@@ -4,6 +4,7 @@ import { Heart, Minus, Plus, ShoppingBag } from 'lucide-react'
 import { formatMoneyCents } from '../utils/money'
 import PaidCheckoutGate from './PaidCheckoutGate'
 import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
+import { maxExtras } from '../utils/orderChanges'
 
 const MINIMUM_CARD_CENTS = 50
 const DEFAULT_PRESET_CENTS = [1000, 2500, 5000]
@@ -75,9 +76,8 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
   if (activeItems.length === 0) return null
 
   const updateMerchQuantity = (item, delta) => {
-    const cap = item.quantity_remaining == null ? 10 : Math.min(item.quantity_remaining, 10)
-    const current = quantities[item.id] || 0
-    const next = Math.max(0, Math.min(cap, current + delta))
+    const current = Math.min(quantities[item.id] || 0, maxExtras(item))
+    const next = Math.max(0, Math.min(maxExtras(item), current + delta))
     const nextQuantities = { ...quantities, [item.id]: next }
     setQuantities(nextQuantities)
   }
@@ -177,7 +177,7 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
             )
           }
 
-          const qty = quantities[item.id] || 0
+          const qty = Math.min(quantities[item.id] || 0, maxExtras(item))
           const soldOut = item.quantity_remaining !== null && item.quantity_remaining <= 0
           const maxQty = item.quantity_remaining == null ? 10 : Math.min(item.quantity_remaining, 10)
 
@@ -263,7 +263,7 @@ function buildSelections(items, quantities, donationText) {
         result[item.id] = { quantity: 1, amount_cents: cents }
       }
     } else {
-      const qty = quantities[item.id] || 0
+      const qty = Math.min(quantities[item.id] || 0, maxExtras(item))
       if (qty > 0) {
         result[item.id] = { quantity: qty, amount_cents: item.price_cents }
       }
