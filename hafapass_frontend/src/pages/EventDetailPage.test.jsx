@@ -939,6 +939,21 @@ describe('EventDetailPage while it stays open', () => {
       if (seated) expect(holds()).toEqual([['/events/reef-night/seat_holds', expect.objectContaining({ event_seat_ids: [12, 14], accessibility_attested: true })]])
     })
 
+    it('locks the donation while it checks a donation alone, and sends the amount that was pressed', async () => {
+      await open()
+      fireEvent.click(screen.getByRole('button', { name: '$25.00' }))
+      let answer
+      const working = apiClient.get.getMockImplementation()
+      apiClient.get.mockImplementation(url => (url === '/events/reef-night' ? new Promise(resolve => { answer = () => resolve({ data: live }) }) : working(url)))
+      const amount = screen.getByRole('spinbutton', { name: /Scholarship fund/ })
+      fireEvent.click(screen.getByRole('button', { name: 'Donate $25.00' }))
+      await waitFor(() => expect(amount).toBeDisabled())
+      await userEvent.type(amount, '{backspace}{backspace}0.01')
+      expect(amount).toHaveValue(25)
+      await act(async () => { answer() })
+      expect((await sent()).catalogSelections).toEqual({ 101: { quantity: 1, amount_cents: 2500 } })
+    })
+
     describe('with paid sales limited to admins', () => {
       const applied = { code: 'GUEST', valid: true, kind: 'promo', discount_type: 'percentage', discount_value: 100, discount_scope: 'order' }
       beforeEach(() => { config = { paid_checkout_admin_only: true } })
