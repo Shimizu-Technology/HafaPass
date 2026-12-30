@@ -60,8 +60,9 @@ import EventCodeEntry from '../components/EventCodeEntry'
 
 const publicEventUrl = (slug, code) => `/events/${slug}${code ? `?code=${encodeURIComponent(code)}` : ''}`
 
-// The API repeats a public answer for up to 15 seconds, also after a donation is
-// switched off. It keeps no copy for a series that can't exist, and answers the same.
+// The API repeats a public answer for up to 15 seconds. Only a donation or extra
+// that was switched off can be wrong in it: anything else clears it at once. It
+// keeps no copy for a series that can't exist, and answers the same.
 const FRESH = { params: { series: '.' } }
 
 const NOTHING_PICKED = { lineItems: [], count: 0, totalCents: 0, blocked: false }
@@ -534,7 +535,7 @@ function EventDetailContent() {
       if (seats ? seats.some(seat => seat.price_cents > 0) || cents > 0 : offer ? offerPaid : selection.totalCents + cents > 0 && (lineItems.length || cents > 0)) void askPaidSales()
       const newMap = readMap ? check.ask(readMap) : null
       // With the code the page was loaded with, so it is compared like for like.
-      const answer = await check.ask(() => askAgain(event.applied_code?.code || (codeThrottled || codeFailed ? null : codeParam), FRESH))
+      const answer = await check.ask(() => askAgain(event.applied_code?.code || (codeThrottled || codeFailed ? null : codeParam), Object.keys(extras).length > 0 ? FRESH : undefined))
       if (stale()) return no
       if (answer?.redirect_to) {
         navigate(`/events/${encodeURIComponent(answer.redirect_to)}`, { replace: true })

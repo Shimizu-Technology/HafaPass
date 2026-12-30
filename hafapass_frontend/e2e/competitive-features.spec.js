@@ -28,7 +28,7 @@ test('buyer completes an organizer-absorbed checkout with an add-on, registratio
   await page.route('**/api/v1/health', route => json(route, { status: 'ok' }))
   await page.route('**/api/v1/config', route => json(route, { payment_mode: 'simulate', service_fee_percent: 3,
     service_fee_flat_cents: 50, buyer_terms_version: 'buyer-v1' }))
-  await page.route('**/api/v1/events/island-festival*', route => json(route, event))
+  await page.route('**/api/v1/events/island-festival', route => json(route, event))
   await page.route('**/api/v1/orders', async route => {
     if (route.request().method() === 'POST') {
       submitted = route.request().postDataJSON()

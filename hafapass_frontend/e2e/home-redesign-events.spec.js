@@ -17,7 +17,7 @@ const variants = {
 async function openEvent(page, value = base) {
   await prepare(page)
   await page.route('https://images.example.invalid/uploads/cover.svg', route => route.fulfill({ contentType: 'image/svg+xml', body: decodeURIComponent(coverSvg) }))
-  await page.route('**/api/v1/events/community-night*', route => route.fulfill({ json: value }))
+  await page.route('**/api/v1/events/community-night', route => route.fulfill({ json: value }))
   await page.goto('/events/community-night')
   await expect(page.getByRole('heading', { level: 1, name: base.title })).toBeVisible()
 }

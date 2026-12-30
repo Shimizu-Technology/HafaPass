@@ -39,7 +39,7 @@ test('buyer selects an exact seat, holds it, and completes seat-specific checkou
   await page.route('**/api/v1/events/guam-theater/seat_holds', route => json(route, {
     token: 'seat-hold-token', expires_at: new Date(Date.now() + 600_000).toISOString(), event_seats: [seat],
   }, 201))
-  await page.route('**/api/v1/events/guam-theater*', route => json(route, event))
+  await page.route('**/api/v1/events/guam-theater', route => json(route, event))
   await page.route('**/api/v1/orders', async route => {
     submitted = route.request().postDataJSON()
     return json(route, completedOrder, 201)
