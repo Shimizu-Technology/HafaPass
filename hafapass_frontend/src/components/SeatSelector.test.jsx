@@ -8,7 +8,10 @@ import SeatSelector from './SeatSelector'
 
 vi.mock('../api/client', () => ({
   default: { get: vi.fn(), post: vi.fn() },
+  subscribeApiAuthContext: () => () => {},
+  getApiAuthContext: () => null,
 }))
+vi.mock('@clerk/clerk-react', () => ({ useAuth: () => ({ isLoaded: true, userId: null }) }))
 
 const map = {
   suspended: false,
@@ -178,5 +181,34 @@ describe('SeatSelector', () => {
     fireEvent.click(await screen.findByRole('button', { name: /seat 1/i }))
     fireEvent.click(screen.getByRole('button', { name: '選択した座席を仮予約' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('座席を仮予約できませんでした。座席表を更新して再試行してください。')
+  })
+
+  describe('while paid sales are limited to admins', () => {
+    const answer = data => apiClient.get.mockImplementation(url => Promise.resolve({ data: url === '/config' ? { paid_checkout_admin_only: true } : data }))
+    const pick = async () => fireEvent.click(await screen.findByRole('button', { name: /row A, seat 1,/ }))
+
+    it('says so instead of holding a paid seat', async () => {
+      answer(map)
+      render(<SeatSelector event={{ slug: 'guam-show' }} onReserved={vi.fn()} />)
+      await pick()
+      expect(await screen.findByText('Paid ticket sales open soon')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^Reserve/ })).toBeNull()
+    })
+
+    it('still holds a free seat, and leaves the box office alone', async () => {
+      const free = JSON.parse(JSON.stringify(map))
+      free.sections[0].rows[0].seats[0].price_cents = 0
+      answer(free)
+      const { unmount } = render(<SeatSelector event={{ slug: 'guam-show' }} onReserved={vi.fn()} />)
+      await pick()
+      expect(screen.getByRole('button', { name: /^Reserve/ })).toBeEnabled()
+      unmount()
+      answer(map)
+      apiClient.get.mockClear()
+      render(<SeatSelector event={{ slug: 'guam-show' }} source="box_office" onReserved={vi.fn()} />)
+      await pick()
+      expect(screen.getByRole('button', { name: /^Reserve/ })).toBeEnabled()
+      expect(apiClient.get).not.toHaveBeenCalledWith('/config')
+    })
   })
 })

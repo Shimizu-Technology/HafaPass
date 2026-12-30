@@ -6,7 +6,9 @@ import { useTranslation } from 'react-i18next'
 import { Minus, Plus, ShoppingCart, Clock, Zap, ChevronDown, Sparkles } from 'lucide-react'
 import PaidCheckoutGate from './PaidCheckoutGate'
 import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
-import { formatTicketPrice, ticketPriceCents, ticketAllInCents, ticketServiceFeeCents, remainingTickets, isTicketPurchasable, isTicketSaleUnavailable } from '../utils/ticketPricing'
+import useCodeDiscount, { knownFree, leftToPay } from '../hooks/useCodeDiscount'
+import { formatTicketPrice, ticketPriceCents, ticketAllInCents, ticketServiceFeeCents, remainingTickets, isTicketSaleUnavailable } from '../utils/ticketPricing'
+import { lowerCounts, maxTickets } from '../utils/orderChanges'
 import { formatScheduleTime, getServerNow } from '../utils/serverClock'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate } from '../utils/eventTime'
 import { AgeBadge, PassAgeNotice } from './AgeDisclosureBadge'
@@ -17,11 +19,16 @@ import { readPicks } from '../utils/ticketPicks'
 // service fee), with the breakdown as a smaller secondary line.
 // In production test mode free tickets stay buyable for everyone but paid
 // ones only for platform admins.
+// `picks` starts the quantities at something other than what Back brings back.
+// `unanswered`: the check before checkout got no answer, so nothing was sent.
 // `showOriginal` follows the event page's "Show original" switch for
 // machine-translated ticket names.
-export default function TicketTypesSection({ event, ticketTypes = [], onCheckout, showOriginal = false, showTranslationNotice = true, onSelectionChange, primaryAction, onPrimaryAction, startEmpty = false }) {
+export default function TicketTypesSection({ event, ticketTypes = [], onCheckout, showOriginal = false, showTranslationNotice = true, onSelectionChange, primaryAction, onPrimaryAction, picks, extrasCents = 0, busy = false, unanswered = false }) {
   const { t } = useTranslation()
-  const [quantities, setQuantities] = useState(() => startEmpty ? {} : readPicks(event))
+  const [quantities, setQuantities] = useState(() => picks ?? readPicks(event))
+  // A paused ticket keeps its count: its row says it can't be bought now.
+  const lowered = lowerCounts(quantities, ticketTypes.filter(tt => !isTicketSaleUnavailable(tt)), maxTickets)
+  if (lowered !== quantities) setQuantities(lowered)
   const [expandedPasses, setExpandedPasses] = useState({})
 
   const togglePassSchedule = (id) => setExpandedPasses(prev => ({ ...prev, [id]: !prev[id] }))
@@ -31,9 +38,7 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
 
   const formatPrice = (cents) => formatTicketPrice(cents, t('events.free'))
 
-  const getMaxQty = (tt) => !isTicketPurchasable(tt) || ticketPriceCents(tt) === null ? 0
-    : Math.max(0, Math.min(tt.max_per_order || 10, tt.max_per_buyer || Infinity, remainingTickets(tt) ?? 0))
-  const getClampedQty = (tt) => Math.min(getQty(tt.id), getMaxQty(tt))
+  const getClampedQty = (tt) => Math.min(getQty(tt.id), maxTickets(tt))
 
   const hasPausedSelection = ticketTypes.some(tt => isTicketSaleUnavailable(tt) && getQty(tt.id) > 0)
   const lineItems = hasPausedSelection ? [] : ticketTypes.flatMap(tt => {
@@ -42,7 +47,13 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
   })
   const totalSelected = lineItems.reduce((sum, item) => sum + item.quantity, 0)
   const totalCents = totalSelected ? ticketTypes.reduce((sum, tt) => sum + (getClampedQty(tt) * ticketAllInCents(tt)), 0) : 0
-  const paidAdminOnly = usePaidCheckoutAdminOnly(totalCents > 0) && totalCents > 0
+  // Extras go to the same checkout, so a free ticket with a donation is a paid one.
+  const extras = totalSelected ? extrasCents : 0
+  const paid = totalCents + extras > 0
+  const adminOnly = usePaidCheckoutAdminOnly(paid) && paid
+  const subtotalCents = totalSelected ? ticketTypes.reduce((sum, tt) => sum + (getClampedQty(tt) * ticketPriceCents(tt)), 0) : 0
+  const discountCents = useCodeDiscount(event, lineItems, { subtotalCents, totalCents }, adminOnly)
+  const paidAdminOnly = adminOnly && leftToPay(totalCents, discountCents, extras)
   // Told to the page, so its other buttons can't skip the rule below.
   const [blocked, setBlocked] = useState(false)
 
@@ -72,8 +83,8 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
         {ticketTypes.map(tt => {
           const saleUnavailable = isTicketSaleUnavailable(tt)
           const available = remainingTickets(tt) ?? 0
-          const soldOut = getMaxQty(tt) === 0
-          const maxQty = getMaxQty(tt)
+          const soldOut = maxTickets(tt) === 0
+          const maxQty = maxTickets(tt)
           const qty = saleUnavailable ? getQty(tt.id) : getClampedQty(tt)
           const basePrice = ticketPriceCents(tt)
           const currentPrice = ticketAllInCents(tt)
@@ -263,13 +274,16 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
       </div>
 
       {totalSelected > 0 && <div className="border-t border-perforation pt-4 pb-1"><PaidCheckoutGate active={paidAdminOnly} onBlocked={setBlocked}>
-        <button onClick={handleCheckout} className="w-full event-buy btn-primary text-base !py-4 gap-2">
+        <button onClick={handleCheckout} disabled={busy} className="w-full event-buy btn-primary text-base !py-4 gap-2">
           <ShoppingCart className="w-5 h-5" />
-          {t(submitAction.key, submitAction.values)}
+          {busy ? t('public.event.checking') : unanswered ? t('public.event.tryAgain') : t(submitAction.key, submitAction.values)}
         </button>
-      </PaidCheckoutGate></div>}
+        {unanswered && !busy && <p role="alert" className="mt-2 text-sm text-neutral-800">{t('public.event.noAnswer')}</p>}
+      </PaidCheckoutGate>
+        {blocked && extras > 0 && knownFree(totalCents, discountCents) && <p className="mt-2 text-sm text-neutral-700">{t('public.event.freeWithoutExtras')}</p>}
+      </div>}
       {/* Under the controls, so a growing hand never moves the buttons being pressed. */}
-      {event && ticketTypes.some(tt => getMaxQty(tt) > 0) && <TicketFan event={event} types={ticketTypes} showOriginal={showOriginal}
+      {event && ticketTypes.some(tt => maxTickets(tt) > 0) && <TicketFan event={event} types={ticketTypes} showOriginal={showOriginal}
         quantities={Object.fromEntries(ticketTypes.map(tt => [tt.id, getClampedQty(tt)]))} />}
     </div>
   )

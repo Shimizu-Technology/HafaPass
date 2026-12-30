@@ -68,7 +68,7 @@ describe('buyer event selection across the real reduced-motion layout', () => {
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: /Increase quantity for/ }))
     await user.click(screen.getByRole('button', { name: /Reserve/ }))
-    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/event-a')
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/checkout/event-a'))
     expect(apiClient.post).not.toHaveBeenCalled()
   })
 
@@ -89,9 +89,13 @@ describe('buyer event selection across the real reduced-motion layout', () => {
       await act(async () => finishB())
       await screen.findByRole('heading', { name: b.title })
       await user.click(screen.getByRole('button', { name: /Increase quantity for/ }))
+      const first = finishB
       await user.click(screen.getByRole('button', { name: /Reserve/ }))
+      // The page asks once more whether the date still stands.
+      await waitFor(() => expect(finishB).not.toBe(first))
+      await act(async () => finishB())
     }
-    expect(screen.getByTestId('route')).toHaveTextContent('/checkout/event-b')
+    await waitFor(() => expect(screen.getByTestId('route')).toHaveTextContent('/checkout/event-b'))
     await user.type(await screen.findByLabelText("Full name"), 'Synthetic Buyer')
     await user.type(screen.getByLabelText("Email address"), 'buyer@example.invalid')
     await user.click(screen.getByRole('checkbox', { name: /I agree to/ }))

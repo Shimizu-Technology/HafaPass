@@ -1,15 +1,23 @@
 import { formatMoneyCents } from '../utils/money'
 import { useTranslation } from 'react-i18next'
-import { useEffect, useMemo, useState, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { Accessibility, EyeOff, Loader2 } from 'lucide-react'
 import apiClient from '../api/client'
 import { apiErrorMessage, buyerApiErrorMessage } from '../api/errors'
+import PaidCheckoutGate from './PaidCheckoutGate'
+import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
+import useCodeDiscount, { knownFree, leftToPay } from '../hooks/useCodeDiscount'
 
+import { changeText, seatChanges } from '../utils/orderChanges'
 import { getWaitingRoomAdmission, waitingRoomRequired } from '../utils/checkoutWaitingRoom'
 
 // `code`: the buyer's applied access code, which lets the map show and hold
 // seats of the hidden ticket types it unlocks. Box office staff see them all.
-export default function SeatSelector({ event, onReserved, onWaitingRoomRequired, source = 'online', reserveLabel, code = null }) {
+// `beforeReserve`: asked first, with what was picked and how to read the map
+// again. It answers { go }, and when that is false nothing is held: it got no
+// answer (`unanswered`), or something changed, on the newer `map` or elsewhere.
+// `extrasCents`: a donation or extras on the page that go to the same checkout.
+export default function SeatSelector({ event, onReserved, beforeReserve, onSettled, onCountChange, extrasCents = 0, onWaitingRoomRequired, source = 'online', reserveLabel, code = null }) {
   const { t, i18n } = useTranslation()
   const isStaff = source === 'box_office'
   const translation = useRef({ t, language: i18n.resolvedLanguage || i18n.language })
@@ -17,23 +25,39 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
   const money = cents => cents === 0 ? t('events.free') : formatMoneyCents(cents)
   const [map, setMap] = useState(null)
   const [selectedIds, setSelectedIds] = useState([])
+  // Every newer map comes in here, so seats it takes away or prices again are named.
+  const takeMap = useRef(null)
+  takeMap.current = (newer, now = seatChanges(picked.current, newer)) => {
+    const closed = new Set(now.closedIds)
+    setMap(newer)
+    setSelectedIds(ids => ids.filter(id => !closed.has(id)))
+    if (!isStaff && now.gone.length + now.priced.length > 0) setChanged({ ...now, left: picked.current.length > closed.size })
+  }
   const [attested, setAttested] = useState(false)
   const [loading, setLoading] = useState(true)
   const [reserving, setReserving] = useState(false)
   const [error, setError] = useState(null)
+  // Only while `beforeReserve` is being asked; then the hold itself is made.
+  const [checking, setChecking] = useState(false)
+  const [unanswered, setUnanswered] = useState(false)
+  // What changed on the map for the seats picked here.
+  const [changed, setChanged] = useState(null)
+  const picked = useRef([])
+  // A buyer's hold is exactly what they pressed Reserve for.
+  const locked = reserving && !isStaff
+
+  const readMap = useCallback(() => {
+    const params = source === 'box_office' ? { source } : code ? { code } : {}
+    return apiClient.get(`/events/${event.slug}/seating`, { params })
+  }, [event.slug, source, code])
 
   useEffect(() => {
     let active = true
     setLoading(true)
-    const params = source === 'box_office' ? { source } : code ? { code } : {}
-    apiClient.get(`/events/${event.slug}/seating`, { params })
+    readMap()
       .then(response => {
         if (!active) return
-        setMap(response.data)
-        // Seats that stopped being available with this code are dropped from the selection.
-        const open = new Set(response.data.sections.flatMap(section => section.rows.flatMap(row =>
-          row.seats.filter(seat => seat.status === 'available').map(seat => seat.id))))
-        setSelectedIds(current => current.filter(id => open.has(id)))
+        takeMap.current(response.data)
         setLoading(false)
       })
       .catch(err => {
@@ -46,33 +70,60 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
         }
       })
     return () => { active = false }
-  }, [event.slug, source, code, isStaff])
+  }, [readMap, isStaff])
 
   const seats = useMemo(() => map?.sections.flatMap(section =>
     section.rows.flatMap(row => row.seats.map(seat => ({ ...seat, section: section.name, row: row.label })))
   ) || [], [map])
   const selected = seats.filter(seat => selectedIds.includes(seat.id))
+  picked.current = selected
   // Online buyers see all-in seat prices (seat + their service fee); door
   // sales carry no service fee, so the box office sees the seat price.
   const allIn = source === 'online'
   const seatPrice = seat => allIn && Number.isSafeInteger(seat.all_in_price_cents) ? seat.all_in_price_cents : seat.price_cents
   const totalCents = selected.reduce((sum, seat) => sum + seatPrice(seat), 0)
   const totalFeeCents = allIn ? selected.reduce((sum, seat) => sum + (Number.isSafeInteger(seat.service_fee_cents) ? seat.service_fee_cents : 0), 0) : 0
+  const extras = allIn && selected.length > 0 ? extrasCents : 0
+  const paidOnline = allIn && totalCents + extras > 0
+  const count = selected.length
+  useEffect(() => { onCountChange?.(count) }, [onCountChange, count])
+  const adminOnly = usePaidCheckoutAdminOnly(paidOnline) && paidOnline
+  const lineItems = Object.entries(selected.reduce((lines, seat) => {
+    lines[seat.ticket_type_id] = (lines[seat.ticket_type_id] || 0) + 1
+    return lines
+  }, {})).map(([ticketTypeId, quantity]) => ({ ticket_type_id: Number(ticketTypeId), quantity }))
+  const discountCents = useCodeDiscount(event, lineItems, { subtotalCents: totalCents - totalFeeCents, totalCents }, adminOnly)
+  const paidAdminOnly = adminOnly && leftToPay(totalCents, discountCents, extras)
+  const [blocked, setBlocked] = useState(false)
   const requiresAttestation = selected.some(seat => seat.requires_accessibility_attestation)
 
   const toggleSeat = (seat) => {
-    if (seat.status !== 'available') return
+    if (seat.status !== 'available' || locked) return
     setError(null)
+    setUnanswered(false)
+    setChanged(null)
     setSelectedIds(current => current.includes(seat.id)
       ? current.filter(id => id !== seat.id)
       : [...current, seat.id])
   }
 
   const reserve = async () => {
-    if (selected.length === 0 || (requiresAttestation && !attested)) return
+    if (selected.length === 0 || locked || (requiresAttestation && !attested)) return
     setReserving(true)
     setError(null)
+    setUnanswered(false)
+    setChanged(null)
     try {
+      if (beforeReserve) {
+        setChecking(true)
+        const checked = await beforeReserve({ seats: selected, lineItems, readMap })
+        setChecking(false)
+        if (!checked.go) {
+          if (checked.unanswered) setUnanswered(true)
+          if (checked.seatsNow) takeMap.current(checked.map, checked.seatsNow)
+          return
+        }
+      }
       const admission = getWaitingRoomAdmission(event.slug)
       const response = await apiClient.post(`/events/${event.slug}/seat_holds`, {
         event_seat_ids: selected.map(seat => seat.id),
@@ -81,14 +132,8 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
         ...(code && source !== 'box_office' && { code }),
         ...(admission && { waiting_room_token: admission }),
       })
-      const grouped = selected.reduce((lines, seat) => {
-        lines[seat.ticket_type_id] = (lines[seat.ticket_type_id] || 0) + 1
-        return lines
-      }, {})
       onReserved({
-        lineItems: Object.entries(grouped).map(([ticketTypeId, quantity]) => ({
-          ticket_type_id: Number(ticketTypeId), quantity,
-        })),
+        lineItems,
         seatHoldToken: response.data.token,
         seatHoldExpiresAt: response.data.expires_at,
         seats: selected,
@@ -103,7 +148,9 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
         ? (err.response?.data?.error || apiErrorMessage(err, fallback, t))
         : buyerApiErrorMessage(err, fallback, t, { language: i18n.resolvedLanguage || i18n.language }))
     } finally {
+      setChecking(false)
       setReserving(false)
+      onSettled?.()
     }
   }
 
@@ -116,6 +163,11 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
         <h2 className="text-lg font-semibold text-neutral-900">{t('buyer.SeatSelector.chooseYourSeats')}</h2>
         <p className="mt-1 text-sm text-neutral-600">{t('buyer.SeatSelector.everySeatIsAvailableThroughTheSameKeyboardfriendly')}</p>
       </div>
+
+      {changed && <p role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-base text-amber-950">
+        {changeText(t, changed)}{' '}
+        {!changed.gone.length ? t('public.event.picksKept') : changed.left ? t('public.event.restKept') : !map?.suspended && t('public.event.pickAgain')}
+      </p>}
 
       {map?.suspended && (
         <p className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" role="status">{t('buyer.SeatSelector.salesAreTemporarilyPaused')}{map.suspension_reason}
@@ -157,7 +209,7 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
                           key={seat.id}
                           type="button"
                           onClick={() => toggleSeat(seat)}
-                          disabled={unavailable}
+                          disabled={unavailable || locked}
                           aria-label={description}
                           aria-pressed={isSelected}
                           title={description}
@@ -199,20 +251,22 @@ export default function SeatSelector({ event, onReserved, onWaitingRoomRequired,
           </div>
           {requiresAttestation && (
             <label className="mt-4 flex items-start gap-3 rounded-xl bg-blue-50 p-3 text-sm text-blue-950">
-              <input type="checkbox" checked={attested} onChange={event => setAttested(event.target.checked)} className="mt-1 h-4 w-4" />
+              <input type="checkbox" checked={attested} disabled={locked} onChange={event => setAttested(event.target.checked)} className="mt-1 h-4 w-4" />
               <span>{t('buyer.SeatSelector.iAttestThatAnAccessibleSeatingLocationIs')}</span>
             </label>
           )}
           {error && <p className="mt-3 text-sm text-red-700" role="alert">{error}</p>}
-          <button
+          <PaidCheckoutGate active={paidAdminOnly} onBlocked={setBlocked}><button
             type="button"
             onClick={reserve}
             disabled={reserving || map?.suspended || (requiresAttestation && !attested)}
             className="btn-primary mt-4 w-full disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {reserving ? t('buyer.SeatSelector.reserving') : (reserveLabel || t('buyer.SeatSelector.reserve'))}
+            {checking ? t('public.event.checking') : reserving ? t('buyer.SeatSelector.reserving') : unanswered ? t('public.event.tryAgain') : (reserveLabel || t('buyer.SeatSelector.reserve'))}
           </button>
-          <p className="mt-2 text-center text-xs text-neutral-500">{t('buyer.SeatSelector.holdDuration', { minutes: Math.round((map?.hold_duration_seconds || 600) / 60) })}</p>
+          {unanswered && <p role="alert" className="mt-2 text-sm text-neutral-800">{t('public.event.noAnswer')}</p>}
+          <p className="mt-2 text-center text-xs text-neutral-500">{t('buyer.SeatSelector.holdDuration', { minutes: Math.round((map?.hold_duration_seconds || 600) / 60) })}</p></PaidCheckoutGate>
+          {blocked && extras > 0 && knownFree(totalCents, discountCents) && <p className="mt-2 text-sm text-neutral-700">{t('public.event.freeWithoutExtras')}</p>}
         </div>
       )}
       {error && selected.length === 0 && <p className="mt-3 text-sm text-red-700" role="alert">{error}</p>}

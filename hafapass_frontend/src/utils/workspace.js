@@ -36,3 +36,8 @@ export function useAccountRole() {
   return authContext && stored.authContext === authContext ? stored.role : null
 }
 
+// The same role, read at the moment someone presses rather than while rendering.
+export function currentAccountRole() {
+  const authContext = getApiAuthContext()
+  return authContext && accountRole.authContext === authContext ? accountRole.role : null
+}

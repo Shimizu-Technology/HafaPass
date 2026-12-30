@@ -4,6 +4,7 @@ import { Heart, Minus, Plus, ShoppingBag } from 'lucide-react'
 import { formatMoneyCents } from '../utils/money'
 import PaidCheckoutGate from './PaidCheckoutGate'
 import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
+import { lowerCounts, maxExtras } from '../utils/orderChanges'
 
 const MINIMUM_CARD_CENTS = 50
 const DEFAULT_PRESET_CENTS = [1000, 2500, 5000]
@@ -21,12 +22,15 @@ function presetsForDonation(item) {
   return [...new Set(candidates)].sort((a, b) => a - b).slice(0, 3)
 }
 
-export default function EventCatalogSection({ items = [], onCheckout, onDraftChange }) {
+// `draft` is what someone had already chosen when the section starts over.
+export default function EventCatalogSection({ items = [], onCheckout, onDraftChange, draft = {}, busy = false, unanswered = false }) {
   const { t } = useTranslation()
-  const [quantities, setQuantities] = useState({})
-  const [donationText, setDonationText] = useState({})
+  const [quantities, setQuantities] = useState(() => Object.fromEntries(Object.entries(draft).map(([id, { quantity }]) => [id, quantity])))
+  const [donationText, setDonationText] = useState(() => Object.fromEntries(Object.entries(draft).map(([id, { amount_cents }]) => [id, String(amount_cents / 100)])))
 
   const activeItems = useMemo(() => (Array.isArray(items) ? items : []), [items])
+  const lowered = lowerCounts(quantities, activeItems.filter(item => item.kind !== 'donation'), maxExtras)
+  if (lowered !== quantities) setQuantities(lowered)
 
   const hasDonations = activeItems.some(item => item.kind === 'donation')
   const hasNonDonations = activeItems.some(item => item.kind !== 'donation')
@@ -74,9 +78,8 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
   if (activeItems.length === 0) return null
 
   const updateMerchQuantity = (item, delta) => {
-    const cap = item.quantity_remaining == null ? 10 : Math.min(item.quantity_remaining, 10)
-    const current = quantities[item.id] || 0
-    const next = Math.max(0, Math.min(cap, current + delta))
+    const current = Math.min(quantities[item.id] || 0, maxExtras(item))
+    const next = Math.max(0, Math.min(maxExtras(item), current + delta))
     const nextQuantities = { ...quantities, [item.id]: next }
     setQuantities(nextQuantities)
   }
@@ -176,7 +179,7 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
             )
           }
 
-          const qty = quantities[item.id] || 0
+          const qty = Math.min(quantities[item.id] || 0, maxExtras(item))
           const soldOut = item.quantity_remaining !== null && item.quantity_remaining <= 0
           const maxQty = item.quantity_remaining == null ? 10 : Math.min(item.quantity_remaining, 10)
 
@@ -234,14 +237,15 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
           <PaidCheckoutGate active={paidAdminOnly && totalCents > 0}>
             <button
               type="button"
-              disabled={hasErrors}
+              disabled={hasErrors || busy}
               onClick={handleSubmit}
               className="btn-primary min-h-11 w-full text-sm disabled:opacity-50"
             >
-              {onlyDonationsSelected
+              {busy ? t('public.event.checking') : unanswered ? t('public.event.tryAgain') : onlyDonationsSelected
                 ? t('buyer.EventDetail.donateTotal', { total: formatMoneyCents(totalCents) })
                 : t('buyer.EventDetail.checkoutExtrasTotal', { total: formatMoneyCents(totalCents) })}
             </button>
+            {unanswered && !busy && <p role="alert" className="mt-2 text-sm text-neutral-800">{t('public.event.noAnswer')}</p>}
           </PaidCheckoutGate>
           <p className="mt-1.5 text-center text-xs text-neutral-500">{t('buyer.EventDetail.noServiceFeeOnExtras')}</p>
         </div>
@@ -261,7 +265,7 @@ function buildSelections(items, quantities, donationText) {
         result[item.id] = { quantity: 1, amount_cents: cents }
       }
     } else {
-      const qty = quantities[item.id] || 0
+      const qty = Math.min(quantities[item.id] || 0, maxExtras(item))
       if (qty > 0) {
         result[item.id] = { quantity: qty, amount_cents: item.price_cents }
       }

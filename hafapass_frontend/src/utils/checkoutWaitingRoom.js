@@ -45,6 +45,14 @@ export function saveWaitingRoomAdmission(slug, { admission_token, expires_at, ex
   try { sessionStorage.setItem(admissionKey(slug), JSON.stringify(admission)) } catch { /* keep admission in memory */ }
 }
 
+/** An event that got a new link keeps the place someone already has in its line. */
+export function carryWaitingRoomAdmission(from, to) {
+  if (!getWaitingRoomAdmission(from) || getWaitingRoomAdmission(to)) return
+  let admission = admissions.get(from)
+  if (!admission) admission = JSON.parse(sessionStorage.getItem(admissionKey(from)))
+  saveWaitingRoomAdmission(to, { admission_token: admission.token, expires_at: new Date(admission.expiresAt).toISOString() })
+}
+
 export function clearWaitingRoomAdmission(slug) {
   admissions.delete(slug)
   try { sessionStorage.removeItem(admissionKey(slug)) } catch { /* storage can be blocked */ }
