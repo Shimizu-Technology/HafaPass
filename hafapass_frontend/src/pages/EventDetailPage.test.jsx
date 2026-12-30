@@ -1426,7 +1426,7 @@ describe('EventDetailPage while it stays open', () => {
         send: () => userEvent.click(closing()), count: state => state.lineItems[0].quantity },
       extras: { name: 'Shirt', more: 'Add one Shirt', less: 'Remove one Shirt',
         left: count => ({ ...event, catalog_purchasable: true, catalog_items: [{ ...shirt, quantity_remaining: count }] }),
-        send: () => userEvent.click(screen.getByRole('button', { name: /^Continue to checkout · \$20/ })), count: state => state.catalogSelections[102].quantity },
+        send: () => userEvent.click(screen.getByRole('button', { name: /^Continue to checkout ·/ })), count: state => state.catalogSelections[102].quantity },
     }
     const shown = more => screen.getByRole('button', { name: more }).previousElementSibling
     const named = name => screen.queryByText(new RegExp(`you now have ${name} × 1`))
@@ -1460,8 +1460,32 @@ describe('EventDetailPage while it stays open', () => {
       await userEvent.click(screen.getByRole('button', { name: more }))
       expect(shown(more)).toHaveTextContent('3')
       await userEvent.click(screen.getByRole('button', { name: less }))
-      await userEvent.click(screen.getByRole('button', { name: less }))
       expect(named(name)).toBeNull()
+      await kinds[kind].send()
+      expect(kinds[kind].count(JSON.parse((await screen.findByTestId('checkout-handoff')).textContent))).toBe(2)
+    })
+
+    it.each(['tickets', 'extras'])('stops when a refresh takes %s down while the check still waits for the paid sales answer', async kind => {
+      const { name, more, left, send } = kinds[kind]
+      live = left(3)
+      page()
+      await screen.findByRole('button', { name: more })
+      for (let count = 0; count < 3; count += 1) await userEvent.click(screen.getByRole('button', { name: more }))
+      const answered = apiClient.get.getMockImplementation()
+      let paidSales
+      apiClient.get.mockImplementation(url => (url === '/config' ? new Promise(resolve => { paidSales = () => resolve({ data: config }) }) : answered(url)))
+      const asked = eventCalls()
+      await send()
+      await waitFor(() => expect(eventCalls()).toBe(asked + 1))
+      await waitFor(() => expect(paidSales).toBeTypeOf('function'))
+      await refreshed(left(1))
+      await waitFor(() => expect(named(name)).toBeInTheDocument())
+      await act(async () => { paidSales() })
+      expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+      expect(named(name)).toBeInTheDocument()
+      apiClient.get.mockImplementation(answered)
+      await send()
+      expect(kinds[kind].count(JSON.parse((await screen.findByTestId('checkout-handoff')).textContent))).toBe(1)
     })
 
     it('keeps what a notice says about another pick', async () => {

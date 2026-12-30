@@ -600,7 +600,8 @@ function EventDetailContent() {
         tickets = { subtotalCents: sum(ticketPriceCents), totalCents: sum(ticketAllInCents) }
       }
       const pay = await mayPay(here, tickets)
-      if (stale()) return no
+      // A refresh named a change to these picks after the answer above.
+      if (stale() || liveChanges.current !== seen.changes) return no
       // The page has the paid sales rule now, and says why it stopped.
       if (pay === 'blocked') return { go: false, blocked: true }
       if (pay === 'unanswered') return { go: false, unanswered: true }
