@@ -1,6 +1,5 @@
 import { isTicketSaleUnavailable } from './ticketPricing'
 
-
 // The last look before a seat hold or checkout. Everything asked for one press
 // shares one deadline: phones on Guam can be slow, but nobody waits forever.
 export const CHECK_MS = 8_000
@@ -37,9 +36,12 @@ export function startCheck(limit = CHECK_MS) {
   }
 }
 
-/** A code that could bring an order all the way down to $0. */
-export const mayCoverAll = code => Boolean(code?.valid) && code.discount_value > 0
-  && !(code.discount_type === 'percentage' && code.discount_value < 100)
+/** A code that could bring these tickets all the way down to $0. The server
+ *  rounds to whole cents, so 99% off a 50¢ ticket is free too: at most half a
+ *  cent may be left on each ticket. */
+export const mayCoverAll = (code, lineItems, subtotalCents) => Boolean(code?.valid) && code.discount_value > 0
+  && !(code.discount_type === 'percentage'
+    && subtotalCents * (100 - code.discount_value) > 50 * lineItems.reduce((sum, item) => sum + item.quantity, 0))
 
 /** What the server takes off these tickets for the event's applied code. */
 export const discountRequest = (apiClient, event, lineItems, { subtotalCents, totalCents }) => apiClient.post('/promo_codes/validate', {

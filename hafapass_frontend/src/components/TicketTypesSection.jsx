@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { Minus, Plus, ShoppingCart, Clock, Zap, ChevronDown, Sparkles } from 'lucide-react'
 import PaidCheckoutGate from './PaidCheckoutGate'
 import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
-import useCodeDiscount, { leftToPay } from '../hooks/useCodeDiscount'
+import useCodeDiscount, { knownFree, leftToPay } from '../hooks/useCodeDiscount'
 import { formatTicketPrice, ticketPriceCents, ticketAllInCents, ticketServiceFeeCents, remainingTickets, isTicketPurchasable, isTicketSaleUnavailable } from '../utils/ticketPricing'
 import { formatScheduleTime, getServerNow } from '../utils/serverClock'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate } from '../utils/eventTime'
@@ -278,7 +278,7 @@ export default function TicketTypesSection({ event, ticketTypes = [], onCheckout
         </button>
         {unanswered && !busy && <p role="alert" className="mt-2 text-sm text-neutral-800">{t('public.event.noAnswer')}</p>}
       </PaidCheckoutGate>
-        {blocked && extras > 0 && !leftToPay(totalCents, discountCents) && <p className="mt-2 text-sm text-neutral-700">{t('public.event.freeWithoutExtras')}</p>}
+        {blocked && extras > 0 && knownFree(totalCents, discountCents) && <p className="mt-2 text-sm text-neutral-700">{t('public.event.freeWithoutExtras')}</p>}
       </div>}
       {/* Under the controls, so a growing hand never moves the buttons being pressed. */}
       {event && ticketTypes.some(tt => getMaxQty(tt) > 0) && <TicketFan event={event} types={ticketTypes} showOriginal={showOriginal}

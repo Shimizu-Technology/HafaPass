@@ -14,7 +14,7 @@ import usePricingScheduleRefresh from '../hooks/usePricingScheduleRefresh'
 import useEndedRefresh from '../hooks/useEndedRefresh'
 import useWhenPassed from '../hooks/useWhenPassed'
 import usePaidCheckoutAdminOnly, { publishPaidCheckoutAdminOnly } from '../hooks/usePaidCheckoutAdminOnly'
-import useCodeDiscount, { leftToPay } from '../hooks/useCodeDiscount'
+import useCodeDiscount, { knownFree, leftToPay } from '../hooks/useCodeDiscount'
 import { discountOf, discountRequest, mayCoverAll, startCheck, typeOnSale } from '../utils/checkoutCheck'
 import { currentAccountRole } from '../utils/workspace'
 import PaidCheckoutGate from '../components/PaidCheckoutGate'
@@ -61,6 +61,11 @@ const publicEventUrl = (slug, code) => `/events/${slug}${code ? `?code=${encodeU
 const NOTHING_PICKED = { lineItems: [], count: 0, totalCents: 0, blocked: false }
 const NO_EXTRAS = {}
 const extrasCents = draft => Object.values(draft).reduce((sum, item) => sum + item.quantity * (item.amount_cents || 0), 0)
+// The same at this event's prices. Only a donation costs what the buyer typed.
+const extrasCentsOn = (event, draft) => Object.entries(draft).reduce((sum, [id, { quantity, amount_cents }]) => {
+  const item = event.catalog_items?.find(candidate => String(candidate.id) === id)
+  return sum + quantity * ((item?.kind === 'donation' ? amount_cents : item?.price_cents) || 0)
+}, 0)
 const occasionOf = event => (event ? `${event.id}:${Date.parse(event.starts_at)}` : null)
 const extrasOnSale = event => event.catalog_purchasable === true && event.catalog_items?.length > 0
 // What someone picked is judged item by item. `shut`: the whole event went off
@@ -159,6 +164,10 @@ function EventDetailContent() {
   const [heldExtras, setHeldExtras] = useState(null)
   const selection = heldSelection?.round === round ? heldSelection : NOTHING_PICKED
   const catalogDraft = heldExtras?.round === extrasRound ? heldExtras.draft : NO_EXTRAS
+  // Seats already held, waiting for the buyer to go on to checkout.
+  const [heldSeats, setHeldSeats] = useState(null)
+  const seatsWaiting = heldSeats?.round === round && Date.parse(heldSeats.held.seatHoldExpiresAt) > getServerNow() ? heldSeats : null
+  useWhenPassed([heldSeats ? Date.parse(heldSeats.held.seatHoldExpiresAt) : NaN])
   const setSelection = useCallback(next => { setHeldSelection({ ...next, round }); setNoAnswer(null) }, [round])
   const setCatalogDraft = useCallback(draft => { setHeldExtras({ draft, round: extrasRound }); setNoAnswer(null) }, [extrasRound])
   const names = useRef({})
@@ -509,7 +518,6 @@ function EventDetailContent() {
     if (!stillOn()) return no
     const check = startCheck()
     const stale = () => !mounted.current || liveRoute.current.slug !== slug || liveRounds.current !== rounds || currentCode.current !== codeParam
-    const cents = extrasCents(extras)
     let paidSales
     // True when paid sales are open to this visitor, null without an answer.
     const askPaidSales = () => (paidSales ??= check.ask(() => apiClient.get('/config')).then(config => {
@@ -521,9 +529,10 @@ function EventDetailContent() {
     // Resolves to 'go', 'blocked' or 'unanswered' as soon as that is known. A
     // code can make the order free, and a free order never waits for the rule.
     const mayPay = (on, tickets) => {
+      const cents = extrasCentsOn(on, extras)
       if (tickets.totalCents + cents <= 0) return 'go'
-      const free = cents === 0 && lineItems.length > 0 && mayCoverAll(on.applied_code)
-        ? check.ask(() => discountRequest(apiClient, on, lineItems, tickets)).then(answer => answer && !leftToPay(tickets.totalCents, discountOf(answer)))
+      const free = cents === 0 && lineItems.length > 0 && mayCoverAll(on.applied_code, lineItems, tickets.subtotalCents)
+        ? check.ask(() => discountRequest(apiClient, on, lineItems, tickets)).then(answer => answer && knownFree(tickets.totalCents, discountOf(answer)))
         : Promise.resolve(false)
       const open = askPaidSales()
       return new Promise(resolve => {
@@ -532,7 +541,9 @@ function EventDetailContent() {
       })
     }
     try {
-      if (seats ? seats.some(seat => seat.price_cents > 0) || cents > 0 : offer ? offerPaid : selection.totalCents + cents > 0 && (lineItems.length || cents > 0)) void askPaidSales()
+      // Asked early at the prices on the page; the answer is judged at the new ones.
+      const shown = extrasCents(extras)
+      if (seats ? seats.some(seat => seat.price_cents > 0) || shown > 0 : offer ? offerPaid : selection.totalCents + shown > 0 && (lineItems.length || shown > 0)) void askPaidSales()
       const newMap = readMap ? check.ask(readMap) : null
       // With the code the page was loaded with, so it is compared like for like.
       const answer = await check.ask(() => askAgain(event.applied_code?.code || (codeThrottled || codeFailed ? null : codeParam)))
@@ -583,7 +594,11 @@ function EventDetailContent() {
       }
       const pay = await mayPay(here, tickets)
       if (stale()) return no
-      if (pay === 'blocked') return { go: false, blocked: true }
+      if (pay === 'blocked') {
+        // At the prices just read, so the page can say why it stopped.
+        setEvent(here)
+        return { go: false, blocked: true }
+      }
       if (pay === 'unanswered') return { go: false, unanswered: true }
       if (answer.slug !== slug) carryWaitingRoomAdmission(slug, answer.slug)
       return { go: true, on: answer, extras }
@@ -700,9 +715,20 @@ function EventDetailContent() {
     }
   }
 
-  const handleSeatCheckout = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }, { on, extras }, pickedIn) => {
+  const handleSeatCheckout = (held, { on, extras }, pickedIn) => {
     // A hold that comes back after its seats were cleared is left to run out.
     if (pickedIn !== liveRound.current) return
+    // A donation or extra closed while the seats were being held. The page has
+    // named it and taken it off, so the buyer reads that before going on.
+    if (rounds !== liveRounds.current) {
+      setHeldSeats({ held, on, round: pickedIn })
+      setTimeout(() => toPanel.current())
+      return
+    }
+    sendSeats(held, on, extras)
+  }
+
+  const sendSeats = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }, on, extras) => {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
     if (!stillOn()) return
@@ -1040,7 +1066,7 @@ function EventDetailContent() {
                       <button className="btn-primary mt-4 w-full" disabled={Boolean(checking)} onClick={() => handleCheckout(waitlistOffer)}>{t(checking === 'offer' ? 'public.event.checking' : noAnswer === 'offer' ? 'public.event.tryAgain' : 'buyer.EventDetail.claimWaitlistOffer')}</button>
                       {noAnswer === 'offer' && <p role="alert" className="mt-2 text-sm text-emerald-900">{t('public.event.noAnswer')}</p>}
                     </PaidCheckoutGate>
-                    {offerBlocked && offerExtras > 0 && !leftToPay(offerCents, offerDiscount) && <p className="mt-2 text-sm text-emerald-900">{t('public.event.freeWithoutExtras')}</p>}
+                    {offerBlocked && offerExtras > 0 && knownFree(offerCents, offerDiscount) && <p className="mt-2 text-sm text-emerald-900">{t('public.event.freeWithoutExtras')}</p>}
                   </div>
                 )}
                 {showWaitlistOffer && offerSaleUnavailable && <p role="status" className="mb-4 rounded-xl bg-neutral-100 p-4 text-sm text-neutral-700">{t('checkout.ticketSelectionUnavailable')}</p>}
@@ -1061,6 +1087,11 @@ function EventDetailContent() {
                     <div className="rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
                       <button type="button" disabled aria-describedby="preview-ticket-explanation" className="btn-primary w-full min-h-11 opacity-60">{t('buyer.EventDetail.getTickets')}</button>
                       <p id="preview-ticket-explanation" className="mt-2">{t('organizerVerification.previewTicketsDisabled')}</p>
+                    </div>
+                  ) : seatsWaiting ? (
+                    <div>
+                      <p className="text-base text-ink">{t('public.event.seatsHeld', { time: formatEventTime(seatsWaiting.held.seatHoldExpiresAt, event.timezone) })}</p>
+                      <button type="button" className="btn-primary mt-4 min-h-11 w-full" onClick={() => sendSeats(seatsWaiting.held, seatsWaiting.on.slug === slug ? event : seatsWaiting.on, catalogDraft)}>{t('public.event.toCheckout')}</button>
                     </div>
                   ) : event.assigned_seating && onSale && event.checkout_waiting_room_enabled && !getWaitingRoomAdmission(slug) ? (
                     <button type="button" className="btn-primary min-h-11 w-full" onClick={() => joinCheckoutWaitingRoom({ event, browseFrom })}>

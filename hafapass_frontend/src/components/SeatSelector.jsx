@@ -6,7 +6,7 @@ import apiClient from '../api/client'
 import { apiErrorMessage, buyerApiErrorMessage } from '../api/errors'
 import PaidCheckoutGate from './PaidCheckoutGate'
 import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
-import useCodeDiscount, { leftToPay } from '../hooks/useCodeDiscount'
+import useCodeDiscount, { knownFree, leftToPay } from '../hooks/useCodeDiscount'
 
 import { getWaitingRoomAdmission, waitingRoomRequired } from '../utils/checkoutWaitingRoom'
 
@@ -265,7 +265,7 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
           </button>
           {unanswered && <p role="alert" className="mt-2 text-sm text-neutral-800">{t('public.event.noAnswer')}</p>}
           <p className="mt-2 text-center text-xs text-neutral-500">{t('buyer.SeatSelector.holdDuration', { minutes: Math.round((map?.hold_duration_seconds || 600) / 60) })}</p></PaidCheckoutGate>
-          {blocked && extras > 0 && !leftToPay(totalCents, discountCents) && <p className="mt-2 text-sm text-neutral-700">{t('public.event.freeWithoutExtras')}</p>}
+          {blocked && extras > 0 && knownFree(totalCents, discountCents) && <p className="mt-2 text-sm text-neutral-700">{t('public.event.freeWithoutExtras')}</p>}
         </div>
       )}
       {error && selected.length === 0 && <p className="mt-3 text-sm text-red-700" role="alert">{error}</p>}
