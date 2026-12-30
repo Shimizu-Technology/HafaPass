@@ -162,6 +162,8 @@ function EventDetailContent() {
   const setSelection = useCallback(next => { setHeldSelection({ ...next, round }); setNoAnswer(null) }, [round])
   const setCatalogDraft = useCallback(draft => { setHeldExtras({ draft, round: extrasRound }); setNoAnswer(null) }, [extrasRound])
   const names = useRef({})
+  const seatsPicked = useRef(0)
+  const setSeatsPicked = useCallback(count => { seatsPicked.current = count }, [])
   if (event && seen.occasion !== occasion) {
     // The date this visitor saw (or picked for) before the event moved.
     const replaced = seen.id !== null && seen.id !== event.id
@@ -184,7 +186,7 @@ function EventDetailContent() {
         ...(goneExtras.length ? { extrasRound: extrasRound + 1, keptExtras: Object.fromEntries(keptExtras) } : {}),
         why: 'closed', gone: [...goneTickets.map(id => typeOf(event, id)?.name || names.current[id]),
           ...goneExtras.map(id => event.catalog_items?.find(item => String(item.id) === id)?.name || names.current[`extra-${id}`])].filter(Boolean),
-        left: kept.length + keptExtras.length > 0 })
+        left: kept.length + keptExtras.length + (form === 'seats' ? seatsPicked.current : 0) > 0 })
     } else if (reshaped) {
       // Seats are kept by the map itself, so this page can't say which went.
       const seats = ['seats', 'queue'].some(kind => [seen.form, form].includes(kind))
@@ -530,7 +532,7 @@ function EventDetailContent() {
       })
     }
     try {
-      if (seats ? seats.some(seat => seat.price_cents > 0) : offer ? offerPaid : selection.totalCents + cents > 0 && (lineItems.length || cents > 0)) void askPaidSales()
+      if (seats ? seats.some(seat => seat.price_cents > 0) || cents > 0 : offer ? offerPaid : selection.totalCents + cents > 0 && (lineItems.length || cents > 0)) void askPaidSales()
       const newMap = readMap ? check.ask(readMap) : null
       // With the code the page was loaded with, so it is compared like for like.
       const answer = await check.ask(() => askAgain(event.applied_code?.code || (codeThrottled || codeFailed ? null : codeParam)))
@@ -552,7 +554,8 @@ function EventDetailContent() {
       const newForm = formOf(here, actionKind(here))
       const picksClosed = offer ? typeOf(here, offer.ticket_type_id) && !typeOnSale(typeOf(here, offer.ticket_type_id))
         : lineItems.length > 0 && (newForm !== form || (!seats && lineItems.some(item => !ticketOpen(here, item.ticket_type_id, shut))))
-      if (!newForm || picksClosed || Object.keys(extras).some(id => !extraOpen(here, id))) {
+      const extrasClosed = Object.keys(extras).some(id => !extraOpen(here, id))
+      if (!newForm || picksClosed || (extrasClosed && !seats)) {
         setEvent(here)
         toPanel.current()
         return no
@@ -565,7 +568,8 @@ function EventDetailContent() {
         const now = new Map(map.sections.flatMap(section => section.rows.flatMap(row => row.seats)).map(seat => [seat.id, seat]))
         const typeClosed = id => { const type = typeOf(here, id); return type ? !typeOnSale(type) : Boolean(typeOf(event, id)) }
         const closedIds = seats.filter(seat => shut || map.suspended || now.get(seat.id)?.status !== 'available' || typeClosed(seat.ticket_type_id)).map(seat => seat.id)
-        if (closedIds.length) {
+        if (closedIds.length || extrasClosed) {
+          seatsPicked.current = seats.length - closedIds.length
           setEvent(here)
           toPanel.current()
           return { go: false, closedIds, map }
@@ -582,7 +586,7 @@ function EventDetailContent() {
       if (pay === 'blocked') return { go: false, blocked: true }
       if (pay === 'unanswered') return { go: false, unanswered: true }
       if (answer.slug !== slug) carryWaitingRoomAdmission(slug, answer.slug)
-      return { go: true, on: answer }
+      return { go: true, on: answer, extras }
     } finally { check.end() }
   }
 
@@ -618,7 +622,7 @@ function EventDetailContent() {
     const release = take('seats')
     if (!release) return { go: false }
     seatRelease.current = { round, release }
-    return checkOrder(order)
+    return checkOrder({ ...order, extras: catalogDraft })
   }
   const seatsSettled = settledRound => { if (seatRelease.current?.round === settledRound) seatRelease.current.release() }
 
@@ -696,7 +700,7 @@ function EventDetailContent() {
     }
   }
 
-  const handleSeatCheckout = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }, on, pickedIn) => {
+  const handleSeatCheckout = ({ lineItems, seatHoldToken, seatHoldExpiresAt, seats }, { on, extras }, pickedIn) => {
     // A hold that comes back after its seats were cleared is left to run out.
     if (pickedIn !== liveRound.current) return
     if (event?.private_preview) return
@@ -709,6 +713,8 @@ function EventDetailContent() {
       seatHoldToken,
       seatHoldExpiresAt,
       selectedSeats: seats,
+      // Typed beside the map, so it goes with the seats.
+      ...(Object.keys(extras).length > 0 ? { catalogSelections: extras } : {}),
       browseFrom,
       ...(carry ? { partnerRefCarry: carry } : handoff ? { partnerRefHandoff: handoff } : {}),
     }
@@ -1061,7 +1067,7 @@ function EventDetailContent() {
                       {t('checkoutWaitingRoom.join')}
                     </button>
                   ) : event.assigned_seating ? (
-                    <SeatSelector key={`seats-${round}`} event={event} beforeReserve={checkSeats} onSettled={() => seatsSettled(round)} onReserved={held => handleSeatCheckout(held, held.checked.on, round)} code={event.applied_code?.valid ? event.applied_code.code : null}
+                    <SeatSelector key={`seats-${round}`} event={event} beforeReserve={checkSeats} onSettled={() => seatsSettled(round)} onCountChange={setSeatsPicked} extrasCents={extrasCents(catalogDraft)} onReserved={held => handleSeatCheckout(held, held.checked, round)} code={event.applied_code?.valid ? event.applied_code.code : null}
                       onWaitingRoomRequired={() => {
                         clearWaitingRoomAdmission(slug)
                         joinCheckoutWaitingRoom({ event, browseFrom })

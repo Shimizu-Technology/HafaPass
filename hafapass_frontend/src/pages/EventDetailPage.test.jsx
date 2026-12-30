@@ -886,6 +886,27 @@ describe('EventDetailPage while it stays open', () => {
       expect(screen.getByRole('button', { name: 'Donate $25.00' })).toBeEnabled()
     })
 
+    it('sends a donation along with what was picked beside it', async () => {
+      await open()
+      fireEvent.click(screen.getByRole('button', { name: '$25.00' }))
+      await pick('General')
+      press()
+      expect(await sent()).toMatchObject({ lineItems: lines([[2, 1]]), catalogSelections: { 101: { quantity: 1, amount_cents: 2500 } } })
+    })
+
+    it('takes off a donation that was switched off, by name, and keeps the picks beside it', async () => {
+      await open()
+      fireEvent.click(screen.getByRole('button', { name: '$25.00' }))
+      await pick('General')
+      live = { ...base, catalog_purchasable: false }
+      press()
+      expect(await screen.findByText(/Scholarship fund can't be bought right now, so we took it off\./)).toHaveTextContent('The rest of what you picked is still here.')
+      nothingSent()
+      expect(isPicked('General')).toBe(true)
+      press()
+      expect(await sent()).not.toHaveProperty('catalogSelections')
+    })
+
     it('stops a donation that was switched off, by name', async () => {
       await open()
       fireEvent.click(screen.getByRole('button', { name: '$25.00' }))
@@ -941,6 +962,17 @@ describe('EventDetailPage while it stays open', () => {
         press()
         expect(await screen.findByText('Paid ticket sales open soon')).toBeInTheDocument()
         nothingSent()
+      })
+
+      it('counts a donation beside a free pick as a paid order, and says how to go now', async () => {
+        await open()
+        await pick('Under 5')
+        fireEvent.click(screen.getByRole('button', { name: '$25.00' }))
+        expect(await screen.findByText('Remove the donation or extras to get your free tickets now.')).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: '$25.00' }))
+        await waitFor(() => expect(screen.queryByText('Remove the donation or extras to get your free tickets now.')).toBeNull())
+        press()
+        expect(await sent()).not.toHaveProperty('catalogSelections')
       })
 
       it('waits for the answer about paid sales, and sends nothing when they are closed', async () => {

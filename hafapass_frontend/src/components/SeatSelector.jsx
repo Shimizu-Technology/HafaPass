@@ -15,7 +15,8 @@ import { getWaitingRoomAdmission, waitingRoomRequired } from '../utils/checkoutW
 // `beforeReserve`: asked first, with what was picked and how to read the map
 // again. It answers { go }, and when that is false nothing is held: either it got
 // no answer (`unanswered`), or `closedIds` can't be bought on the newer `map`.
-export default function SeatSelector({ event, onReserved, beforeReserve, onSettled, onWaitingRoomRequired, source = 'online', reserveLabel, code = null }) {
+// `extrasCents`: a donation or extras on the page that go to the same checkout.
+export default function SeatSelector({ event, onReserved, beforeReserve, onSettled, onCountChange, extrasCents = 0, onWaitingRoomRequired, source = 'online', reserveLabel, code = null }) {
   const { t, i18n } = useTranslation()
   const isStaff = source === 'box_office'
   const translation = useRef({ t, language: i18n.resolvedLanguage || i18n.language })
@@ -74,14 +75,18 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
   const seatPrice = seat => allIn && Number.isSafeInteger(seat.all_in_price_cents) ? seat.all_in_price_cents : seat.price_cents
   const totalCents = selected.reduce((sum, seat) => sum + seatPrice(seat), 0)
   const totalFeeCents = allIn ? selected.reduce((sum, seat) => sum + (Number.isSafeInteger(seat.service_fee_cents) ? seat.service_fee_cents : 0), 0) : 0
-  const paidOnline = allIn && totalCents > 0
+  const extras = allIn && selected.length > 0 ? extrasCents : 0
+  const paidOnline = allIn && totalCents + extras > 0
+  const count = selected.length
+  useEffect(() => { onCountChange?.(count) }, [onCountChange, count])
   const adminOnly = usePaidCheckoutAdminOnly(paidOnline) && paidOnline
   const lineItems = Object.entries(selected.reduce((lines, seat) => {
     lines[seat.ticket_type_id] = (lines[seat.ticket_type_id] || 0) + 1
     return lines
   }, {})).map(([ticketTypeId, quantity]) => ({ ticket_type_id: Number(ticketTypeId), quantity }))
   const discountCents = useCodeDiscount(event, lineItems, { subtotalCents: totalCents - totalFeeCents, totalCents }, adminOnly)
-  const paidAdminOnly = adminOnly && leftToPay(totalCents, discountCents)
+  const paidAdminOnly = adminOnly && leftToPay(totalCents, discountCents, extras)
+  const [blocked, setBlocked] = useState(false)
   const requiresAttestation = selected.some(seat => seat.requires_accessibility_attestation)
 
   const toggleSeat = (seat) => {
@@ -108,7 +113,7 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
         setChecking(false)
         if (!checked.go) {
           if (checked.unanswered) setUnanswered(true)
-          if (checked.closedIds) {
+          if (checked.closedIds?.length) {
             const closed = new Set(checked.closedIds)
             setMap(checked.map)
             setSelectedIds(ids => ids.filter(id => !closed.has(id)))
@@ -250,7 +255,7 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
             </label>
           )}
           {error && <p className="mt-3 text-sm text-red-700" role="alert">{error}</p>}
-          <PaidCheckoutGate active={paidAdminOnly}><button
+          <PaidCheckoutGate active={paidAdminOnly} onBlocked={setBlocked}><button
             type="button"
             onClick={reserve}
             disabled={reserving || map?.suspended || (requiresAttestation && !attested)}
@@ -260,6 +265,7 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
           </button>
           {unanswered && <p role="alert" className="mt-2 text-sm text-neutral-800">{t('public.event.noAnswer')}</p>}
           <p className="mt-2 text-center text-xs text-neutral-500">{t('buyer.SeatSelector.holdDuration', { minutes: Math.round((map?.hold_duration_seconds || 600) / 60) })}</p></PaidCheckoutGate>
+          {blocked && extras > 0 && !leftToPay(totalCents, discountCents) && <p className="mt-2 text-sm text-neutral-700">{t('public.event.freeWithoutExtras')}</p>}
         </div>
       )}
       {error && selected.length === 0 && <p className="mt-3 text-sm text-red-700" role="alert">{error}</p>}
