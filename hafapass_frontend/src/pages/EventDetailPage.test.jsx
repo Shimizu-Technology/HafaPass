@@ -835,6 +835,57 @@ describe('EventDetailPage while it stays open', () => {
         expect(await screen.findByRole('button', { name: seatName })).toHaveAttribute('aria-pressed', 'false')
       })
 
+      // Seats of a hidden type, held with an access code that is gone by the next check.
+      it('gives the seats back when their code is gone, instead of leaving without them', async () => {
+        const hidden = { ...general, id: 9, name: 'Crew' }
+        const applied = { code: 'CREW', valid: true, kind: 'access', unlocked_ticket_type_ids: [9], ticket_type_ids: [9] }
+        seating = seatsNow({ ticket_type_id: 9, ticket_type_name: 'Crew' })
+        let answer
+        let quiet = false
+        apiClient.post.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+        apiClient.get.mockImplementation((url, options) => (url.endsWith('/seating') ? Promise.resolve({ data: seating })
+          : url === '/config' ? Promise.resolve({ data: config })
+            : quiet ? Promise.reject({ response: { status: 503 } })
+              : Promise.resolve({ data: /code=CREW/.test(url) || options?.params?.code === 'CREW'
+                ? { ...seated, accepts_codes: true, ticket_types: [...seated.ticket_types, hidden], applied_code: applied } : { ...seated, accepts_codes: true } })))
+        page('/events/reef-night?code=CREW')
+        await userEvent.click(await screen.findByRole('button', { name: seatName }))
+        await userEvent.click(reserve())
+        await waitFor(() => expect(answer).toBeTypeOf('function'))
+        quiet = true
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await act(async () => { answer({ data: { token: 'hold-1', expires_at: expires } }) })
+        await act(async () => { await vi.advanceTimersByTimeAsync(8_100) })
+        vi.useRealTimers()
+        expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
+        quiet = false
+        await userEvent.click(screen.getByRole('button', { name: /Remove/ }))
+        await waitFor(() => expect(screen.queryByRole('button', { name: /Remove/ })).toBeNull())
+        await userEvent.click(screen.getByRole('button', { name: /Try again|Continue to checkout/ }))
+        await waitFor(() => expect(screen.queryByRole('button', { name: /Try again|Continue to checkout|Checking/ })).toBeNull())
+        expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+        expect(screen.getByText("Floor A1 can't be bought right now, so we took it off.")).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Choose your seats' })).toBeEnabled()
+        expect(apiClient.delete.mock.calls).toEqual([['/events/reef-night/seat_holds', { data: { token: 'hold-1' } }]])
+      })
+
+      it('stays here when the hold runs out during the last check', async () => {
+        expires = new Date(Date.now() + 10 * 60_000).toISOString()
+        await reserveThen(() => { live = { ...live, catalog_purchasable: false } })
+        const answered = apiClient.get.getMockImplementation()
+        let late
+        apiClient.get.mockImplementation(url => (url === '/events/reef-night' ? new Promise(resolve => { late = () => resolve({ data: live }) }) : answered(url)))
+        await userEvent.click(await screen.findByRole('button', { name: 'Continue to checkout' }))
+        await waitFor(() => expect(late).toBeTypeOf('function'))
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000)
+        try {
+          await act(async () => { late() })
+          expect(screen.queryByTestId('checkout-handoff')).toBeNull()
+          expect(await screen.findByText('Your seats are no longer held. Please pick again.')).toBeInTheDocument()
+          expect(screen.getByRole('button', { name: 'Choose your seats' })).toBeEnabled()
+        } finally { clock.mockRestore() }
+      })
+
       it('gives the seats back when the date moved, and shows the new one', async () => {
         await reserveThen(() => { live = { ...live, starts_at: '2099-10-27T08:00:00Z', ends_at: '2099-10-27T12:00:00Z' } })
         expect((await screen.findByText('The date changed.')).closest('[role="status"]')).toHaveTextContent('Please pick again.')
@@ -1364,6 +1415,66 @@ describe('EventDetailPage while it stays open', () => {
     await userEvent.click(closing())
     expect(JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)).toMatchObject({
       lineItems: [{ ticket_type_id: 2, quantity: 2 }], catalogSelections: { 102: { quantity: 1 } } })
+  })
+
+  describe('a count taken down to what is left', () => {
+    const shirt = { id: 102, name: 'Shirt', kind: 'merchandise', price_cents: 2000, quantity_remaining: 9 }
+    const refreshed = async next => { live = next; await act(async () => { window.dispatchEvent(new Event('focus')) }) }
+    const kinds = {
+      tickets: { name: 'General', more: 'Increase quantity for General', less: 'Decrease quantity for General',
+        left: count => ({ ...event, ticket_types: [{ ...event.ticket_types[0], quantity_remaining: count }, free] }),
+        send: () => userEvent.click(closing()), count: state => state.lineItems[0].quantity },
+      extras: { name: 'Shirt', more: 'Add one Shirt', less: 'Remove one Shirt',
+        left: count => ({ ...event, catalog_purchasable: true, catalog_items: [{ ...shirt, quantity_remaining: count }] }),
+        send: () => userEvent.click(screen.getByRole('button', { name: /^Continue to checkout · \$20/ })), count: state => state.catalogSelections[102].quantity },
+    }
+    const shown = more => screen.getByRole('button', { name: more }).previousElementSibling
+    const named = name => screen.queryByText(new RegExp(`you now have ${name} × 1`))
+    const lowered = async ({ name, more, left }) => {
+      live = left(3)
+      page()
+      await screen.findByRole('button', { name: more })
+      for (let count = 0; count < 3; count += 1) await userEvent.click(screen.getByRole('button', { name: more }))
+      expect(shown(more)).toHaveTextContent('3')
+      await refreshed(left(1))
+      await waitFor(() => expect(named(name)).toBeInTheDocument())
+      const asked = eventCalls()
+      await refreshed(left(3))
+      await waitFor(() => expect(eventCalls()).toBe(asked + 1))
+      expect(shown(more)).toHaveTextContent('1')
+    }
+
+    it.each(['tickets', 'extras'])('stays down when more %s come back, and goes on like that', async kind => {
+      await lowered(kinds[kind])
+      expect(named(kinds[kind].name)).toBeInTheDocument()
+      await kinds[kind].send()
+      expect(kinds[kind].count(JSON.parse((await screen.findByTestId('checkout-handoff')).textContent))).toBe(1)
+    })
+
+    it.each(['tickets', 'extras'])('goes up again only by the buyer, and then the old count of %s is gone', async kind => {
+      const { name, more, less } = kinds[kind]
+      await lowered(kinds[kind])
+      await userEvent.click(screen.getByRole('button', { name: more }))
+      expect(shown(more)).toHaveTextContent('2')
+      expect(named(name)).toBeNull()
+      await userEvent.click(screen.getByRole('button', { name: more }))
+      expect(shown(more)).toHaveTextContent('3')
+      await userEvent.click(screen.getByRole('button', { name: less }))
+      await userEvent.click(screen.getByRole('button', { name: less }))
+      expect(named(name)).toBeNull()
+    })
+
+    it('keeps what a notice says about another pick', async () => {
+      const both = (tickets, shirts) => ({ ...kinds.extras.left(shirts), ticket_types: kinds.tickets.left(tickets).ticket_types })
+      live = both(3, 3)
+      page()
+      await screen.findByRole('button', { name: 'Add one Shirt' })
+      for (let count = 0; count < 3; count += 1) { await add('General'); await userEvent.click(screen.getByRole('button', { name: 'Add one Shirt' })) }
+      await refreshed(both(2, 1))
+      expect(await screen.findByText(/you now have General × 2, Shirt × 1\./)).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Remove one Shirt' }))
+      expect(screen.getByText(/you now have General × 2\./)).toBeInTheDocument()
+    })
   })
 
   it('stops a waitlist offer when the code no longer works', async () => {

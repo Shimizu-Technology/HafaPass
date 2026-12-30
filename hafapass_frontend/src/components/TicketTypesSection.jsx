@@ -8,7 +8,7 @@ import PaidCheckoutGate from './PaidCheckoutGate'
 import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
 import useCodeDiscount, { knownFree, leftToPay } from '../hooks/useCodeDiscount'
 import { formatTicketPrice, ticketPriceCents, ticketAllInCents, ticketServiceFeeCents, remainingTickets, isTicketSaleUnavailable } from '../utils/ticketPricing'
-import { maxTickets } from '../utils/orderChanges'
+import { lowerCounts, maxTickets } from '../utils/orderChanges'
 import { formatScheduleTime, getServerNow } from '../utils/serverClock'
 import { DEFAULT_EVENT_TIME_ZONE, formatEventDate } from '../utils/eventTime'
 import { AgeBadge, PassAgeNotice } from './AgeDisclosureBadge'
@@ -26,6 +26,9 @@ import { readPicks } from '../utils/ticketPicks'
 export default function TicketTypesSection({ event, ticketTypes = [], onCheckout, showOriginal = false, showTranslationNotice = true, onSelectionChange, primaryAction, onPrimaryAction, picks, extrasCents = 0, busy = false, unanswered = false }) {
   const { t } = useTranslation()
   const [quantities, setQuantities] = useState(() => picks ?? readPicks(event))
+  // A paused ticket keeps its count: its row says it can't be bought now.
+  const lowered = lowerCounts(quantities, ticketTypes.filter(tt => !isTicketSaleUnavailable(tt)), maxTickets)
+  if (lowered !== quantities) setQuantities(lowered)
   const [expandedPasses, setExpandedPasses] = useState({})
 
   const togglePassSchedule = (id) => setExpandedPasses(prev => ({ ...prev, [id]: !prev[id] }))

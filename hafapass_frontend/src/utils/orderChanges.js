@@ -11,6 +11,11 @@ export const typeOnSale = type => Boolean(type) && type.on_sale !== false && !is
 export const maxTickets = type => (!isTicketPurchasable(type) || ticketPriceCents(type) === null ? 0
   : Math.max(0, Math.min(type.max_per_order || 10, type.max_per_buyer || Infinity, remainingTickets(type) ?? 0)))
 export const maxExtras = item => Math.max(0, Math.min(item.quantity_remaining ?? 10, 10))
+/** A count above what is left comes down to it, and only the buyer brings it up again. */
+export function lowerCounts(counts, items, most) {
+  const over = items.filter(item => counts[item.id] > most(item))
+  return over.length ? { ...counts, ...Object.fromEntries(over.map(item => [item.id, most(item)])) } : counts
+}
 export const extrasOnSale = event => event.catalog_purchasable === true && event.catalog_items?.length > 0
 const extraOf = (event, id) => event.catalog_items?.find(item => String(item.id) === String(id))
 
@@ -53,7 +58,7 @@ export function orderChanges(before, now, { lineItems = [], extras = {}, code = 
     closedTickets: closed.filter(pick => !pick.extra).map(pick => pick.id),
     closedExtras: closed.filter(pick => pick.extra).map(pick => pick.id),
     gone: closed.map(({ is, was }) => (is || was)?.name).filter(Boolean),
-    short: left.filter(({ quantity, was, is, most }) => most(was) >= quantity && most(is) < quantity).map(({ is, most }) => ({ name: is.name, count: most(is) })),
+    short: left.filter(({ quantity, was, is, most }) => most(was) >= quantity && most(is) < quantity).map(({ id, extra = false, is, most }) => ({ id, extra, name: is.name, count: most(is) })),
     priced: left.filter(({ was, is, price }) => price(was) !== price(is)).map(({ is, price }) => ({ name: is.name, cents: price(is) })),
     code: code ? codeChange(before.applied_code, now.applied_code) : null,
   }

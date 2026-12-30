@@ -4,7 +4,7 @@ import { Heart, Minus, Plus, ShoppingBag } from 'lucide-react'
 import { formatMoneyCents } from '../utils/money'
 import PaidCheckoutGate from './PaidCheckoutGate'
 import usePaidCheckoutAdminOnly from '../hooks/usePaidCheckoutAdminOnly'
-import { maxExtras } from '../utils/orderChanges'
+import { lowerCounts, maxExtras } from '../utils/orderChanges'
 
 const MINIMUM_CARD_CENTS = 50
 const DEFAULT_PRESET_CENTS = [1000, 2500, 5000]
@@ -29,6 +29,8 @@ export default function EventCatalogSection({ items = [], onCheckout, onDraftCha
   const [donationText, setDonationText] = useState(() => Object.fromEntries(Object.entries(draft).map(([id, { amount_cents }]) => [id, String(amount_cents / 100)])))
 
   const activeItems = useMemo(() => (Array.isArray(items) ? items : []), [items])
+  const lowered = lowerCounts(quantities, activeItems.filter(item => item.kind !== 'donation'), maxExtras)
+  if (lowered !== quantities) setQuantities(lowered)
 
   const hasDonations = activeItems.some(item => item.kind === 'donation')
   const hasNonDonations = activeItems.some(item => item.kind !== 'donation')

@@ -162,8 +162,23 @@ function EventDetailContent() {
   // Seats already held, until the event has been checked once more.
   const [heldSeats, setHeldSeats] = useState(null)
   const seatsWaiting = heldSeats?.round === round ? heldSeats : null
-  const setSelection = useCallback(next => { setHeldSelection({ ...next, round }); setNoAnswer(null) }, [round])
-  const setCatalogDraft = useCallback(draft => { setHeldExtras({ draft, round: extrasRound }); setNoAnswer(null) }, [extrasRound])
+  // A count that a notice names is old once the buyer has changed it.
+  const countsAre = useCallback((extra, countOf) => setSeen(now => {
+    const short = now.changes?.short.filter(item => item.extra !== extra || countOf(item.id) === item.count)
+    if (!short || short.length === now.changes.short.length) return now
+    const changes = { ...now.changes, short }
+    return { ...now, changes, why: now.why === 'picks' && !anyChange(changes) ? null : now.why }
+  }), [])
+  const setSelection = useCallback(next => {
+    setHeldSelection({ ...next, round })
+    setNoAnswer(null)
+    countsAre(false, id => next.lineItems.find(item => item.ticket_type_id === id)?.quantity)
+  }, [round, countsAre])
+  const setCatalogDraft = useCallback(draft => {
+    setHeldExtras({ draft, round: extrasRound })
+    setNoAnswer(null)
+    countsAre(true, id => draft[id]?.quantity)
+  }, [extrasRound, countsAre])
   const liveChanges = useRef(null)
   liveChanges.current = seen.changes
   const seatsPicked = useRef(0)
@@ -562,7 +577,9 @@ function EventDetailContent() {
       let seatsNow = null
       if (seats) {
         if (newMap && !map?.sections) return { go: false, unanswered: true }
-        const typeClosed = id => { const type = typeOf(here, id); return type ? !typeOnSale(type) : Boolean(typeOf(event, id)) }
+        // The answer has every type this buyer can be sold, so one missing from it
+        // is closed. Before a hold, the map itself says so for each seat.
+        const typeClosed = id => { const type = typeOf(here, id); return type ? !typeOnSale(type) : held || Boolean(typeOf(event, id)) }
         seatsNow = seatChanges(seats, map, typeClosed)
       }
       const offerClosed = offer && typeOf(here, offer.ticket_type_id) && !typeOnSale(typeOf(here, offer.ticket_type_id))
@@ -747,6 +764,8 @@ function EventDetailContent() {
     if (event?.private_preview) return
     if (!mounted.current || liveRoute.current.slug !== slug || event?.slug !== slug) return
     if (!stillOn()) return
+    // It ran out while the event was checked. The page says so now.
+    if (Date.parse(seatHoldExpiresAt) <= getServerNow()) return toPanel.current()
     const { ref, carry, handoff } = partnerNavigationContext(on)
     const state = {
       event: on,
