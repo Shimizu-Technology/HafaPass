@@ -747,9 +747,10 @@ describe('EventDetailPage while it stays open', () => {
     // None of these get a focus refresh: only the check after the hold can find out.
     describe('when something changes while the seats are being held', () => {
       const gift = { catalog_purchasable: true, catalog_items: [{ id: 101, name: 'Scholarship fund', kind: 'donation', price_cents: 2500, minimum_price_cents: 100, quantity_remaining: null }] }
-      const seatsNow = change => ({ sections: [{ id: 1, name: 'Floor', rows: [{ id: 1, label: 'A', seats: [{ ...map.sections[0].rows[0].seats[0], status: 'held', ...change }] }] }] })
+      const seatsNow = change => ({ sections: [{ id: 1, name: 'Floor', rows: [{ id: 1, label: 'A', seats: [{ ...map.sections[0].rows[0].seats[0], ...change }] }] }] })
       const holds = () => apiClient.post.mock.calls.filter(([url]) => url.endsWith('/seat_holds')).length
       let seating
+      let silent
       let expires
       // Presses Reserve with a $25 donation, makes the change, then lets the hold come back.
       const reserveThen = async change => {
@@ -767,19 +768,21 @@ describe('EventDetailPage while it stays open', () => {
       const sent = async () => JSON.parse((await screen.findByTestId('checkout-handoff')).textContent)
       beforeEach(() => {
         seating = map
+        silent = false
         expires = '2099-10-01T00:10:00Z'
-        apiClient.get.mockImplementation(url => (url.endsWith('/seating') ? (seating ? Promise.resolve({ data: seating }) : new Promise(() => {})) : Promise.resolve({ data: url === '/config' ? config : live })))
+        apiClient.get.mockImplementation(url => (url.endsWith('/seating') ? (seating ? Promise.resolve({ data: seating }) : Promise.reject({ response: { status: 404 } }))
+          : silent ? new Promise(() => {}) : Promise.resolve({ data: url === '/config' ? config : live })))
       })
 
       it('goes straight on when nothing did', async () => {
-        await reserveThen(() => { seating = seatsNow() })
+        await reserveThen(() => {})
         expect(await sent()).toMatchObject({ seatHoldToken: 'hold-1', selectedSeats: [{ id: 11, price_cents: 1500 }], catalogSelections: { 101: { quantity: 1, amount_cents: 2500 } } })
         expect(holds()).toBe(1)
         expect(apiClient.delete).not.toHaveBeenCalled()
       })
 
       it('takes off a donation that was switched off, and keeps the seats', async () => {
-        await reserveThen(() => { seating = seatsNow(); live = { ...live, catalog_purchasable: false } })
+        await reserveThen(() => { live = { ...live, catalog_purchasable: false } })
         expect(await screen.findByText(/Scholarship fund can't be bought right now, so we took it off\./)).toHaveTextContent('The rest of what you picked is still here.')
         expect(screen.getByText('Your seats are held until 10:10 AM Guam time.')).toBeInTheDocument()
         expect(screen.queryByTestId('checkout-handoff')).toBeNull()
@@ -791,22 +794,38 @@ describe('EventDetailPage while it stays open', () => {
       })
 
       it('never settles for the copy of the event the API repeats for 15 seconds', async () => {
-        await reserveThen(() => { seating = seatsNow() })
+        await reserveThen(() => {})
         await sent()
         const checks = apiClient.get.mock.calls.filter(([url]) => url === '/events/reef-night').slice(1)
         expect(checks).toEqual([['/events/reef-night', { params: { series: '.' } }], ['/events/reef-night', { params: { series: '.' } }]])
       })
 
-      it('shows a new price before going on, and goes on with it', async () => {
-        await reserveThen(() => { seating = seatsNow({ price_cents: 2000, all_in_price_cents: 2200, service_fee_cents: 200 }) })
-        expect(await screen.findByText('The price changed: Floor A1 $22.00.')).toBeInTheDocument()
-        expect(screen.queryByTestId('checkout-handoff')).toBeNull()
-        await userEvent.click(screen.getByRole('button', { name: 'Continue to checkout' }))
-        expect(await sent()).toMatchObject({ seatHoldToken: 'hold-1', selectedSeats: [{ id: 11, price_cents: 2000, all_in_price_cents: 2200 }] })
+      // Taking the last early seat raises the price on the map for the next buyer.
+      it('keeps the price the hold fixed, whatever the map asks now', async () => {
+        config = { paid_checkout_admin_only: true }
+        seating = seatsNow({ price_cents: 0, all_in_price_cents: 0, service_fee_cents: 0 })
+        let answer
+        apiClient.post.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+        page()
+        await userEvent.click(await screen.findByRole('button', { name: seatName }))
+        await userEvent.click(reserve())
+        await waitFor(() => expect(answer).toBeTypeOf('function'))
+        seating = seatsNow({ status: 'held', price_cents: 2000, all_in_price_cents: 2000 })
+        await act(async () => { answer({ data: { token: 'hold-1', expires_at: expires } }) })
+        expect(await sent()).toMatchObject({ seatHoldToken: 'hold-1', selectedSeats: [{ id: 11, price_cents: 0, all_in_price_cents: 0 }] })
+      })
+
+      it('gives the seats back when the date moves while the buyer reads what changed', async () => {
+        await reserveThen(() => { live = { ...live, catalog_purchasable: false } })
+        expect(await screen.findByRole('button', { name: 'Continue to checkout' })).toBeEnabled()
+        await move()
+        expect(screen.queryByRole('button', { name: 'Continue to checkout' })).toBeNull()
+        await waitFor(() => expect(apiClient.delete.mock.calls).toEqual([['/events/reef-night/seat_holds', { data: { token: 'hold-1' } }]]))
+        expect(await screen.findByRole('button', { name: seatName })).toHaveAttribute('aria-pressed', 'false')
       })
 
       it('gives the seats back when they can no longer be sold, and says so', async () => {
-        await reserveThen(() => { seating = seatsNow(); live = { ...live, ticket_types: [{ ...general, on_sale: false }, free] } })
+        await reserveThen(() => { live = { ...live, ticket_types: [{ ...general, on_sale: false }, free] } })
         expect(await screen.findByText("Floor A1 can't be bought right now, so we took it off.")).toBeInTheDocument()
         expect(screen.getByText('Your seats are no longer held. Please pick again.')).toBeInTheDocument()
         expect(screen.queryByTestId('checkout-handoff')).toBeNull()
@@ -825,13 +844,13 @@ describe('EventDetailPage while it stays open', () => {
       })
 
       it('keeps the seats held when there is no answer, and tries again', async () => {
-        await reserveThen(() => { seating = null; vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) })
+        await reserveThen(() => { silent = true; vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) })
         expect(screen.getByRole('button', { name: 'Checking the event…' })).toBeDisabled()
         await act(async () => { await vi.advanceTimersByTimeAsync(8_100) })
         vi.useRealTimers()
         expect(screen.getByRole('alert')).toHaveTextContent("We couldn't check this event just now. Your seats are still held.")
         expect(screen.queryByTestId('checkout-handoff')).toBeNull()
-        seating = seatsNow()
+        silent = false
         await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
         expect(await sent()).toMatchObject({ seatHoldToken: 'hold-1', catalogSelections: { 101: { amount_cents: 2500 } } })
         expect(holds()).toBe(1)
@@ -843,6 +862,18 @@ describe('EventDetailPage while it stays open', () => {
         expect(await screen.findByText('Your seats are no longer held. Please pick again.')).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Continue to checkout' })).toBeNull()
       })
+    })
+
+    it('says the event was cancelled, though its seat map is gone', async () => {
+      const working = apiClient.get.getMockImplementation()
+      page()
+      await userEvent.click(await screen.findByRole('button', { name: seatName }))
+      live = { ...seated, status: 'cancelled', purchasable: false }
+      apiClient.get.mockImplementation(url => (url.endsWith('/seating') ? Promise.reject({ response: { status: 404 } }) : working(url)))
+      apiClient.post.mockClear()
+      await userEvent.click(reserve())
+      expect(await screen.findByText('Ticket sales are closed for this event.')).toBeInTheDocument()
+      expect(apiClient.post).not.toHaveBeenCalled()
     })
 
     it('ignores a hold that comes back after the date moved', async () => {

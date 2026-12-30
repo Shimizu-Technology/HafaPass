@@ -9,7 +9,9 @@ import { formatEventTime } from '../utils/eventTime'
 import { getServerNow } from '../utils/serverClock'
 
 // Seats already held for this buyer. Shown while the event is checked once more
-// and, when something changed, until the buyer has read it and goes on.
+// and, when something changed, until the buyer has read it and goes on. The hold
+// fixed their price. If it changed just before that, the order is refused and
+// checkout shows the new total before anyone pays.
 export default function HeldSeats({ event, held, changes, extrasCents, busy, unanswered, onContinue, onPickAgain }) {
   const { t } = useTranslation()
   const expires = Date.parse(held.seatHoldExpiresAt)

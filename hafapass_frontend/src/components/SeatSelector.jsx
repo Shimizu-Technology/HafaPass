@@ -114,10 +114,9 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
     setUnanswered(false)
     setChanged(null)
     try {
-      let checked
       if (beforeReserve) {
         setChecking(true)
-        checked = await beforeReserve({ seats: selected, lineItems, readMap })
+        const checked = await beforeReserve({ seats: selected, lineItems, readMap })
         setChecking(false)
         if (!checked.go) {
           if (checked.unanswered) setUnanswered(true)
@@ -138,7 +137,6 @@ export default function SeatSelector({ event, onReserved, beforeReserve, onSettl
         seatHoldToken: response.data.token,
         seatHoldExpiresAt: response.data.expires_at,
         seats: selected,
-        ...(checked && { checked }),
       })
     } catch (err) {
       if (onWaitingRoomRequired && waitingRoomRequired(err)) {

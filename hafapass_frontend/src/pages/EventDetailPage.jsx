@@ -551,19 +551,22 @@ function EventDetailContent() {
       // Same event, same date. A new link alone changes nothing for the buyer.
       const here = answer.slug === slug ? answer : { ...answer, slug, previous_slugs: event.previous_slugs, redirected_from: event.redirected_from }
       const newForm = formOf(here, actionKind(here))
+      if (!newForm || (lineItems.length > 0 && !held && newForm !== form)) {
+        setEvent(here)
+        toPanel.current()
+        return no
+      }
       const changes = orderChanges(event, here, { lineItems: offer || seats ? [] : lineItems, extras, code: lineItems.length > 0 })
-      let map = null
+      const map = await newMap
+      if (stale()) return no
       let seatsNow = null
       if (seats) {
-        map = await newMap
-        if (stale()) return no
         if (newMap && !map?.sections) return { go: false, unanswered: true }
         const typeClosed = id => { const type = typeOf(here, id); return type ? !typeOnSale(type) : Boolean(typeOf(event, id)) }
-        seatsNow = seatChanges(seats, map, { typeClosed, mine: held })
+        seatsNow = seatChanges(seats, map, typeClosed)
       }
       const offerClosed = offer && typeOf(here, offer.ticket_type_id) && !typeOnSale(typeOf(here, offer.ticket_type_id))
-      const reshaped = lineItems.length > 0 && !held && newForm !== form
-      if (!newForm || reshaped || offerClosed || anyChange(changes) || (seatsNow && anyChange(seatsNow))) {
+      if (offerClosed || anyChange(changes) || (seatsNow && anyChange(seatsNow))) {
         if (seatsNow) seatsPicked.current = seats.length - seatsNow.closedIds.length
         setEvent(here)
         toPanel.current()
@@ -582,8 +585,8 @@ function EventDetailContent() {
       const pay = await mayPay(here, tickets)
       if (stale()) return no
       // The page has the paid sales rule now, and says why it stopped.
-      if (pay === 'blocked') return { go: false, blocked: true, map }
-      if (pay === 'unanswered') return { go: false, unanswered: true, map }
+      if (pay === 'blocked') return { go: false, blocked: true }
+      if (pay === 'unanswered') return { go: false, unanswered: true }
       if (answer.slug !== slug) carryWaitingRoomAdmission(slug, answer.slug)
       return { go: true, on: answer }
     } finally { check.end() }
@@ -621,7 +624,7 @@ function EventDetailContent() {
     const release = take('seats')
     if (!release) return { go: false }
     seatRelease.current = { round, release }
-    return { ...await checkOrder({ ...order, extras: catalogDraft }), readMap: order.readMap }
+    return checkOrder({ ...order, extras: catalogDraft })
   }
   const seatsSettled = settledRound => { if (seatRelease.current?.round === settledRound) seatRelease.current.release() }
 
@@ -700,29 +703,40 @@ function EventDetailContent() {
   }
 
   // Lets go of seats that won't be bought, so they can be picked again at once.
+  const givenBack = useRef(null)
   const giveBack = ({ seatHoldToken }) => {
+    if (givenBack.current === seatHoldToken) return
+    givenBack.current = seatHoldToken
     apiClient.delete(`/events/${slug}/seat_holds`, { data: { token: seatHoldToken } }).catch(() => { /* The hold runs out by itself. */ })
   }
 
-  const handleSeatCheckout = ({ checked, ...held }, pickedIn) => {
+  const handleSeatCheckout = (held, pickedIn) => {
     if (!mounted.current || liveRoute.current.slug !== slug) return
     // The seats were cleared while the hold was out.
     if (pickedIn !== liveRound.current) return giveBack(held)
     seatRelease.current?.release()
-    const mine = { held, readMap: checked.readMap, round: pickedIn, changes: NO_CHANGES }
+    const mine = { held, round: pickedIn, changes: NO_CHANGES }
     setHeldSeats(mine)
     // Something changed and was named while the hold was out: that is read first.
     if (seen.changes !== liveChanges.current) toPanel.current()
     else goWithSeats.current(mine)
   }
 
+  // The seats on show were cleared, by a new date for example: let them go too.
+  const letGo = useRef(giveBack)
+  letGo.current = giveBack
+  useEffect(() => {
+    if (!heldSeats || heldSeats.round === round) return
+    letGo.current(heldSeats.held)
+    setHeldSeats(null)
+  }, [heldSeats, round])
+
   // Called as the page is when the hold is back, not as it was at the press.
   const goWithSeats = useRef(null)
   goWithSeats.current = mine => {
     const { held } = mine
-    void afterCheck('held', { lineItems: held.lineItems, seats: held.seats, readMap: mine.readMap, held: true, extras: catalogDraft }, on => sendSeats(held, on, catalogDraft), ({ moved, map, seatsNow }) => {
-      // The hold fixes the price, so the map is read for it once.
-      setHeldSeats({ ...mine, readMap: map ? null : mine.readMap, changes: seatsNow || mine.changes, held: seatsNow ? { ...held, seats: seatsNow.seats } : held })
+    void afterCheck('held', { lineItems: held.lineItems, seats: held.seats, held: true, extras: catalogDraft }, on => sendSeats(held, on, catalogDraft), ({ moved, seatsNow }) => {
+      if (seatsNow) setHeldSeats({ ...mine, changes: seatsNow })
       // Some of them can't be sold now, and a hold goes to checkout whole.
       if (moved || seatsNow?.gone.length) giveBack(held)
       setTimeout(() => { if (document.activeElement === document.body) toPanel.current() })

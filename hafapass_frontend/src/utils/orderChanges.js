@@ -61,12 +61,12 @@ export function orderChanges(before, now, { lineItems = [], extras = {}, code = 
 
 const seatCents = seat => seat.all_in_price_cents ?? seat.price_cents
 
-/** The same for seats, against a newer map. `mine`: already held for this
- *  buyer, so the map says they are taken. Without a map only the type counts. */
-export function seatChanges(seats, map, { typeClosed = () => false, mine = false } = {}) {
+/** The same for seats, against a newer map. Seats already held come without a
+ *  map: it says they are taken, and shows the next buyer's price, not theirs. */
+export function seatChanges(seats, map, typeClosed = () => false) {
   const now = new Map(map?.sections.flatMap(section => section.rows.flatMap(row => row.seats)).map(seat => [seat.id, seat]))
   const open = seat => !typeClosed(seat.ticket_type_id) && (!map || (!map.suspended
-    && now.get(seat.id)?.ticket_type_id === seat.ticket_type_id && (mine || now.get(seat.id).status === 'available')))
+    && now.get(seat.id)?.ticket_type_id === seat.ticket_type_id && now.get(seat.id).status === 'available'))
   const closed = seats.filter(seat => !open(seat))
   const priced = map ? seats.filter(seat => open(seat) && seatCents(now.get(seat.id)) !== seatCents(seat)) : []
   return {
@@ -74,7 +74,6 @@ export function seatChanges(seats, map, { typeClosed = () => false, mine = false
     closedIds: closed.map(seat => seat.id),
     gone: closed.map(seat => seat.display_label),
     priced: priced.map(seat => ({ name: seat.display_label, cents: seatCents(now.get(seat.id)) })),
-    seats: seats.map(seat => ({ ...seat, ...(open(seat) ? now.get(seat.id) : {}) })),
   }
 }
 
